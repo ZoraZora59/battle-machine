@@ -289,6 +289,8 @@ export interface CombatStats {
   knockback: number;
   flipForce: number;
   sawDps: number;
+  contactSawDps: number;
+  burnDps: number;
   blastRadius: number;
   meleeCooldownMs: number;
   burstCount: number;
@@ -424,6 +426,12 @@ export interface BossDef {
   scrapReward: number;
 }
 
+export interface BossArenaDef {
+  platforms: PlatformDef[];
+  hazards: HazardDef[];
+  crateSpawns: CrateSpawnDef[];
+}
+
 export interface PveStageDef {
   id: PveStageId;
   order: number;
@@ -435,6 +443,7 @@ export interface PveStageDef {
   accentColor: string;
   skyTint: string;
   zones: PveZoneDef[];
+  bossArena?: BossArenaDef;
   secretDoorRule: SecretDoorRule;
   boss: BossDef;
   scrapReward: number;
@@ -499,6 +508,9 @@ export interface GameConfig {
   pvpArenaId?: PvpArenaId;
   pvpOpponentType?: 'ai' | 'local2p';
   aiDifficulty?: AiDifficulty;
+  pveDifficulty?: AiDifficulty;
+  pvpBestOf?: 1 | 3;
+  skipCountdown?: boolean;
   sandboxMode?: boolean;
   seed?: number;
 }
@@ -557,6 +569,10 @@ export interface EntitySnapshot {
   score: number;
   damageDealt: number;
   kills: number;
+  weaponHeat?: number;
+  landingSquash?: number;
+  shieldParryFlash?: number;
+  comboCount?: number;
   flags: EntityStatusFlags;
 }
 
@@ -589,6 +605,10 @@ export interface BossSnapshot {
   phaseName: string;
   attackState: BossAttackState;
   attackProgress: number;
+  pendingAttack?: 'charge' | 'barrage' | 'slam' | 'summon' | 'laser_sweep' | null;
+  laserAngle?: number;
+  laserLength?: number;
+  deathProgress?: number;
   weakPointX: number;
   weakPointY: number;
   weakPointExposed: boolean;
@@ -658,6 +678,9 @@ export interface SecretDoorSnapshot {
   promptVisible: boolean;
   pulsePhase: number;
   label: string;
+  hp?: number;
+  maxHp?: number;
+  hitFlash?: number;
 }
 
 export interface HazardSnapshot {
@@ -764,6 +787,13 @@ export interface MatchStats {
   maxCombo: number;
   shieldsUsed: number;
   flippedOpponents: number;
+  grade?: 'S' | 'A' | 'B' | 'C';
+  score?: number;
+  p2DamageDealt?: number;
+  p2ShieldsUsed?: number;
+  p2FlippedOpponents?: number;
+  perfectParries?: number;
+  isNewBestTime?: boolean;
 }
 
 export interface ActiveModeRulesSnapshot {
@@ -809,6 +839,12 @@ export interface GameSnapshot {
   cameraX: number;
   cameraY: number;
   cameraShake: number;
+  hitstopMs?: number;
+  slowMoScale?: number;
+  roundNumber?: number;
+  p1RoundsWon?: number;
+  p2RoundsWon?: number;
+  bestOf?: 1 | 3;
   worldWidth: number;
   worldHeight: number;
   groundY: number;
@@ -848,6 +884,8 @@ export interface SaveData {
   activeEmblemId: string;
   clearedStageIds: PveStageId[];
   stageBestTimes: Partial<Record<PveStageId, number>>;
+  stageBestGrades?: Partial<Record<PveStageId, 'S' | 'A' | 'B' | 'C'>>;
+  stageBestScores?: Partial<Record<PveStageId, number>>;
   pvpRecord: PvpRecord;
   sandboxAllUnlocked: boolean;
   muted: boolean;

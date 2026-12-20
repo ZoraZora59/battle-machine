@@ -59,7 +59,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
     secretDoorRule: {
       allowedZoneIndices: [0, 1],
       spawnChance: 0.85,
-      candidateXOffsets: [640, 980, 1260],
+      candidateXOffsets: [550, 980, 1065],
       width: 82,
       height: 112,
       targetBoss: true,
@@ -73,12 +73,12 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         groundY: DEFAULT_GROUND_Y,
         platforms: [
           { x: 320, y: 492, width: 220, height: 22, oneWay: true, kind: 'steel' },
-          { x: 760, y: 468, width: 260, height: 22, oneWay: true, kind: 'bridge' },
+          { x: 760, y: 492, width: 210, height: 22, oneWay: true, kind: 'bridge' },
           { x: 1160, y: 500, width: 200, height: 22, oneWay: true, kind: 'crate_stack' },
         ],
         crateSpawns: [
           { x: 420, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
-          { x: 890, y: 468 - 44, guaranteed: 'repair' },
+          { x: 890, y: 492 - 44, guaranteed: 'repair' },
           { x: 1240, y: DEFAULT_GROUND_Y - 44 },
         ],
         enemies: [
@@ -96,7 +96,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         platforms: [
           { x: 260, y: 492, width: 240, height: 22, oneWay: true, kind: 'bridge' },
           { x: 640, y: 416, width: 280, height: 22, oneWay: true, kind: 'steel' },
-          { x: 1080, y: 484, width: 260, height: 22, oneWay: true, kind: 'grate' },
+          { x: 1160, y: 492, width: 220, height: 22, oneWay: true, kind: 'grate' },
         ],
         crateSpawns: [
           { x: 380, y: 492 - 44, guaranteed: 'ammo' },
@@ -120,13 +120,13 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         groundY: DEFAULT_GROUND_Y,
         platforms: [
           { x: 240, y: 492, width: 210, height: 22, oneWay: true, kind: 'steel' },
-          { x: 640, y: 454, width: 320, height: 22, oneWay: true, kind: 'bridge' },
-          { x: 1160, y: 486, width: 240, height: 22, oneWay: true, kind: 'steel' },
+          { x: 640, y: 492, width: 320, height: 22, oneWay: true, kind: 'bridge' },
+          { x: 1160, y: 492, width: 240, height: 22, oneWay: true, kind: 'steel' },
         ],
         crateSpawns: [
           { x: 320, y: DEFAULT_GROUND_Y - 44, guaranteed: 'repair' },
-          { x: 790, y: 454 - 44, guaranteed: 'rapid_fire' },
-          { x: 1280, y: 486 - 44, guaranteed: 'ammo' },
+          { x: 790, y: 492 - 44, guaranteed: 'rapid_fire' },
+          { x: 1280, y: 492 - 44, guaranteed: 'ammo' },
         ],
         enemies: [
           { enemyType: 'mortar_buggy', blueprintId: 'preset_hazard_bull', xOffset: 610, hpScale: 0.88, damageScale: 0.8 },
@@ -139,6 +139,20 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         ],
       },
     ],
+    bossArena: {
+      platforms: [
+        { x: 160, y: 494, width: 230, height: 22, oneWay: true, kind: 'bridge' },
+        { x: 890, y: 494, width: 230, height: 22, oneWay: true, kind: 'bridge' },
+        { x: 360, y: 398, width: 220, height: 22, oneWay: true, kind: 'bridge' },
+        { x: 540, y: 548, width: 140, height: 22, oneWay: true, kind: 'crate_stack' },
+      ],
+      hazards: [],
+      crateSpawns: [
+        { x: 240, y: 494 - 44, guaranteed: 'repair' },
+        { x: 460, y: 398 - 44, guaranteed: 'ammo' },
+        { x: 1000, y: 494 - 44, guaranteed: 'overcharge' },
+      ],
+    },
     boss: {
       id: 'iron_jaw',
       name: '铁颚攻城巨兽',
@@ -196,7 +210,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
     secretDoorRule: {
       allowedZoneIndices: [0, 1],
       spawnChance: 0.8,
-      candidateXOffsets: [700, 1060, 1340],
+      candidateXOffsets: [320, 990, 1380],
       width: 82,
       height: 112,
       targetBoss: true,
@@ -211,7 +225,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         platforms: [
           { x: 280, y: 492, width: 220, height: 22, oneWay: true, kind: 'grate' },
           { x: 640, y: 432, width: 320, height: 22, oneWay: true, kind: 'bridge' },
-          { x: 1120, y: 486, width: 240, height: 22, oneWay: true, kind: 'grate' },
+          { x: 1120, y: 492, width: 240, height: 22, oneWay: true, kind: 'grate' },
         ],
         crateSpawns: [
           { x: 360, y: 492 - 44, guaranteed: 'ammo' },
@@ -261,12 +275,12 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         width: 1800,
         groundY: DEFAULT_GROUND_Y,
         platforms: [
-          { x: 260, y: 486, width: 230, height: 22, oneWay: true, kind: 'grate' },
-          { x: 640, y: 418, width: 320, height: 22, oneWay: true, kind: 'steel' },
-          { x: 1140, y: 480, width: 280, height: 22, oneWay: true, kind: 'bridge' },
+          { x: 260, y: 492, width: 230, height: 22, oneWay: true, kind: 'grate' },
+          { x: 620, y: 418, width: 340, height: 22, oneWay: true, kind: 'steel' },
+          { x: 1140, y: 492, width: 280, height: 22, oneWay: true, kind: 'bridge' },
         ],
         crateSpawns: [
-          { x: 380, y: 486 - 44, guaranteed: 'rapid_fire' },
+          { x: 380, y: 492 - 44, guaranteed: 'rapid_fire' },
           { x: 790, y: 418 - 44, guaranteed: 'repair' },
           { x: 1280, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
         ],
@@ -283,6 +297,23 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         ],
       },
     ],
+    bossArena: {
+      platforms: [
+        { x: 130, y: 492, width: 240, height: 22, oneWay: true, kind: 'grate' },
+        { x: 910, y: 492, width: 240, height: 22, oneWay: true, kind: 'grate' },
+        { x: 390, y: 394, width: 500, height: 22, oneWay: true, kind: 'grate' },
+      ],
+      hazards: [
+        { id: 'boss_foundry_steam_l', kind: 'steam_jet', x: 360, y: DEFAULT_GROUND_Y - 82, width: 58, height: 82, damage: 16, intervalMs: 3600, activeMs: 1100 },
+        { id: 'boss_foundry_steam_r', kind: 'steam_jet', x: 862, y: DEFAULT_GROUND_Y - 82, width: 58, height: 82, damage: 16, intervalMs: 3600, activeMs: 1100 },
+        { id: 'boss_foundry_lava_c', kind: 'lava_vent', x: 560, y: DEFAULT_GROUND_Y - 12, width: 160, height: 20, damage: 22, intervalMs: 4200, activeMs: 1200 },
+      ],
+      crateSpawns: [
+        { x: 220, y: 492 - 44, guaranteed: 'ammo' },
+        { x: 640, y: 394 - 44, guaranteed: 'repair' },
+        { x: 1020, y: 492 - 44, guaranteed: 'rapid_fire' },
+      ],
+    },
     boss: {
       id: 'furnace_arbiter',
       name: '熔炉裁决者',
@@ -340,7 +371,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
     secretDoorRule: {
       allowedZoneIndices: [0, 1],
       spawnChance: 0.78,
-      candidateXOffsets: [740, 1100, 1420],
+      candidateXOffsets: [380, 920, 1400],
       width: 82,
       height: 112,
       targetBoss: true,
@@ -354,13 +385,13 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         groundY: DEFAULT_GROUND_Y,
         platforms: [
           { x: 260, y: 492, width: 220, height: 22, oneWay: true, kind: 'steel' },
-          { x: 640, y: 422, width: 260, height: 22, oneWay: true, kind: 'bridge' },
-          { x: 1080, y: 484, width: 240, height: 22, oneWay: true, kind: 'grate' },
+          { x: 610, y: 422, width: 290, height: 22, oneWay: true, kind: 'bridge' },
+          { x: 1080, y: 492, width: 240, height: 22, oneWay: true, kind: 'grate' },
         ],
         crateSpawns: [
           { x: 350, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
           { x: 760, y: 422 - 44, guaranteed: 'repair' },
-          { x: 1190, y: 484 - 44, guaranteed: 'overcharge' },
+          { x: 1190, y: 492 - 44, guaranteed: 'overcharge' },
         ],
         enemies: [
           { enemyType: 'plasma_drone', blueprintId: 'preset_storm_dome', xOffset: 580, hpScale: 1.05, damageScale: 1.05 },
@@ -380,7 +411,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         platforms: [
           { x: 240, y: 492, width: 220, height: 22, oneWay: true, kind: 'steel' },
           { x: 580, y: 416, width: 280, height: 22, oneWay: true, kind: 'grate' },
-          { x: 980, y: 488, width: 250, height: 22, oneWay: true, kind: 'bridge' },
+          { x: 980, y: 492, width: 250, height: 22, oneWay: true, kind: 'bridge' },
           { x: 1360, y: 422, width: 240, height: 22, oneWay: true, kind: 'steel' },
         ],
         crateSpawns: [
@@ -407,13 +438,13 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         groundY: DEFAULT_GROUND_Y,
         platforms: [
           { x: 260, y: 492, width: 220, height: 22, oneWay: true, kind: 'bridge' },
-          { x: 640, y: 416, width: 320, height: 22, oneWay: true, kind: 'steel' },
-          { x: 1140, y: 478, width: 280, height: 22, oneWay: true, kind: 'grate' },
+          { x: 610, y: 416, width: 350, height: 22, oneWay: true, kind: 'steel' },
+          { x: 1140, y: 492, width: 280, height: 22, oneWay: true, kind: 'grate' },
         ],
         crateSpawns: [
           { x: 360, y: DEFAULT_GROUND_Y - 44, guaranteed: 'repair' },
           { x: 800, y: 416 - 44, guaranteed: 'overcharge' },
-          { x: 1260, y: 478 - 44, guaranteed: 'rapid_fire' },
+          { x: 1260, y: 492 - 44, guaranteed: 'rapid_fire' },
           { x: 1540, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
         ],
         enemies: [
@@ -429,6 +460,23 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         ],
       },
     ],
+    bossArena: {
+      platforms: [
+        { x: 120, y: 494, width: 220, height: 22, oneWay: true, kind: 'steel' },
+        { x: 940, y: 494, width: 220, height: 22, oneWay: true, kind: 'steel' },
+        { x: 200, y: 392, width: 240, height: 22, oneWay: true, kind: 'steel' },
+        { x: 840, y: 392, width: 240, height: 22, oneWay: true, kind: 'steel' },
+      ],
+      hazards: [
+        { id: 'boss_fort_elec_l', kind: 'electric_floor', x: 350, y: DEFAULT_GROUND_Y - 12, width: 160, height: 20, damage: 24, intervalMs: 3200, activeMs: 1100 },
+        { id: 'boss_fort_elec_r', kind: 'electric_floor', x: 770, y: DEFAULT_GROUND_Y - 12, width: 160, height: 20, damage: 24, intervalMs: 3200, activeMs: 1100 },
+      ],
+      crateSpawns: [
+        { x: 310, y: 392 - 44, guaranteed: 'repair' },
+        { x: 950, y: 392 - 44, guaranteed: 'overcharge' },
+        { x: 640, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
+      ],
+    },
     boss: {
       id: 'dome_overlord',
       name: '穹顶霸主',
@@ -498,7 +546,7 @@ export const PVP_ARENAS: readonly PvpArenaDef[] = [
     id: 'gear_furnace',
     name: '齿轮熔坑',
     nameEn: 'Gear Furnace',
-    bgArt: '/assets/art/bg-arena.png',
+    bgArt: '/assets/art/bg-arena-furnace.png',
     width: LOGICAL_WIDTH,
     height: LOGICAL_HEIGHT,
     groundY: DEFAULT_GROUND_Y,
@@ -520,7 +568,7 @@ export const PVP_ARENAS: readonly PvpArenaDef[] = [
     id: 'mech_dock',
     name: '双层机甲坞',
     nameEn: 'Twin Mech Dock',
-    bgArt: '/assets/art/bg-arena.png',
+    bgArt: '/assets/art/bg-arena-dock.png',
     width: LOGICAL_WIDTH,
     height: LOGICAL_HEIGHT,
     groundY: DEFAULT_GROUND_Y,

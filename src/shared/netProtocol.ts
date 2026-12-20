@@ -39,6 +39,7 @@ import {
 } from './types';
 
 export type OnlineSeat = 'p1' | 'p2';
+export type PlayerSeat = OnlineSeat;
 export type RoomStatus = 'lobby' | 'countdown' | 'playing' | 'finished';
 
 export const ROOM_CODE_LENGTH = 4;
@@ -60,7 +61,13 @@ export interface RoomStatePayload {
     p1: RoomPlayerInfo | null;
     p2: RoomPlayerInfo | null;
   };
+  rematchReadySeats?: PlayerSeat[];
+  seatPingMs?: Partial<Record<PlayerSeat, number>>;
+  opponentLeft?: boolean;
+  bestOf?: 1 | 3;
 }
+
+export type WireRoomState = RoomStatePayload;
 
 export type WireEntitySnapshot = Omit<EntitySnapshot, 'blueprint'>;
 
@@ -88,6 +95,11 @@ export interface WireFramePayload {
   winner: TeamSide | 'draw' | null;
   endReason: MatchEndReason;
   stats: MatchStats;
+  lastProcessedSeq?: Partial<Record<PlayerSeat, number>>;
+  roundNumber?: number;
+  p1RoundsWon?: number;
+  p2RoundsWon?: number;
+  bestOf?: 1 | 3;
 }
 
 export type ClientMessage =
@@ -112,6 +124,7 @@ export type ServerMessage =
       winner: TeamSide | 'draw';
       endReason: MatchEndReason;
     }
+  | { type: 'room_closed'; reason: string; message: string }
   | { type: 'error'; code: string; message: string }
   | { type: 'pong'; ts: number };
 
@@ -148,12 +161,13 @@ const VALID_EMBLEM_ICONS = new Set<string>([
 ]);
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const UNSAFE_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
 function cleanString(value: unknown, maxLen: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
-  const trimmed = value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const trimmed = value.replace(UNSAFE_CHARS_RE, '').trim();
   if (!trimmed) return fallback;
-  return trimmed.slice(0, maxLen);
+  return Array.from(trimmed).slice(0, maxLen).join('');
 }
 
 function cleanColor(value: unknown, fallback: string): string {
@@ -167,6 +181,30 @@ export function normalizeRoomCode(raw: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, ROOM_CODE_LENGTH);
+}
+
+export function extractRoomCode(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed, 'http://localhost');
+    const param = url.searchParams.get('room');
+    if (param) {
+      return normalizeRoomCode(param);
+    }
+  } catch {
+    // Fall through to regex/raw parsing.
+  }
+  const match = trimmed.match(/[?&]room=([^&#]+)/i) ?? trimmed.match(/^room=([^&#]+)/i);
+  if (match?.[1]) {
+    try {
+      return normalizeRoomCode(decodeURIComponent(match[1]));
+    } catch {
+      return normalizeRoomCode(match[1]);
+    }
+  }
+  return normalizeRoomCode(trimmed);
 }
 
 export function sanitizeArenaId(raw: unknown): PvpArenaId {
@@ -217,14 +255,14 @@ export function sanitizeEmblem(raw: unknown, fallback: EmblemConfig): EmblemConf
     borderColor: cleanColor(src.borderColor, fallback.borderColor),
     code:
       typeof src.code === 'string'
-        ? src.code.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 4)
+        ? Array.from(src.code.replace(UNSAFE_CHARS_RE, '').trim()).slice(0, 4).join('')
         : fallback.code,
     pixelGrid: grid,
   };
 }
 
-export function sanitizeBlueprint(raw: unknown): VehicleBlueprint {
-  const fallback = cloneBlueprint(PRESET_BLUEPRINTS[0]!);
+export function sanitizeBlueprint(raw: unknown, fallbackOverride?: VehicleBlueprint): VehicleBlueprint {
+  const fallback = cloneBlueprint(fallbackOverride ?? PRESET_BLUEPRINTS[0]!);
   if (!raw || typeof raw !== 'object') {
     return fallback;
   }
@@ -269,14 +307,16 @@ export function sanitizeBlueprint(raw: unknown): VehicleBlueprint {
   };
 }
 
+function normalizeAngle(value: number): number {
+  if (!Number.isFinite(value) || Math.abs(value) > 1e6) return 0;
+  return Math.atan2(Math.sin(value), Math.cos(value));
+}
+
 export function sanitizeInput(raw: unknown): InputState {
   const neutral = createNeutralInput();
   if (!raw || typeof raw !== 'object') return neutral;
   const src = raw as Record<string, unknown>;
-  let aimAngle = typeof src.aimAngle === 'number' && Number.isFinite(src.aimAngle) ? src.aimAngle : 0;
-  // Normalize to [-PI, PI]
-  while (aimAngle > Math.PI) aimAngle -= Math.PI * 2;
-  while (aimAngle < -Math.PI) aimAngle += Math.PI * 2;
+  const aimAngle = typeof src.aimAngle === 'number' ? normalizeAngle(src.aimAngle) : 0;
 
   return {
     left: Boolean(src.left),
@@ -322,6 +362,10 @@ export function toWireFrame(
     winner: snapshot.winner,
     endReason: snapshot.endReason,
     stats: { ...snapshot.stats },
+    ...(snapshot.roundNumber !== undefined ? { roundNumber: snapshot.roundNumber } : {}),
+    ...(snapshot.p1RoundsWon !== undefined ? { p1RoundsWon: snapshot.p1RoundsWon } : {}),
+    ...(snapshot.p2RoundsWon !== undefined ? { p2RoundsWon: snapshot.p2RoundsWon } : {}),
+    ...(snapshot.bestOf !== undefined ? { bestOf: snapshot.bestOf } : {}),
   };
 }
 
@@ -379,6 +423,10 @@ export function buildSnapshotFromWire(
     winner: frame.winner,
     endReason: frame.endReason,
     stats: frame.stats,
+    ...(frame.roundNumber !== undefined ? { roundNumber: frame.roundNumber } : {}),
+    ...(frame.p1RoundsWon !== undefined ? { p1RoundsWon: frame.p1RoundsWon } : {}),
+    ...(frame.p2RoundsWon !== undefined ? { p2RoundsWon: frame.p2RoundsWon } : {}),
+    ...(frame.bestOf !== undefined ? { bestOf: frame.bestOf } : {}),
     rules: {
       allowPickups: PVP_RULES.allowPickups,
       allowCrates: PVP_RULES.allowCrates,
@@ -395,11 +443,17 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
-  let diff = b - a;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
+function lerpOptional(a: number | undefined, b: number | undefined, t: number): number | undefined {
+  if (typeof b !== 'number' || !Number.isFinite(b)) return b;
+  if (typeof a !== 'number' || !Number.isFinite(a)) return b;
+  return lerp(a, b, t);
+}
+
+export function lerpAngle(a: number, b: number, t: number): number {
+  const safeA = normalizeAngle(a);
+  const safeB = normalizeAngle(b);
+  const diff = Math.atan2(Math.sin(safeB - safeA), Math.cos(safeB - safeA));
+  return normalizeAngle(safeA + diff * t);
 }
 
 export function interpolateSnapshots(
@@ -418,15 +472,28 @@ export function interpolateSnapshots(
     if (Math.hypot(ce.x - pe.x, ce.y - pe.y) > 220 || ce.alive !== pe.alive) {
       return ce;
     }
-    return {
+    const next: EntitySnapshot = {
       ...ce,
       x: lerp(pe.x, ce.x, t),
       y: lerp(pe.y, ce.y, t),
       wheelAngle: lerp(pe.wheelAngle, ce.wheelAngle, t),
       legPhase: lerp(pe.legPhase, ce.legPhase, t),
-      tiltAngle: lerp(pe.tiltAngle, ce.tiltAngle, t),
+      tiltAngle: lerpAngle(pe.tiltAngle, ce.tiltAngle, t),
       aimAngle: lerpAngle(pe.aimAngle, ce.aimAngle, t),
     };
+    if (ce.weaponHeat !== undefined) {
+      next.weaponHeat = lerpOptional(pe.weaponHeat, ce.weaponHeat, t);
+    }
+    if (ce.landingSquash !== undefined) {
+      next.landingSquash = lerpOptional(pe.landingSquash, ce.landingSquash, t);
+    }
+    if (ce.shieldParryFlash !== undefined) {
+      next.shieldParryFlash = lerpOptional(pe.shieldParryFlash, ce.shieldParryFlash, t);
+    }
+    if (ce.comboCount !== undefined) {
+      next.comboCount = ce.comboCount;
+    }
+    return next;
   });
 
   const projectiles = curr.projectiles.map((cp) => {
@@ -435,10 +502,29 @@ export function interpolateSnapshots(
     if (Math.hypot(cp.x - pp.x, cp.y - pp.y) > 280) {
       return cp;
     }
+    const ix = lerp(pp.x, cp.x, t);
+    const iy = lerp(pp.y, cp.y, t);
+    let trail = cp.trail;
+    if (cp.trail && cp.trail.length > 0) {
+      const dx = cp.x - pp.x;
+      const dy = cp.y - pp.y;
+      if (dx * dx + dy * dy > 1e-4) {
+        const trimmed = cp.trail.filter((pt) => (pt.x - ix) * dx + (pt.y - iy) * dy <= 0.5);
+        trail = trimmed.length > 0 ? trimmed : [];
+        if (trail.length > 0) {
+          const last = trail[trail.length - 1]!;
+          if (Math.hypot(last.x - ix, last.y - iy) > 1) {
+            trail = [...trail, { x: ix, y: iy }];
+          }
+        }
+      }
+    }
     return {
       ...cp,
-      x: lerp(pp.x, cp.x, t),
-      y: lerp(pp.y, cp.y, t),
+      x: ix,
+      y: iy,
+      angle: lerpAngle(pp.angle, cp.angle, t),
+      ...(trail !== undefined ? { trail } : {}),
     };
   });
 

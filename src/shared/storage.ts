@@ -1,4 +1,5 @@
 import type { StorageAdapterLike } from './contracts';
+import { sanitizeBlueprint, sanitizeEmblem } from './netProtocol';
 import {
   PRESET_BLUEPRINTS,
   PRESET_EMBLEMS,
@@ -64,8 +65,32 @@ function cloneSave(save: SaveData): SaveData {
     emblems: save.emblems.map(cloneEmblem),
     clearedStageIds: [...save.clearedStageIds],
     stageBestTimes: { ...save.stageBestTimes },
+    stageBestGrades: { ...(save.stageBestGrades ?? {}) },
+    stageBestScores: { ...(save.stageBestScores ?? {}) },
     pvpRecord: { ...save.pvpRecord },
   };
+}
+
+const VALID_STAGE_IDS = new Set<string>(['ruins', 'foundry', 'fortress']);
+const GRADE_RANK: Readonly<Record<'S' | 'A' | 'B' | 'C', number>> = {
+  S: 4,
+  A: 3,
+  B: 2,
+  C: 1,
+};
+
+function nonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+function buildUniqueBlueprintName(baseName: string, existingNames: Set<string>): string {
+  const trimmed = baseName.trim() || '自定义战车';
+  const root = trimmed.replace(/\s+#\d+$/, '').trim() || trimmed;
+  let suffix = 2;
+  while (existingNames.has(`${root} #${suffix}`)) {
+    suffix += 1;
+  }
+  return `${root} #${suffix}`;
 }
 
 export function createDefaultSaveData(now: number = Date.now()): SaveData {
@@ -83,6 +108,8 @@ export function createDefaultSaveData(now: number = Date.now()): SaveData {
     activeEmblemId: emblems[0]?.id ?? 'emblem_iron_gear',
     clearedStageIds: [],
     stageBestTimes: {},
+    stageBestGrades: {},
+    stageBestScores: {},
     pvpRecord: {
       wins: 0,
       losses: 0,
@@ -120,11 +147,24 @@ function mergeWithDefaults(raw: unknown): SaveData {
   const seenBp = new Set<string>();
   if (Array.isArray(obj.blueprints)) {
     for (const bp of obj.blueprints) {
-      if (!bp || typeof bp !== 'object' || typeof bp.id !== 'string' || seenBp.has(bp.id)) {
+      if (!bp || typeof bp !== 'object') continue;
+      const rawId = (bp as { id?: unknown }).id;
+      if (typeof rawId !== 'string' || !rawId.trim() || seenBp.has(rawId.trim())) {
         continue;
       }
-      seenBp.add(bp.id);
-      blueprints.push(cloneBlueprint(bp));
+      const presetFallback = presetBpMap.get(rawId.trim());
+      const sanitized = sanitizeBlueprint(bp, presetFallback);
+      if (seenBp.has(sanitized.id)) continue;
+      seenBp.add(sanitized.id);
+      const rawUpdatedAt = (bp as { updatedAt?: unknown }).updatedAt;
+      const cleaned: VehicleBlueprint = {
+        ...sanitized,
+        isPreset: presetBpMap.has(sanitized.id),
+        ...(typeof rawUpdatedAt === 'number' && Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0
+          ? { updatedAt: rawUpdatedAt }
+          : {}),
+      };
+      blueprints.push(cleaned);
     }
   }
   for (const [id, preset] of presetBpMap.entries()) {
@@ -135,13 +175,19 @@ function mergeWithDefaults(raw: unknown): SaveData {
 
   const emblems: EmblemConfig[] = [];
   const seenEmblem = new Set<string>();
+  const defaultEmblemFallback = PRESET_EMBLEMS[0]!;
   if (Array.isArray(obj.emblems)) {
     for (const em of obj.emblems) {
-      if (!em || typeof em !== 'object' || typeof em.id !== 'string' || seenEmblem.has(em.id)) {
+      if (!em || typeof em !== 'object') continue;
+      const rawId = (em as { id?: unknown }).id;
+      if (typeof rawId !== 'string' || !rawId.trim() || seenEmblem.has(rawId.trim())) {
         continue;
       }
-      seenEmblem.add(em.id);
-      emblems.push(cloneEmblem(em));
+      const presetEmblem = PRESET_EMBLEMS.find((p) => p.id === rawId.trim());
+      const sanitized = sanitizeEmblem(em, presetEmblem ?? defaultEmblemFallback);
+      if (seenEmblem.has(sanitized.id)) continue;
+      seenEmblem.add(sanitized.id);
+      emblems.push(sanitized);
     }
   }
   for (const preset of PRESET_EMBLEMS) {
@@ -151,10 +197,35 @@ function mergeWithDefaults(raw: unknown): SaveData {
   }
 
   const clearedStageIds = Array.isArray(obj.clearedStageIds)
-    ? obj.clearedStageIds.filter(
-        (id): id is PveStageId => id === 'ruins' || id === 'foundry' || id === 'fortress',
-      )
+    ? obj.clearedStageIds.filter((id): id is PveStageId => typeof id === 'string' && VALID_STAGE_IDS.has(id))
     : [];
+
+  const stageBestTimes: Partial<Record<PveStageId, number>> = {};
+  if (obj.stageBestTimes && typeof obj.stageBestTimes === 'object') {
+    for (const [k, v] of Object.entries(obj.stageBestTimes)) {
+      if (VALID_STAGE_IDS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        stageBestTimes[k as PveStageId] = Math.round(v * 10) / 10;
+      }
+    }
+  }
+
+  const stageBestGrades: Partial<Record<PveStageId, 'S' | 'A' | 'B' | 'C'>> = {};
+  if (obj.stageBestGrades && typeof obj.stageBestGrades === 'object') {
+    for (const [k, v] of Object.entries(obj.stageBestGrades)) {
+      if (VALID_STAGE_IDS.has(k) && typeof v === 'string' && v in GRADE_RANK) {
+        stageBestGrades[k as PveStageId] = v as 'S' | 'A' | 'B' | 'C';
+      }
+    }
+  }
+
+  const stageBestScores: Partial<Record<PveStageId, number>> = {};
+  if (obj.stageBestScores && typeof obj.stageBestScores === 'object') {
+    for (const [k, v] of Object.entries(obj.stageBestScores)) {
+      if (VALID_STAGE_IDS.has(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        stageBestScores[k as PveStageId] = Math.round(v);
+      }
+    }
+  }
 
   const activeBlueprintId =
     typeof obj.activeBlueprintId === 'string' &&
@@ -190,15 +261,17 @@ function mergeWithDefaults(raw: unknown): SaveData {
     emblems,
     activeEmblemId,
     clearedStageIds: Array.from(new Set(clearedStageIds)),
-    stageBestTimes: obj.stageBestTimes && typeof obj.stageBestTimes === 'object' ? { ...obj.stageBestTimes } : {},
+    stageBestTimes,
+    stageBestGrades,
+    stageBestScores,
     pvpRecord:
       obj.pvpRecord && typeof obj.pvpRecord === 'object'
         ? {
-            wins: Math.max(0, Math.floor(obj.pvpRecord.wins ?? 0)),
-            losses: Math.max(0, Math.floor(obj.pvpRecord.losses ?? 0)),
-            draws: Math.max(0, Math.floor(obj.pvpRecord.draws ?? 0)),
-            winStreak: Math.max(0, Math.floor(obj.pvpRecord.winStreak ?? 0)),
-            bestStreak: Math.max(0, Math.floor(obj.pvpRecord.bestStreak ?? 0)),
+            wins: nonNegInt(obj.pvpRecord.wins),
+            losses: nonNegInt(obj.pvpRecord.losses),
+            draws: nonNegInt(obj.pvpRecord.draws),
+            winStreak: nonNegInt(obj.pvpRecord.winStreak),
+            bestStreak: nonNegInt(obj.pvpRecord.bestStreak),
           }
         : defaults.pvpRecord,
     sandboxAllUnlocked: Boolean(obj.sandboxAllUnlocked),
@@ -233,7 +306,13 @@ export interface StorageManager {
   isPartUnlocked(partId: string): boolean;
   unlockPart(partId: string, overrideCost?: number): { ok: boolean; reason?: 'not_found' | 'already_unlocked' | 'insufficient_scrap'; save: SaveData };
   setSandboxAllUnlocked(enabled: boolean): SaveData;
-  recordStageClear(stageId: PveStageId, durationSec: number, scrapEarned: number): SaveData;
+  recordStageClear(
+    stageId: PveStageId,
+    durationSec: number,
+    scrapEarned: number,
+    grade?: 'S' | 'A' | 'B' | 'C',
+    score?: number,
+  ): SaveData;
   recordPvpResult(outcome: 'win' | 'loss' | 'draw', scrapEarned?: number): SaveData;
   setMuted(muted: boolean): SaveData;
   setVolumes(bgmVolume: number, sfxVolume: number): SaveData;
@@ -313,8 +392,30 @@ export function createStorageManager(
     },
     saveBlueprint(blueprint) {
       const data = read();
+      const sanitized = sanitizeBlueprint(blueprint);
+      const existing = data.blueprints.find((bp) => bp.id === sanitized.id);
+      const isProtectedPreset =
+        presetBlueprintIds.has(sanitized.id) ||
+        Boolean(blueprint.isPreset) ||
+        Boolean(existing?.isPreset);
+
+      if (isProtectedPreset) {
+        const existingNames = new Set(data.blueprints.map((bp) => bp.name));
+        const copy: VehicleBlueprint = {
+          ...sanitized,
+          id: `custom_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          name: buildUniqueBlueprintName(sanitized.name, existingNames),
+          isPreset: false,
+          updatedAt: Date.now(),
+        };
+        data.blueprints.push(copy);
+        data.activeBlueprintId = copy.id;
+        return write(data);
+      }
+
       const copy: VehicleBlueprint = {
-        ...cloneBlueprint(blueprint),
+        ...sanitized,
+        isPreset: false,
         updatedAt: Date.now(),
       };
       const idx = data.blueprints.findIndex((bp) => bp.id === copy.id);
@@ -330,10 +431,11 @@ export function createStorageManager(
       const data = read();
       const source = data.blueprints.find((bp) => bp.id === id);
       if (!source) return null;
+      const existingNames = new Set(data.blueprints.map((bp) => bp.name));
       const copy: VehicleBlueprint = {
         ...cloneBlueprint(source),
         id: `custom_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-        name: newName ?? `${source.name} 改`,
+        name: newName ?? buildUniqueBlueprintName(source.name, existingNames),
         isPreset: false,
         updatedAt: Date.now(),
       };
@@ -469,15 +571,29 @@ export function createStorageManager(
       data.sandboxAllUnlocked = enabled;
       return write(data);
     },
-    recordStageClear(stageId, durationSec, scrapEarned) {
+    recordStageClear(stageId, durationSec, scrapEarned, grade, score) {
       const data = read();
       if (!data.clearedStageIds.includes(stageId)) {
         data.clearedStageIds.push(stageId);
       }
       const prevBest = data.stageBestTimes[stageId];
-      if (typeof durationSec === 'number' && durationSec > 0) {
+      if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0) {
         if (prevBest === undefined || durationSec < prevBest) {
           data.stageBestTimes[stageId] = Math.round(durationSec * 10) / 10;
+        }
+      }
+      if (grade && grade in GRADE_RANK) {
+        const grades = (data.stageBestGrades ??= {});
+        const prevGrade = grades[stageId];
+        if (!prevGrade || GRADE_RANK[grade] > GRADE_RANK[prevGrade]) {
+          grades[stageId] = grade;
+        }
+      }
+      if (typeof score === 'number' && Number.isFinite(score) && score >= 0) {
+        const scores = (data.stageBestScores ??= {});
+        const prevScore = scores[stageId];
+        if (prevScore === undefined || score > prevScore) {
+          scores[stageId] = Math.round(score);
         }
       }
       data.scrap = Math.max(0, Math.floor(data.scrap + scrapEarned));

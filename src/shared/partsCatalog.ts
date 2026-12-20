@@ -15,6 +15,7 @@ import {
   type PrimaryWeaponDef,
   type PrimaryWeaponId,
   type PveStageId,
+  type SaveData,
   type SecondaryWeaponDef,
   type SecondaryWeaponId,
   type VehicleBlueprint,
@@ -149,7 +150,7 @@ export const CHASSIS_CATALOG: readonly ChassisDef[] = [
     iconKey: 'chassis_saw_wheel',
     weight: 16,
     unlock: { type: 'default' },
-    statMods: { moveSpeed: 290, jumpPower: 520, sawDps: 24, meleeDamage: 4 },
+    statMods: { moveSpeed: 290, jumpPower: 645, sawDps: 24, meleeDamage: 4 },
     profile: {
       clearance: 26,
       grip: 0.92,
@@ -169,7 +170,7 @@ export const CHASSIS_CATALOG: readonly ChassisDef[] = [
     iconKey: 'chassis_twin_tread',
     weight: 24,
     unlock: { type: 'default' },
-    statMods: { moveSpeed: 248, jumpPower: 470, armor: 8, hp: 35, recoil: -6 },
+    statMods: { moveSpeed: 248, jumpPower: 630, armor: 8, hp: 35, recoil: -6 },
     profile: {
       clearance: 22,
       grip: 1.0,
@@ -189,7 +190,7 @@ export const CHASSIS_CATALOG: readonly ChassisDef[] = [
     iconKey: 'chassis_quad_leg',
     weight: 20,
     unlock: { type: 'scrap', cost: 220 },
-    statMods: { moveSpeed: 272, jumpPower: 615, armor: 4, knockback: 25 },
+    statMods: { moveSpeed: 272, jumpPower: 695, armor: 4, knockback: 25 },
     profile: {
       clearance: 32,
       grip: 0.96,
@@ -209,7 +210,7 @@ export const CHASSIS_CATALOG: readonly ChassisDef[] = [
     iconKey: 'chassis_hover_jet',
     weight: 12,
     unlock: { type: 'stage', stageId: 'foundry', scrapCost: 320 },
-    statMods: { moveSpeed: 332, jumpPower: 575, hp: -20, ammoRegenMs: -60 },
+    statMods: { moveSpeed: 332, jumpPower: 665, hp: -20, ammoRegenMs: -60 },
     profile: {
       clearance: 30,
       grip: 0.78,
@@ -269,25 +270,25 @@ export const PRIMARY_CATALOG: readonly PrimaryWeaponDef[] = [
     weight: 14,
     unlock: { type: 'default' },
     statMods: {
-      primaryDamage: 14,
-      fireRate: 7.2,
+      primaryDamage: 9,
+      fireRate: 5.4,
       projectileSpeed: 900,
       recoil: 7,
-      magSize: 18,
-      ammoRegenMs: 680,
+      magSize: 14,
+      ammoRegenMs: 780,
       blastRadius: 16,
     },
     profile: {
       projectileKind: 'bullet',
-      damage: 14,
-      fireRate: 7.2,
+      damage: 9,
+      fireRate: 5.4,
       projectileSpeed: 900,
       recoil: 7,
-      magSize: 18,
-      ammoRegenMs: 680,
+      magSize: 14,
+      ammoRegenMs: 780,
       blastRadius: 16,
       burstCount: 2,
-      spreadDeg: 3.4,
+      spreadDeg: 4.5,
       gravityScale: 0.04,
       piercing: false,
       projectileRadius: 5,
@@ -419,7 +420,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       meleeDamage: 22,
       meleeRange: 84,
       knockback: 180,
-      flipForce: 140,
+      flipForce: 0,
       sawDps: 88,
       meleeCooldownMs: 360,
     },
@@ -428,7 +429,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       damage: 22,
       range: 84,
       knockback: 180,
-      flipForce: 140,
+      flipForce: 0,
       sawDps: 88,
       cooldownMs: 360,
       durationMs: 320,
@@ -452,7 +453,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       meleeDamage: 30,
       meleeRange: 92,
       knockback: 360,
-      flipForce: 640,
+      flipForce: 620,
       sawDps: 0,
       meleeCooldownMs: 780,
     },
@@ -461,7 +462,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       damage: 30,
       range: 92,
       knockback: 360,
-      flipForce: 640,
+      flipForce: 620,
       sawDps: 0,
       cooldownMs: 780,
       durationMs: 220,
@@ -485,7 +486,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       meleeDamage: 38,
       meleeRange: 108,
       knockback: 310,
-      flipForce: 260,
+      flipForce: 0,
       sawDps: 56,
       meleeCooldownMs: 680,
     },
@@ -494,7 +495,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       damage: 38,
       range: 108,
       knockback: 310,
-      flipForce: 260,
+      flipForce: 0,
       sawDps: 56,
       cooldownMs: 680,
       durationMs: 280,
@@ -515,25 +516,25 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
     weight: 11,
     unlock: { type: 'scrap', cost: 210 },
     statMods: {
-      meleeDamage: 18,
+      meleeDamage: 13,
       meleeRange: 146,
       knockback: 90,
-      flipForce: 40,
+      flipForce: 0,
       sawDps: 0,
-      meleeCooldownMs: 320,
+      meleeCooldownMs: 760,
     },
     profile: {
       meleeKind: 'flamer',
-      damage: 18,
+      damage: 13,
       range: 146,
       knockback: 90,
-      flipForce: 40,
+      flipForce: 0,
       sawDps: 0,
-      cooldownMs: 320,
-      durationMs: 340,
+      cooldownMs: 760,
+      durationMs: 360,
       lungeSpeed: 0,
       pullForce: 0,
-      burnDps: 24,
+      burnDps: 16,
       arcDeg: 42,
       effectColor: '#ff5f24',
     },
@@ -551,7 +552,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       meleeDamage: 24,
       meleeRange: 290,
       knockback: 60,
-      flipForce: 180,
+      flipForce: 0,
       sawDps: 0,
       meleeCooldownMs: 920,
     },
@@ -560,7 +561,7 @@ export const SECONDARY_CATALOG: readonly SecondaryWeaponDef[] = [
       damage: 24,
       range: 290,
       knockback: 60,
-      flipForce: 180,
+      flipForce: 0,
       sawDps: 0,
       cooldownMs: 920,
       durationMs: 260,
@@ -1065,6 +1066,66 @@ export function isPartUnlockedByContext(part: PartDef, ctx: UnlockProgressContex
     return ctx.pvpWins >= part.unlock.wins;
   }
   return false;
+}
+
+const STAGE_SHORT_NAMES: Readonly<Record<PveStageId, string>> = {
+  ruins: '废墟',
+  foundry: '熔炉',
+  fortress: '要塞',
+};
+
+function toUnlockContext(save: SaveData | UnlockProgressContext): UnlockProgressContext {
+  if ('pvpRecord' in save) {
+    return {
+      unlockedPartIds: save.unlockedPartIds,
+      clearedStageIds: save.clearedStageIds,
+      pvpWins: save.pvpRecord.wins,
+      sandboxAllUnlocked: save.sandboxAllUnlocked,
+    };
+  }
+  return save;
+}
+
+export function getLockedPartsInBlueprint(
+  bp: VehicleBlueprint,
+  save: SaveData | UnlockProgressContext,
+): PartDef[] {
+  const ctx = toUnlockContext(save);
+  const parts: PartDef[] = [
+    getHullById(bp.hullId),
+    getChassisById(bp.chassisId),
+    getPrimaryById(bp.primaryId),
+    getSecondaryById(bp.secondaryId),
+    getPaintById(bp.paintId),
+    getPilotById(bp.pilotId),
+  ];
+  return parts.filter((part) => !isPartUnlockedByContext(part, ctx));
+}
+
+export function isBlueprintUnlocked(
+  bp: VehicleBlueprint,
+  save: SaveData | UnlockProgressContext,
+): boolean {
+  return getLockedPartsInBlueprint(bp, save).length === 0;
+}
+
+export function getPartUnlockHint(
+  part: PartDef,
+  save?: SaveData | UnlockProgressContext,
+): string {
+  if (save && isPartUnlockedByContext(part, toUnlockContext(save))) {
+    return '';
+  }
+  if (part.unlock.type === 'default') return '';
+  if (part.unlock.type === 'scrap') {
+    return `${part.unlock.cost}⚙`;
+  }
+  if (part.unlock.type === 'stage') {
+    const milestone = `通关${STAGE_SHORT_NAMES[part.unlock.stageId]}`;
+    return part.unlock.scrapCost ? `${milestone} / ${part.unlock.scrapCost}⚙` : milestone;
+  }
+  const milestone = `PVP胜${part.unlock.wins}场`;
+  return part.unlock.scrapCost ? `${milestone} / ${part.unlock.scrapCost}⚙` : milestone;
 }
 
 export function cloneBlueprint(blueprint: VehicleBlueprint): VehicleBlueprint {

@@ -46,7 +46,7 @@ export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
   const hp = Math.round(clamp(sum('hp'), 150, 520));
   const armor = Math.round(clamp(sum('armor'), 0, 55));
   const moveSpeed = round1(clamp(sum('moveSpeed') - weightOffset * 1.15, 165, 390));
-  const jumpPower = round1(clamp(sum('jumpPower') - weightOffset * 1.4, 380, 690));
+  const jumpPower = round1(clamp(sum('jumpPower') - weightOffset * 0.85, 570, 760));
 
   const primaryDamage = round1(clamp(primary.profile.damage, 8, 120));
   const fireRate = round1(clamp(primary.profile.fireRate, 0.4, 12));
@@ -83,7 +83,9 @@ export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
     clamp(secondary.profile.knockback + (hull.statMods.knockback ?? 0) + (chassis.statMods.knockback ?? 0), 30, 520),
   );
   const flipForce = round1(clamp(secondary.profile.flipForce, 0, 760));
-  const sawDps = round1(clamp(secondary.profile.sawDps + chassis.profile.contactSawDps, 0, 160));
+  const sawDps = round1(clamp(secondary.profile.sawDps, 0, 160));
+  const contactSawDps = round1(clamp(chassis.profile.contactSawDps, 0, 100));
+  const burnDps = round1(clamp(secondary.profile.burnDps, 0, 100));
   const blastRadius = round1(clamp(primary.profile.blastRadius, 0, 130));
   const meleeCooldownMs = Math.round(clamp(secondary.profile.cooldownMs, 200, 1800));
 
@@ -104,6 +106,8 @@ export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
     knockback,
     flipForce,
     sawDps,
+    contactSawDps,
+    burnDps,
     blastRadius,
     meleeCooldownMs,
     burstCount: primary.profile.burstCount,
@@ -123,16 +127,34 @@ function norm(value: number, min: number, max: number): number {
 export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
   const effectiveToughness = stats.hp * 0.72 + stats.armor * 4.8;
   const effectiveMobility = stats.moveSpeed * 0.8 + stats.jumpPower * 0.25 + stats.airJumps * 45;
+  const regenRate = 1000 / Math.max(350, stats.ammoRegenMs);
   const effectiveBurstDps = stats.primaryDamage * stats.burstCount * stats.fireRate;
+  const sustainedDps = stats.primaryDamage * stats.burstCount * regenRate;
+  const effectiveFirepower =
+    effectiveBurstDps * 0.35 +
+    sustainedDps * 0.65 +
+    stats.primaryDamage * 1.15 +
+    stats.blastRadius * 0.55 +
+    stats.magSize * 1.8;
+  const effectiveFireRate =
+    stats.fireRate * Math.max(1, stats.burstCount * 0.65) +
+    regenRate * 4.5 +
+    stats.magSize * 0.18;
+  const meleeCycleRate = 1000 / Math.max(200, stats.meleeCooldownMs);
   const effectiveMeleePower =
-    stats.meleeDamage * 1.45 + stats.sawDps * 0.72 + stats.flipForce * 0.14 + stats.knockback * 0.12;
+    stats.meleeDamage * (0.9 + meleeCycleRate * 0.45) +
+    stats.sawDps * 0.65 +
+    stats.contactSawDps * 0.45 +
+    stats.burnDps * 2.5 +
+    stats.flipForce * 0.12 +
+    stats.knockback * 0.12;
 
   return {
     armor: norm(effectiveToughness, 160, 460),
-    mobility: norm(effectiveMobility, 260, 495),
-    firepower: norm(effectiveBurstDps * 0.55 + stats.primaryDamage * 1.35 + stats.blastRadius * 0.65, 65, 225),
-    fireRate: norm(stats.fireRate * Math.max(1, stats.burstCount * 0.8), 0.8, 11.5),
-    melee: norm(effectiveMeleePower, 55, 240),
+    mobility: norm(effectiveMobility, 285, 540),
+    firepower: norm(effectiveFirepower, 60, 215),
+    fireRate: norm(effectiveFireRate, 3.5, 19.0),
+    melee: norm(effectiveMeleePower, 25, 210),
     weight: norm(stats.weight, 45, 105),
   };
 }
