@@ -237,18 +237,6 @@ input {
   color: #fff5ef;
 }
 
-.bm-btn--nightmare {
-  background: linear-gradient(180deg, #35211e 0%, #241412 100%);
-  border-color: #7c2b24;
-  color: #ff9c92;
-}
-
-.bm-btn--nightmare[aria-pressed='true'] {
-  background: linear-gradient(180deg, #ff5947 0%, #b51f18 100%);
-  border-color: #ffd06b;
-  color: #fff6eb;
-}
-
 .bm-btn--cyan {
   background: linear-gradient(180deg, #74e8fb 0%, #27a3bd 100%);
   color: #0b181c;
@@ -268,6 +256,18 @@ input {
 .bm-btn[aria-pressed='true'] {
   background: linear-gradient(180deg, #f8be56 0%, #cf7b1b 100%);
   color: #16100a;
+}
+
+.bm-btn--nightmare {
+  background: linear-gradient(180deg, #35211e 0%, #241412 100%);
+  border-color: #7c2b24;
+  color: #ff9c92;
+}
+
+.bm-btn--nightmare[aria-pressed='true'] {
+  background: linear-gradient(180deg, #ff5947 0%, #b51f18 100%);
+  border-color: #ffd06b;
+  color: #fff6eb;
 }
 
 /* Badges & Keycaps */
