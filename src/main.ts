@@ -8,10 +8,14 @@ import {
   LOGICAL_WIDTH,
   PRESET_BLUEPRINTS,
   PVE_STAGES,
+  buildAiPvpBlueprint,
+  canAffordAnyBlueprintUpgrade,
   cloneBlueprint,
   defaultStorage,
   extractRoomCode,
   isPartUnlockedByContext,
+  resolvePveBlueprint,
+  resolvePvpBlueprint,
   type AiDifficulty,
   type AudioEventType,
   type BgmTrackId,
@@ -173,7 +177,7 @@ function bootstrap(): void {
       sfxVolume: save.sfxVolume,
       clearedStageCount: save.clearedStageIds.length,
       pvpRecord: save.pvpRecord,
-      leftBlueprint: defaultStorage.getActiveBlueprint(),
+      leftBlueprint: resolvePveBlueprint(defaultStorage.getActiveBlueprint(), save.partUpgrades),
       rightBlueprint: defaultStorage.getP2Blueprint(),
     });
   };
@@ -504,7 +508,10 @@ function bootstrap(): void {
       sfxVolume: save.sfxVolume,
       clearedStageCount: save.clearedStageIds.length,
       pvpRecord: save.pvpRecord,
-      leftBlueprint: defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!,
+      leftBlueprint: resolvePveBlueprint(
+        defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!,
+        save.partUpgrades,
+      ),
       rightBlueprint: defaultStorage.getP2Blueprint() ?? PRESET_BLUEPRINTS[1]!,
     },
     {
@@ -575,6 +582,26 @@ function bootstrap(): void {
           titleView.updateState({ scrap: save.scrap });
           return { ok: res.ok, save };
         },
+        onUpgradePart: (partId) => {
+          const res = defaultStorage.upgradePart(partId);
+          save = res.save;
+          syncTitleProgress();
+          return { ok: res.ok, newLevel: res.level, save };
+        },
+        onSetPartLevelSandbox: (partId, level) => {
+          save = defaultStorage.setPartLevelSandbox(partId, level);
+          syncTitleProgress();
+          return save;
+        },
+        onUpdatePvpUpgrades: (blueprintId, upgrades) => {
+          const res = defaultStorage.updateBlueprintPvpUpgrades(blueprintId, upgrades);
+          save = res.save;
+          const updated =
+            save.blueprints.find((b) => b.id === res.blueprintId) ??
+            defaultStorage.getActiveBlueprint();
+          syncTitleProgress();
+          return { bp: updated, save };
+        },
         onToggleSandbox: (enabled) => syncSandbox(enabled),
         onToggleMute: () => toggleMute(),
         onPlaySfx: (type) => playSfx(type),
@@ -585,6 +612,7 @@ function bootstrap(): void {
     } else {
       garageView.updateSave(save, audio.isMuted(), true);
     }
+    garageView.setMode(garageReturnRoute === 'arena_select' ? 'pvp' : 'pve');
     garageView.setDeployLabel(garageReturnRoute === 'arena_select' ? '返回擂台' : '出战');
     return garageView;
   };
@@ -666,7 +694,7 @@ function bootstrap(): void {
         mode: 'pve',
         pveStageId: stageId,
         pveDifficulty,
-        playerBlueprint: bp,
+        playerBlueprint: resolvePveBlueprint(bp, save.partUpgrades),
         sandboxMode: save.sandboxAllUnlocked,
       });
     },
@@ -678,14 +706,19 @@ function bootstrap(): void {
       p1Blueprint: VehicleBlueprint;
       p2Blueprint: VehicleBlueprint;
     }) => {
+      const p1Bp = resolvePvpBlueprint(opts.p1Blueprint);
+      const p2Bp =
+        opts.opponentType === 'ai'
+          ? buildAiPvpBlueprint(opts.p2Blueprint, opts.aiDifficulty)
+          : resolvePvpBlueprint(opts.p2Blueprint);
       startBattle({
         mode: 'pvp',
         pvpArenaId: opts.arenaId,
         pvpOpponentType: opts.opponentType,
         aiDifficulty: opts.aiDifficulty,
         pvpBestOf: opts.bestOf,
-        playerBlueprint: opts.p1Blueprint,
-        opponentBlueprint: opts.p2Blueprint,
+        playerBlueprint: p1Bp,
+        opponentBlueprint: p2Bp,
         sandboxMode: save.sandboxAllUnlocked,
       });
     },
@@ -945,12 +978,16 @@ function bootstrap(): void {
       (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
     ).map((p) => p.name);
 
+    const canUpgrade =
+      snapshot.mode === 'pve' &&
+      canAffordAnyBlueprintUpgrade(defaultStorage.getActiveBlueprint(), save);
     syncTitleProgress();
     battleHud.openResult({
       snapshot,
       isLocal2P,
       hasNextStage: Boolean(getNextStageId(snapshot.stageId)),
       newlyUnlockedNames,
+      canUpgrade,
     });
   };
 

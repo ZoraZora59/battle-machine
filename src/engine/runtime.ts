@@ -1,6 +1,8 @@
 import {
+  computeCombatStats,
   getChassisById,
   getHullById,
+  sanitizeUpgradeLevels,
   type AudioEvent,
   type AudioEventType,
   type BossSnapshot,
@@ -22,10 +24,10 @@ import {
   type StagePropSnapshot,
   type TeamSide,
   type VehicleBlueprint,
+  type VehicleUpgradeLevels,
   type VfxEvent,
   type VfxEventType,
 } from '@shared/index';
-import { computeCombatStats } from '@shared/index';
 
 export const FIXED_DT_MS = 1000 / 60;
 export const MAX_STEP_DT_MS = 100;
@@ -231,6 +233,7 @@ export interface EnemyAiMemory {
 
 export interface RuntimeEntity extends EntitySnapshot {
   stats: CombatStats;
+  upgradeLevels: VehicleUpgradeLevels;
   fireCooldownMs: number;
   ammoRegenTimerMs: number;
   ammoRegenDelayMs: number;
@@ -239,6 +242,8 @@ export interface RuntimeEntity extends EntitySnapshot {
   meleeHitIds: Set<string>;
   meleeHitCooldowns: Map<string, number>;
   flamerCastHits: Map<string, number>;
+  flamerDetonateCooldowns: Map<string, number>;
+  sawVampHealedThisCast: number;
   meleeTickAccumMs: number;
   airJumpsLeft: number;
   coyoteTimerMs: number;
@@ -261,6 +266,13 @@ export interface RuntimeEntity extends EntitySnapshot {
   ramCooldownMs: number;
   flipDurationMs: number;
   flipElapsedMs: number;
+  outOfCombatTimerMs: number;
+  bastionRegenAccumMs: number;
+  dodgeCooldownMs: number;
+  postMeleeBuffTimerMs: number;
+  postMeleeDamageReady: boolean;
+  sawSlamCooldownMs: number;
+  lastAirborneVy: number;
   comboCount: number;
   comboTimerMs: number;
   weaponHeat: number;
@@ -291,6 +303,15 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
   burnDps?: number;
   empShieldDrainMs?: number;
   parried?: boolean;
+  isSubmunition?: boolean;
+  splitKind?: 'howitzer_frag' | 'mortar_cluster';
+  bouncesLeft?: number;
+  igniteOnBlast?: boolean;
+  blastBurnDps?: number;
+  concussionStunMs?: number;
+  chainLightningDamage?: number;
+  singularityRadius?: number;
+  overheatedShot?: boolean;
 }
 
 export interface RuntimePickup extends PickupSnapshot {
@@ -443,7 +464,8 @@ export function createRuntimeEntity(options: {
 }): RuntimeEntity {
   const hull = getHullById(options.blueprint.hullId);
   const chassis = getChassisById(options.blueprint.chassisId);
-  const stats = computeCombatStats(options.blueprint);
+  const upgradeLevels = sanitizeUpgradeLevels(options.blueprint.upgrades);
+  const stats = computeCombatStats(options.blueprint, upgradeLevels);
   const maxHp = Math.max(30, Math.round(stats.hp * (options.hpScale ?? 1)));
   const width = hull.profile.bodyWidth;
   const height = hull.profile.bodyHeight + chassis.profile.clearance;
@@ -457,6 +479,8 @@ export function createRuntimeEntity(options: {
     blueprint: {
       ...options.blueprint,
       emblem: { ...options.blueprint.emblem, pixelGrid: [...options.blueprint.emblem.pixelGrid] },
+      ...(options.blueprint.upgrades ? { upgrades: { ...upgradeLevels } } : {}),
+      ...(options.blueprint.pvpUpgrades ? { pvpUpgrades: { ...options.blueprint.pvpUpgrades } } : {}),
     },
     x: options.x,
     y: options.groundY - height,
@@ -505,6 +529,7 @@ export function createRuntimeEntity(options: {
       meleeActive: false,
     },
     stats,
+    upgradeLevels,
     fireCooldownMs: 0,
     ammoRegenTimerMs: 0,
     ammoRegenDelayMs: 0,
@@ -513,8 +538,10 @@ export function createRuntimeEntity(options: {
     meleeHitIds: new Set<string>(),
     meleeHitCooldowns: new Map<string, number>(),
     flamerCastHits: new Map<string, number>(),
+    flamerDetonateCooldowns: new Map<string, number>(),
+    sawVampHealedThisCast: 0,
     meleeTickAccumMs: 0,
-    airJumpsLeft: chassis.profile.airJumps,
+    airJumpsLeft: stats.airJumps,
     coyoteTimerMs: 110,
     jumpBufferTimerMs: 0,
     dropThroughTimerMs: 0,
@@ -535,6 +562,13 @@ export function createRuntimeEntity(options: {
     ramCooldownMs: 0,
     flipDurationMs: 0,
     flipElapsedMs: 0,
+    outOfCombatTimerMs: 0,
+    bastionRegenAccumMs: 0,
+    dodgeCooldownMs: 0,
+    postMeleeBuffTimerMs: 0,
+    postMeleeDamageReady: false,
+    sawSlamCooldownMs: 0,
+    lastAirborneVy: 0,
     comboCount: 0,
     comboTimerMs: 0,
     weaponHeat: 0,

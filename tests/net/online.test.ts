@@ -6,6 +6,7 @@ import { OnlineClient } from '../../src/net/onlineClient';
 import { createGameSession } from '../../src/engine/gameLoop';
 import {
   PRESET_BLUEPRINTS,
+  PVP_UPGRADE_POINT_BUDGET,
   ROOM_CODE_LENGTH,
   buildSnapshotFromWire,
   cloneBlueprint,
@@ -16,6 +17,7 @@ import {
   normalizeRoomCode,
   sanitizeBlueprint,
   sanitizeInput,
+  sumUpgradePoints,
   toWireFrame,
   type ClientMessage,
   type GameSnapshot,
@@ -1462,4 +1464,76 @@ describe('WebSocket authoritative battle integration', () => {
       c2.close();
     }
   }, 20000);
+
+  it('clamps cheated >10-point upgrades on create_room, update_blueprint, and match_start', async () => {
+    activeServer = await createBattleServer('127.0.0.1', 0, {
+      maxConnections: 4,
+      maxConnectionsPerIp: 4,
+      maxRoomsPerIp: 2,
+    });
+    const port = activeServer.port;
+    const c1 = await openWs(port);
+    const c2 = await openWs(port);
+
+    try {
+      const cheatedBp = {
+        ...cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+        upgrades: { hull: 6, chassis: 6, primary: 6, secondary: 6 },
+      };
+
+      const joined1P = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c1, { type: 'create_room', arenaId: 'iron_pit', blueprint: cheatedBp });
+      const joined1 = await joined1P;
+      expect(sumUpgradePoints(joined1.room.players.p1?.blueprint.upgrades)).toBeLessThanOrEqual(
+        PVP_UPGRADE_POINT_BUDGET,
+      );
+
+      const joined2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c2, { type: 'join_room', code: joined1.room.code, blueprint: cheatedBp });
+      const joined2 = await joined2P;
+      expect(sumUpgradePoints(joined2.room.players.p2?.blueprint.upgrades)).toBeLessThanOrEqual(
+        PVP_UPGRADE_POINT_BUDGET,
+      );
+
+      const updatedStateP = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_state' }> =>
+          m.type === 'room_state' && Boolean(m.room.players.p1?.blueprint.upgrades),
+      );
+      wsSend(c1, {
+        type: 'update_blueprint',
+        blueprint: {
+          ...cheatedBp,
+          upgrades: { hull: 6, chassis: 6, primary: 6, secondary: 6 },
+        },
+      });
+      const updatedState = await updatedStateP;
+      expect(sumUpgradePoints(updatedState.room.players.p1?.blueprint.upgrades)).toBeLessThanOrEqual(
+        PVP_UPGRADE_POINT_BUDGET,
+      );
+
+      const matchStartP = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start',
+      );
+      wsSend(c1, { type: 'set_ready', ready: true });
+      wsSend(c2, { type: 'set_ready', ready: true });
+      const matchStart = await matchStartP;
+      expect(sumUpgradePoints(matchStart.match.p1Blueprint.upgrades)).toBeLessThanOrEqual(
+        PVP_UPGRADE_POINT_BUDGET,
+      );
+      expect(sumUpgradePoints(matchStart.match.p2Blueprint.upgrades)).toBeLessThanOrEqual(
+        PVP_UPGRADE_POINT_BUDGET,
+      );
+    } finally {
+      c1.close();
+      c2.close();
+    }
+  }, 15000);
 });

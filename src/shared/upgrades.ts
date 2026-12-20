@@ -1,0 +1,633 @@
+import type {
+  AiDifficulty,
+  PartMilestoneDef,
+  PartUpgradeTrack,
+  SaveData,
+  UpgradablePartId,
+  UpgradableSlot,
+  VehicleBlueprint,
+  VehicleUpgradeLevels,
+} from './types';
+
+export const MAX_PART_UPGRADE_LEVEL = 6;
+export const MILESTONE_TIER1_LEVEL = 3;
+export const MILESTONE_TIER2_LEVEL = 6;
+export const PVP_UPGRADE_POINT_BUDGET = 10;
+export const PVE_UPGRADE_COSTS = [60, 100, 160, 230, 320, 440] as const;
+
+export const UPGRADABLE_SLOTS: readonly UpgradableSlot[] = [
+  'hull',
+  'chassis',
+  'primary',
+  'secondary',
+] as const;
+
+const SLOT_LABELS: Readonly<Record<UpgradableSlot, string>> = {
+  hull: '体',
+  chassis: '行',
+  primary: '炮',
+  secondary: '副',
+};
+
+export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeTrack>> = {
+  // === Primary Weapons (5) ===
+  primary_howitzer: {
+    partId: 'primary_howitzer',
+    slot: 'primary',
+    perLevelChip: '伤+4.5 爆+4 装填-35',
+    perLevel: { primaryDamage: 4.5, blastRadius: 4, ammoRegenMs: -35 },
+    atLevels: {
+      2: { magSize: 1 },
+      4: { magSize: 1 },
+      6: { magSize: 1, blastRadius: 18 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'howitzer_frag',
+      name: '裂变破片',
+      chip: '爆炸分裂×2',
+    },
+    milestone2: {
+      level: 6,
+      id: 'howitzer_thermobaric',
+      name: '炽焰温压',
+      chip: '范围+18 · 灼烧',
+    },
+  },
+  primary_twin_mg: {
+    partId: 'primary_twin_mg',
+    slot: 'primary',
+    perLevelChip: '伤+1.1 速+0.35 弹+2',
+    perLevel: { primaryDamage: 1.1, fireRate: 0.35, magSize: 2, spreadDeg: -0.25 },
+    atLevels: {
+      3: { burstCount: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'mg_triple_burst',
+      name: '三联齐射',
+      chip: '齐射×3',
+    },
+    milestone2: {
+      level: 6,
+      id: 'mg_overheat_ap',
+      name: '过热穿甲',
+      chip: '高热+25% · 破甲',
+    },
+  },
+  primary_railgun: {
+    partId: 'primary_railgun',
+    slot: 'primary',
+    perLevelChip: '伤+7 装填-65 弹速+40',
+    perLevel: { primaryDamage: 7, ammoRegenMs: -65, projectileSpeed: 40 },
+    atLevels: {
+      3: { magSize: 1 },
+      6: { magSize: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'rail_arc',
+      name: '电磁裂弧',
+      chip: '命中连锁电弧',
+    },
+    milestone2: {
+      level: 6,
+      id: 'rail_super_emp',
+      name: '超导破盾',
+      chip: '穿甲75% · 重破盾',
+    },
+  },
+  primary_mortar: {
+    partId: 'primary_mortar',
+    slot: 'primary',
+    perLevelChip: '伤+6 爆+6 装填-50',
+    perLevel: { primaryDamage: 6, blastRadius: 6, ammoRegenMs: -50 },
+    atLevels: {
+      3: { magSize: 1 },
+      6: { magSize: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'mortar_cluster',
+      name: '集束齐落',
+      chip: '散射子雷×3',
+    },
+    milestone2: {
+      level: 6,
+      id: 'mortar_concussion',
+      name: '震荡轰击',
+      chip: '眩晕0.38s · 破甲',
+    },
+  },
+  primary_plasma: {
+    partId: 'primary_plasma',
+    slot: 'primary',
+    perLevelChip: '伤+4 速+0.22 爆+4 弹+1',
+    perLevel: { primaryDamage: 4, fireRate: 0.22, blastRadius: 4, magSize: 1 },
+    milestone1: {
+      level: 3,
+      id: 'plasma_ricochet',
+      name: '能量弹射',
+      chip: '弹射×1',
+    },
+    milestone2: {
+      level: 6,
+      id: 'plasma_singularity',
+      name: '过载奇点',
+      chip: '引力聚敌 · 破盾',
+    },
+  },
+
+  // === Secondary Weapons (5) ===
+  secondary_chainsaw: {
+    partId: 'secondary_chainsaw',
+    slot: 'secondary',
+    perLevelChip: '锯+12 伤+3 距+4 冷-18',
+    perLevel: { sawDps: 12, meleeDamage: 3, meleeRange: 4, meleeCooldownMs: -18 },
+    milestone1: {
+      level: 3,
+      id: 'saw_vamp',
+      name: '吸血锯齿',
+      chip: '切割回血',
+    },
+    milestone2: {
+      level: 6,
+      id: 'saw_wave',
+      name: '锯刃气浪',
+      chip: '斩出远程锯波',
+    },
+  },
+  secondary_flipper: {
+    partId: 'secondary_flipper',
+    slot: 'secondary',
+    perLevelChip: '伤+4.5 掀+22 击退+24',
+    perLevel: { meleeDamage: 4.5, flipForce: 22, knockback: 24, meleeCooldownMs: -35 },
+    milestone1: {
+      level: 3,
+      id: 'flipper_quake',
+      name: '高压震地',
+      chip: '前向震波浮空',
+    },
+    milestone2: {
+      level: 6,
+      id: 'flipper_deflect',
+      name: '重压弹反',
+      chip: '挥铲反弹炮弹',
+    },
+  },
+  secondary_drill: {
+    partId: 'secondary_drill',
+    slot: 'secondary',
+    perLevelChip: '伤+5 锯+9 距+4 冷-30',
+    perLevel: { meleeDamage: 5, sawDps: 9, meleeRange: 4, meleeCooldownMs: -30 },
+    milestone1: {
+      level: 3,
+      id: 'drill_armor',
+      name: '钻甲霸体',
+      chip: '冲刺减伤60% · 霸体',
+    },
+    milestone2: {
+      level: 6,
+      id: 'drill_shatter',
+      name: '碎盾爆钻',
+      chip: '瞬破护盾 · 爆破',
+    },
+  },
+  secondary_flamer: {
+    partId: 'secondary_flamer',
+    slot: 'secondary',
+    perLevelChip: '伤+2 灼+3.5 距+8 冷-35',
+    perLevel: { meleeDamage: 2, burnDps: 3.5, meleeRange: 8, meleeCooldownMs: -35 },
+    milestone1: {
+      level: 3,
+      id: 'flamer_wide',
+      name: '宽幅烈焰',
+      chip: '5股火浪 · 长灼烧',
+    },
+    milestone2: {
+      level: 6,
+      id: 'flamer_detonate',
+      name: '爆燃引爆',
+      chip: '灼烧目标殉爆',
+    },
+  },
+  secondary_hook: {
+    partId: 'secondary_hook',
+    slot: 'secondary',
+    perLevelChip: '伤+4 距+14 冷-45',
+    perLevel: { meleeDamage: 4, meleeRange: 14, meleeCooldownMs: -45 },
+    milestone1: {
+      level: 3,
+      id: 'hook_shock',
+      name: '高压麻痹',
+      chip: '长眩晕 · 削盾',
+    },
+    milestone2: {
+      level: 6,
+      id: 'hook_nova',
+      name: '磁暴回拉',
+      chip: '回弹+2 · 磁暴环',
+    },
+  },
+
+  // === Hulls (4) ===
+  hull_scout: {
+    partId: 'hull_scout',
+    slot: 'hull',
+    perLevelChip: 'HP+14 速+6 跃+5',
+    perLevel: { hp: 14, moveSpeed: 6, jumpPower: 5 },
+    milestone1: {
+      level: 3,
+      id: 'scout_evade',
+      name: '轻盈闪避',
+      chip: '起跳短暂无敌',
+    },
+    milestone2: {
+      level: 6,
+      id: 'scout_speedload',
+      name: '疾风装填',
+      chip: '高速装填+35%',
+    },
+  },
+  hull_bastion: {
+    partId: 'hull_bastion',
+    slot: 'hull',
+    perLevelChip: 'HP+22 甲+2.5 后坐-1',
+    perLevel: { hp: 22, armor: 2.5, recoil: -1 },
+    milestone1: {
+      level: 3,
+      id: 'bastion_thorns',
+      name: '反震装甲',
+      chip: '近距反伤18%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'bastion_regen',
+      name: '壁垒自修',
+      chip: '脱战缓修生命',
+    },
+  },
+  hull_spike: {
+    partId: 'hull_spike',
+    slot: 'hull',
+    perLevelChip: 'HP+17 甲+1.5 近+2.5 击退+12',
+    perLevel: { hp: 17, armor: 1.5, meleeDamage: 2.5, knockback: 12 },
+    milestone1: {
+      level: 3,
+      id: 'spike_ram_stun',
+      name: '重刺破甲',
+      chip: '冲撞+12 · 眩晕',
+    },
+    milestone2: {
+      level: 6,
+      id: 'spike_frenzy',
+      name: '狂飙冲锋',
+      chip: '近战后提速增伤',
+    },
+  },
+  hull_dome: {
+    partId: 'hull_dome',
+    slot: 'hull',
+    perLevelChip: 'HP+18 甲+2 装填-25',
+    perLevel: { hp: 18, armor: 2, ammoRegenMs: -25 },
+    atLevels: {
+      3: { magSize: 1 },
+      6: { magSize: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'dome_firecontrol',
+      name: '战术火控',
+      chip: '连击暴击+15%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'dome_core',
+      name: '能量核心',
+      chip: '盾冷-22% / 增益+45%',
+    },
+  },
+
+  // === Chassis (4) ===
+  chassis_saw_wheel: {
+    partId: 'chassis_saw_wheel',
+    slot: 'chassis',
+    perLevelChip: '速+5 锯+5 近+1.5',
+    perLevel: { moveSpeed: 5, contactSawDps: 5, meleeDamage: 1.5 },
+    milestone1: {
+      level: 3,
+      id: 'saw_wheel_shred',
+      name: '碎铁碾压',
+      chip: '碾压破甲35%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'saw_wheel_slam',
+      name: '涡轮锯轮',
+      chip: '重落释放锯震',
+    },
+  },
+  chassis_twin_tread: {
+    partId: 'chassis_twin_tread',
+    slot: 'chassis',
+    perLevelChip: 'HP+12 甲+2 速+4 后坐-1.5',
+    perLevel: { hp: 12, armor: 2, moveSpeed: 4, recoil: -1.5 },
+    milestone1: {
+      level: 3,
+      id: 'tread_siege',
+      name: '稳固炮台',
+      chip: '站桩射速+18% · 稳瞄',
+    },
+    milestone2: {
+      level: 6,
+      id: 'tread_anchor',
+      name: '重装锚定',
+      chip: '抗击退45% · 抗掀翻',
+    },
+  },
+  chassis_quad_leg: {
+    partId: 'chassis_quad_leg',
+    slot: 'chassis',
+    perLevelChip: '速+5 跃+10 击退+10',
+    perLevel: { moveSpeed: 5, jumpPower: 10, knockback: 10 },
+    atLevels: {
+      6: { airJumps: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'quad_stomp',
+      name: '重力踏击',
+      chip: '重落震飞敌机',
+    },
+    milestone2: {
+      level: 6,
+      id: 'quad_triple_jump',
+      name: '三段跃击',
+      chip: '空中跳跃+1',
+    },
+  },
+  chassis_hover_jet: {
+    partId: 'chassis_hover_jet',
+    slot: 'chassis',
+    perLevelChip: '速+7 跃+6 装填-18',
+    perLevel: { moveSpeed: 7, jumpPower: 6, ammoRegenMs: -18 },
+    milestone1: {
+      level: 3,
+      id: 'hover_air_aim',
+      name: '悬空稳瞄',
+      chip: '滞空主炮+15%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'hover_dash',
+      name: '喷射突进',
+      chip: '空跳水平推进',
+    },
+  },
+};
+
+const VALID_UPGRADABLE_SLOT_SET = new Set<string>(UPGRADABLE_SLOTS);
+const VALID_UPGRADABLE_PART_SET = new Set<string>(Object.keys(PART_UPGRADE_TRACKS));
+
+export function createZeroUpgrades(): VehicleUpgradeLevels {
+  return { hull: 0, chassis: 0, primary: 0, secondary: 0 };
+}
+
+export function isUpgradableSlot(slot: string): slot is UpgradableSlot {
+  return VALID_UPGRADABLE_SLOT_SET.has(slot);
+}
+
+export function isUpgradablePartId(partId: string): partId is UpgradablePartId {
+  return VALID_UPGRADABLE_PART_SET.has(partId);
+}
+
+export function getUpgradeTrack(partId: UpgradablePartId): PartUpgradeTrack {
+  return PART_UPGRADE_TRACKS[partId];
+}
+
+export function getNextUpgradeCost(currentLevel: number): number | null {
+  const lv = clampLevel(currentLevel);
+  if (lv >= MAX_PART_UPGRADE_LEVEL) return null;
+  return PVE_UPGRADE_COSTS[lv] ?? null;
+}
+
+export function clampLevel(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(MAX_PART_UPGRADE_LEVEL, Math.floor(value)));
+}
+
+export function sanitizeUpgradeLevels(raw?: Partial<VehicleUpgradeLevels> | null): VehicleUpgradeLevels {
+  if (!raw || typeof raw !== 'object') {
+    return createZeroUpgrades();
+  }
+  return {
+    hull: clampLevel(raw.hull),
+    chassis: clampLevel(raw.chassis),
+    primary: clampLevel(raw.primary),
+    secondary: clampLevel(raw.secondary),
+  };
+}
+
+export function sumUpgradePoints(levels?: Partial<VehicleUpgradeLevels> | null): number {
+  const clean = sanitizeUpgradeLevels(levels);
+  return clean.hull + clean.chassis + clean.primary + clean.secondary;
+}
+
+export function clampUpgradeBudget(
+  levels?: Partial<VehicleUpgradeLevels> | null,
+  budget: number = PVP_UPGRADE_POINT_BUDGET,
+): VehicleUpgradeLevels {
+  const clean = sanitizeUpgradeLevels(levels);
+  const maxBudget = Math.max(0, Math.floor(budget));
+  let total = sumUpgradePoints(clean);
+  if (total <= maxBudget) return clean;
+
+  // Deterministic trim order preserves weapon build identity as long as possible.
+  const trimOrder: UpgradableSlot[] = ['chassis', 'hull', 'secondary', 'primary'];
+  for (const slot of trimOrder) {
+    if (total <= maxBudget) break;
+    const excess = total - maxBudget;
+    const drop = Math.min(clean[slot], excess);
+    clean[slot] -= drop;
+    total -= drop;
+  }
+  return clean;
+}
+
+export function getBlueprintPartIdForSlot(
+  bp: Pick<VehicleBlueprint, 'hullId' | 'chassisId' | 'primaryId' | 'secondaryId'>,
+  slot: UpgradableSlot,
+): UpgradablePartId {
+  switch (slot) {
+    case 'hull':
+      return bp.hullId;
+    case 'chassis':
+      return bp.chassisId;
+    case 'primary':
+      return bp.primaryId;
+    case 'secondary':
+      return bp.secondaryId;
+  }
+}
+
+export const PRESET_PVP_UPGRADE_BUILDS: Readonly<Record<string, VehicleUpgradeLevels>> = {
+  preset_iron_reaper: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
+  preset_sand_viper: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
+  preset_hazard_bull: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+  preset_pyro_strider: { hull: 0, chassis: 4, primary: 3, secondary: 3 },
+  preset_storm_dome: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+};
+
+export function getPresetDefaultPvpUpgrades(bp: VehicleBlueprint): VehicleUpgradeLevels {
+  const preset = PRESET_PVP_UPGRADE_BUILDS[bp.id];
+  if (preset) {
+    return clampUpgradeBudget(preset, PVP_UPGRADE_POINT_BUDGET);
+  }
+  return { hull: 1, chassis: 0, primary: 6, secondary: 3 };
+}
+
+export function getPveLevelsForBlueprint(
+  bp: Pick<VehicleBlueprint, 'hullId' | 'chassisId' | 'primaryId' | 'secondaryId'>,
+  partUpgrades?: Partial<Record<UpgradablePartId, number>> | null,
+): VehicleUpgradeLevels {
+  if (!partUpgrades) return createZeroUpgrades();
+  return {
+    hull: clampLevel(partUpgrades[bp.hullId]),
+    chassis: clampLevel(partUpgrades[bp.chassisId]),
+    primary: clampLevel(partUpgrades[bp.primaryId]),
+    secondary: clampLevel(partUpgrades[bp.secondaryId]),
+  };
+}
+
+function cloneBlueprintShallow(bp: VehicleBlueprint): VehicleBlueprint {
+  return {
+    ...bp,
+    emblem: { ...bp.emblem, pixelGrid: [...bp.emblem.pixelGrid] },
+    ...(bp.upgrades ? { upgrades: sanitizeUpgradeLevels(bp.upgrades) } : {}),
+    ...(bp.pvpUpgrades ? { pvpUpgrades: sanitizeUpgradeLevels(bp.pvpUpgrades) } : {}),
+  };
+}
+
+export function resolvePveBlueprint(
+  bp: VehicleBlueprint,
+  partUpgrades?: Partial<Record<UpgradablePartId, number>> | null,
+): VehicleBlueprint {
+  const copy = cloneBlueprintShallow(bp);
+  copy.upgrades = getPveLevelsForBlueprint(bp, partUpgrades);
+  return copy;
+}
+
+export function resolvePvpBlueprint(
+  bp: VehicleBlueprint,
+  budget: number = PVP_UPGRADE_POINT_BUDGET,
+): VehicleBlueprint {
+  const copy = cloneBlueprintShallow(bp);
+  const raw = bp.pvpUpgrades ?? getPresetDefaultPvpUpgrades(bp);
+  const clean = clampUpgradeBudget(raw, budget);
+  copy.pvpUpgrades = { ...clean };
+  copy.upgrades = { ...clean };
+  return copy;
+}
+
+export function enforcePvpBlueprintBudget(
+  bp: VehicleBlueprint,
+  budget: number = PVP_UPGRADE_POINT_BUDGET,
+): VehicleBlueprint {
+  const copy = cloneBlueprintShallow(bp);
+  if (copy.upgrades) {
+    copy.upgrades = clampUpgradeBudget(copy.upgrades, budget);
+  }
+  if (copy.pvpUpgrades) {
+    copy.pvpUpgrades = clampUpgradeBudget(copy.pvpUpgrades, budget);
+  }
+  return copy;
+}
+
+export function buildAiPvpBlueprint(
+  bp: VehicleBlueprint,
+  difficulty: AiDifficulty,
+): VehicleBlueprint {
+  const copy = cloneBlueprintShallow(bp);
+  const budget = difficulty === 'easy' ? 4 : difficulty === 'normal' ? 7 : PVP_UPGRADE_POINT_BUDGET;
+  const isMelee =
+    bp.secondaryId === 'secondary_chainsaw' ||
+    bp.secondaryId === 'secondary_drill' ||
+    bp.chassisId === 'chassis_saw_wheel';
+
+  let build: VehicleUpgradeLevels;
+  if (budget === 4) {
+    build = isMelee
+      ? { hull: 1, chassis: 0, primary: 0, secondary: 3 }
+      : { hull: 1, chassis: 0, primary: 3, secondary: 0 };
+  } else if (budget === 7) {
+    build = isMelee
+      ? { hull: 1, chassis: 0, primary: 3, secondary: 3 }
+      : { hull: 1, chassis: 0, primary: 3, secondary: 3 };
+  } else {
+    build = isMelee
+      ? { hull: 1, chassis: 3, primary: 0, secondary: 6 }
+      : { hull: 1, chassis: 0, primary: 6, secondary: 3 };
+  }
+  const clean = clampUpgradeBudget(build, budget);
+  copy.upgrades = clean;
+  copy.pvpUpgrades = { ...clean };
+  return copy;
+}
+
+export function getSlotUpgradeLevel(
+  bp: Pick<VehicleBlueprint, 'upgrades'>,
+  slot: UpgradableSlot,
+): number {
+  return bp.upgrades ? clampLevel(bp.upgrades[slot]) : 0;
+}
+
+export function hasPartMilestone(
+  bp: Pick<VehicleBlueprint, 'upgrades'>,
+  slot: UpgradableSlot,
+  tier: 1 | 2,
+): boolean {
+  const lv = getSlotUpgradeLevel(bp, slot);
+  return lv >= (tier === 1 ? MILESTONE_TIER1_LEVEL : MILESTONE_TIER2_LEVEL);
+}
+
+export function getActiveMilestoneCount(
+  bp: Pick<VehicleBlueprint, 'upgrades'>,
+): number {
+  if (!bp.upgrades) return 0;
+  let count = 0;
+  for (const slot of UPGRADABLE_SLOTS) {
+    const lv = clampLevel(bp.upgrades[slot]);
+    if (lv >= MILESTONE_TIER1_LEVEL) count += 1;
+    if (lv >= MILESTONE_TIER2_LEVEL) count += 1;
+  }
+  return count;
+}
+
+export function getSlotMilestones(
+  bp: Pick<VehicleBlueprint, 'hullId' | 'chassisId' | 'primaryId' | 'secondaryId'>,
+  slot: UpgradableSlot,
+): [PartMilestoneDef, PartMilestoneDef] {
+  const track = getUpgradeTrack(getBlueprintPartIdForSlot(bp, slot));
+  return [track.milestone1, track.milestone2];
+}
+
+export function formatUpgradeSummary(levels?: Partial<VehicleUpgradeLevels> | null): string {
+  const clean = sanitizeUpgradeLevels(levels);
+  return UPGRADABLE_SLOTS.map((slot) => `${SLOT_LABELS[slot]}${clean[slot]}`).join(' ');
+}
+
+export function canAffordAnyBlueprintUpgrade(
+  bp: VehicleBlueprint,
+  save: Pick<SaveData, 'scrap' | 'partUpgrades' | 'sandboxAllUnlocked'>,
+): boolean {
+  if (save.sandboxAllUnlocked) return false;
+  for (const slot of UPGRADABLE_SLOTS) {
+    const partId = getBlueprintPartIdForSlot(bp, slot);
+    const lv = clampLevel(save.partUpgrades?.[partId]);
+    const cost = getNextUpgradeCost(lv);
+    if (cost !== null && save.scrap >= cost) {
+      return true;
+    }
+  }
+  return false;
+}

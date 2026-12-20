@@ -5,6 +5,7 @@ import {
   getPilotById,
   getPrimaryById,
   getSecondaryById,
+  getSlotUpgradeLevel,
   type BossSnapshot,
   type ChassisId,
   type EnemyArchetype,
@@ -1362,6 +1363,147 @@ function drawArchetypeBadge(
   void paint;
 }
 
+function drawUpgradeEvolution(
+  ctx: CanvasRenderingContext2D,
+  state: VehicleDrawState,
+  chassisTopY: number,
+  mounts: {
+    turretX: number;
+    turretY: number;
+    secondaryX: number;
+    secondaryY: number;
+    emblemX: number;
+    emblemY: number;
+    hatchX: number;
+    hatchY: number;
+  },
+  localAim: number,
+): void {
+  const hullLv = getSlotUpgradeLevel(state.blueprint, 'hull');
+  const chassisLv = getSlotUpgradeLevel(state.blueprint, 'chassis');
+  const primaryLv = getSlotUpgradeLevel(state.blueprint, 'primary');
+  const secondaryLv = getSlotUpgradeLevel(state.blueprint, 'secondary');
+  if (hullLv < 3 && chassisLv < 3 && primaryLv < 3 && secondaryLv < 3) return;
+
+  const pulse = 0.72 + Math.sin(state.timeSec * 10) * 0.28;
+
+  // Chassis evolution: gold reinforced guard rails (Lv.3+) & cyan hover pulse (Lv.6)
+  if (chassisLv >= 3) {
+    ctx.save();
+    drawSteelPlate(ctx, -34, chassisTopY + 1, 68, 7, '#f2a43b', '#8d5314', 3, 2, 0.35);
+    drawRivetRow(ctx, -26, chassisTopY + 4.5, 26, chassisTopY + 4.5, 4, 1.5);
+    if (chassisLv >= 6) {
+      ctx.strokeStyle = withAlpha('#58e0f7', 0.55 + pulse * 0.35);
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.ellipse(0, -4, 42, 7, 0, Math.PI * 0.08, Math.PI * 0.92);
+      ctx.stroke();
+      ctx.fillStyle = withAlpha('#9df8ff', 0.7 * pulse);
+      for (const px of [-24, 0, 24]) {
+        ctx.beginPath();
+        ctx.arc(px, chassisTopY + 10 + Math.sin(state.timeSec * 14 + px) * 2, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Hull evolution: amber shoulder trim (Lv.3+) & pulsing cyan energy core (Lv.6)
+  if (hullLv >= 3) {
+    ctx.save();
+    // Upper shoulder gold trim plate
+    drawSteelPlate(ctx, -26, chassisTopY - 38, 42, 6, '#f6b849', '#945b17', 2, 1.8, 0.4);
+    ctx.fillStyle = '#ffe59c';
+    ctx.fillRect(-20, chassisTopY - 37, 16, 2);
+    if (hullLv >= 6) {
+      // Compact energy core placed away from emblem flank
+      const coreX = mounts.emblemX > 0 ? -24 : 24;
+      const coreY = chassisTopY - 22;
+      ctx.beginPath();
+      ctx.arc(coreX, coreY, 6.8 + pulse * 1.4, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha('#5ee8ff', 0.25 * pulse);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(coreX, coreY, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffd452';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(coreX, coreY, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#5ee8ff';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(coreX - 1, coreY - 1, 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Primary evolution: gold breech collar (Lv.3+) & cyan muzzle charge ring (Lv.6)
+  if (primaryLv >= 3) {
+    ctx.save();
+    ctx.translate(mounts.turretX, mounts.turretY);
+    ctx.rotate(localAim);
+    traceRoundRect(ctx, 2, -6.5, 10, 13, 2);
+    ctx.fillStyle = '#f2a43b';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = '#ffe7a3';
+    ctx.fillRect(4, -4.5, 2.5, 9);
+    if (primaryLv >= 6) {
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(24, 0, 3.2, 8 + pulse * 1.6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha('#5ee8ff', 0.78 + pulse * 0.22);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(24, 0, 3.2, 8 + pulse * 1.6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Secondary evolution: amber guard claw (Lv.3+) & cyan blade edge glint (Lv.6)
+  if (secondaryLv >= 3) {
+    ctx.save();
+    ctx.translate(mounts.secondaryX, mounts.secondaryY);
+    tracePolygon(ctx, [
+      [-4, -8],
+      [9, -6],
+      [13, 0],
+      [9, 6],
+      [-4, 8],
+    ]);
+    ctx.fillStyle = '#f2a43b';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    if (secondaryLv >= 6) {
+      const tipX = 24 + pulse * 3;
+      ctx.beginPath();
+      ctx.moveTo(14, -7);
+      ctx.lineTo(tipX, 0);
+      ctx.lineTo(14, 7);
+      ctx.lineTo(18, 0);
+      ctx.closePath();
+      ctx.fillStyle = '#5ee8ff';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 function renderVehicleRig(
   ctx: CanvasRenderingContext2D,
   state: VehicleDrawState,
@@ -1440,6 +1582,9 @@ function renderVehicleRig(
     drawArchetypeForeground(ctx, state.archetype);
   }
 
+  // 8.5) Upgrade milestone visual evolution (Lv.3+ gold trim, Lv.6 cyan awakened core/rings)
+  drawUpgradeEvolution(ctx, state, chassisTopY, mounts, localAim);
+
   // 9) Progressive HP damage cracks & burning flames
   if (hpRatio < 0.72) {
     drawDamageCracks(ctx, -10, chassisTopY - 22, 16, 1 - hpRatio, seed, true);
@@ -1505,6 +1650,23 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.beginPath();
     ctx.ellipse(0, -40, 62, 46, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  // Subtle cyan ground energy halo when any combat slot hits awakened Lv.6
+  const hasAwakenedSlot =
+    getSlotUpgradeLevel(state.blueprint, 'hull') >= 6 ||
+    getSlotUpgradeLevel(state.blueprint, 'chassis') >= 6 ||
+    getSlotUpgradeLevel(state.blueprint, 'primary') >= 6 ||
+    getSlotUpgradeLevel(state.blueprint, 'secondary') >= 6;
+  if (hasAwakenedSlot) {
+    ctx.save();
+    const haloPulse = 0.24 + Math.sin(state.timeSec * 6) * 0.08;
+    ctx.strokeStyle = withAlpha('#5ee8ff', haloPulse);
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 52, 10, 0, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 

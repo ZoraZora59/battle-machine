@@ -5,11 +5,20 @@ import {
   getPrimaryById,
   getSecondaryById,
 } from './partsCatalog';
+import {
+  UPGRADABLE_SLOTS,
+  getBlueprintPartIdForSlot,
+  getUpgradeTrack,
+  sanitizeUpgradeLevels,
+  sumUpgradePoints,
+} from './upgrades';
 import type {
   CombatStats,
   NormalizedStats,
+  PartStatModifiers,
   StatBarKey,
   VehicleBlueprint,
+  VehicleUpgradeLevels,
 } from './types';
 
 function clamp(value: number, min: number, max: number): number {
@@ -20,16 +29,72 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+type ModKey = keyof PartStatModifiers;
+
 /**
  * Pure deterministic derivation of combat statistics from a vehicle blueprint.
- * All part weights and modifiers flow directly from partsCatalog.
+ * All part weights and modifiers flow directly from partsCatalog; optional
+ * upgrade levels (Lv.0..6 per combat slot) add deterministic growth without
+ * altering base values when upgrades are absent or all zero.
  */
-export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
+export function computeCombatStats(
+  blueprint: VehicleBlueprint,
+  upgradesOverride?: VehicleUpgradeLevels,
+): CombatStats {
   const hull = getHullById(blueprint.hullId);
   const chassis = getChassisById(blueprint.chassisId);
   const primary = getPrimaryById(blueprint.primaryId);
   const secondary = getSecondaryById(blueprint.secondaryId);
   const pilot = getPilotById(blueprint.pilotId);
+
+  const levels = sanitizeUpgradeLevels(upgradesOverride ?? blueprint.upgrades);
+  const hasUpgrades = sumUpgradePoints(levels) > 0;
+
+  const upg: Required<Record<ModKey, number>> = {
+    hp: 0,
+    armor: 0,
+    weight: 0,
+    moveSpeed: 0,
+    jumpPower: 0,
+    primaryDamage: 0,
+    fireRate: 0,
+    projectileSpeed: 0,
+    recoil: 0,
+    magSize: 0,
+    ammoRegenMs: 0,
+    meleeDamage: 0,
+    meleeRange: 0,
+    knockback: 0,
+    flipForce: 0,
+    sawDps: 0,
+    blastRadius: 0,
+    meleeCooldownMs: 0,
+    spreadDeg: 0,
+    contactSawDps: 0,
+    burnDps: 0,
+    burstCount: 0,
+    airJumps: 0,
+  };
+
+  if (hasUpgrades) {
+    for (const slot of UPGRADABLE_SLOTS) {
+      const lv = levels[slot];
+      if (lv <= 0) continue;
+      const track = getUpgradeTrack(getBlueprintPartIdForSlot(blueprint, slot));
+      for (const [k, v] of Object.entries(track.perLevel) as Array<[ModKey, number | undefined]>) {
+        if (v !== undefined) upg[k] += v * lv;
+      }
+      if (track.atLevels) {
+        for (let step = 1; step <= lv; step++) {
+          const stepMods = track.atLevels[step];
+          if (!stepMods) continue;
+          for (const [k, v] of Object.entries(stepMods) as Array<[ModKey, number | undefined]>) {
+            if (v !== undefined) upg[k] += v;
+          }
+        }
+      }
+    }
+  }
 
   const mods = [hull.statMods, chassis.statMods, primary.statMods, secondary.statMods, pilot.statMods];
   const sum = (key: keyof (typeof hull)['statMods']): number =>
@@ -43,51 +108,93 @@ export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
   // Extra mass gently trims speed and jump while adding slight stability against recoil.
   const weightOffset = weight - 70;
 
-  const hp = Math.round(clamp(sum('hp'), 150, 520));
-  const armor = Math.round(clamp(sum('armor'), 0, 55));
-  const moveSpeed = round1(clamp(sum('moveSpeed') - weightOffset * 1.15, 165, 390));
-  const jumpPower = round1(clamp(sum('jumpPower') - weightOffset * 0.85, 570, 760));
+  const hp = Math.round(clamp(sum('hp') + upg.hp, 150, hasUpgrades ? 680 : 520));
+  const armor = Math.round(clamp(sum('armor') + upg.armor, 0, hasUpgrades ? 75 : 55));
+  const moveSpeed = round1(
+    clamp(sum('moveSpeed') - weightOffset * 1.15 + upg.moveSpeed, 165, hasUpgrades ? 450 : 390),
+  );
+  const jumpPower = round1(
+    clamp(sum('jumpPower') - weightOffset * 0.85 + upg.jumpPower, 570, hasUpgrades ? 830 : 760),
+  );
 
-  const primaryDamage = round1(clamp(primary.profile.damage, 8, 120));
-  const fireRate = round1(clamp(primary.profile.fireRate, 0.4, 12));
-  const projectileSpeed = round1(clamp(primary.profile.projectileSpeed, 300, 1600));
+  const primaryDamage = round1(
+    clamp(primary.profile.damage + upg.primaryDamage, 8, hasUpgrades ? 180 : 120),
+  );
+  const fireRate = round1(
+    clamp(primary.profile.fireRate + upg.fireRate, 0.4, hasUpgrades ? 14 : 12),
+  );
+  const projectileSpeed = round1(
+    clamp(primary.profile.projectileSpeed + upg.projectileSpeed, 300, hasUpgrades ? 1900 : 1600),
+  );
   const recoil = round1(
     clamp(
-      (primary.profile.recoil + (hull.statMods.recoil ?? 0) + (chassis.statMods.recoil ?? 0)) *
+      (primary.profile.recoil +
+        (hull.statMods.recoil ?? 0) +
+        (chassis.statMods.recoil ?? 0) +
+        upg.recoil) *
         (1.05 - Math.min(0.45, weightOffset * 0.004)),
       2,
       48,
     ),
   );
-  const magSize = Math.round(clamp(primary.profile.magSize + (hull.statMods.magSize ?? 0), 2, 30));
+  const magSize = Math.round(
+    clamp(primary.profile.magSize + (hull.statMods.magSize ?? 0) + upg.magSize, 2, hasUpgrades ? 42 : 30),
+  );
   const ammoRegenMs = Math.round(
     clamp(
       primary.profile.ammoRegenMs +
         (hull.statMods.ammoRegenMs ?? 0) +
         (chassis.statMods.ammoRegenMs ?? 0) +
-        (pilot.statMods.ammoRegenMs ?? 0),
-      350,
+        (pilot.statMods.ammoRegenMs ?? 0) +
+        upg.ammoRegenMs,
+      hasUpgrades ? 240 : 350,
       2600,
     ),
   );
 
   const meleeDamage = round1(
     clamp(
-      secondary.profile.damage + (hull.statMods.meleeDamage ?? 0) + (chassis.statMods.meleeDamage ?? 0) + (pilot.statMods.meleeDamage ?? 0),
+      secondary.profile.damage +
+        (hull.statMods.meleeDamage ?? 0) +
+        (chassis.statMods.meleeDamage ?? 0) +
+        (pilot.statMods.meleeDamage ?? 0) +
+        upg.meleeDamage,
       8,
-      80,
+      hasUpgrades ? 130 : 80,
     ),
   );
-  const meleeRange = round1(clamp(secondary.profile.range, 50, 340));
+  const meleeRange = round1(clamp(secondary.profile.range + upg.meleeRange, 50, hasUpgrades ? 420 : 340));
   const knockback = round1(
-    clamp(secondary.profile.knockback + (hull.statMods.knockback ?? 0) + (chassis.statMods.knockback ?? 0), 30, 520),
+    clamp(
+      secondary.profile.knockback +
+        (hull.statMods.knockback ?? 0) +
+        (chassis.statMods.knockback ?? 0) +
+        upg.knockback,
+      30,
+      hasUpgrades ? 680 : 520,
+    ),
   );
-  const flipForce = round1(clamp(secondary.profile.flipForce, 0, 760));
-  const sawDps = round1(clamp(secondary.profile.sawDps, 0, 160));
-  const contactSawDps = round1(clamp(chassis.profile.contactSawDps, 0, 100));
-  const burnDps = round1(clamp(secondary.profile.burnDps, 0, 100));
-  const blastRadius = round1(clamp(primary.profile.blastRadius, 0, 130));
-  const meleeCooldownMs = Math.round(clamp(secondary.profile.cooldownMs, 200, 1800));
+  const flipForce = round1(clamp(secondary.profile.flipForce + upg.flipForce, 0, hasUpgrades ? 920 : 760));
+  const sawDps = round1(clamp(secondary.profile.sawDps + upg.sawDps, 0, hasUpgrades ? 250 : 160));
+  const contactSawDps = round1(
+    clamp(chassis.profile.contactSawDps + upg.contactSawDps, 0, hasUpgrades ? 160 : 100),
+  );
+  const burnDps = round1(clamp(secondary.profile.burnDps + upg.burnDps, 0, hasUpgrades ? 140 : 100));
+  const blastRadius = round1(
+    clamp(primary.profile.blastRadius + upg.blastRadius, 0, hasUpgrades ? 175 : 130),
+  );
+  const meleeCooldownMs = Math.round(
+    clamp(secondary.profile.cooldownMs + upg.meleeCooldownMs, hasUpgrades ? 150 : 200, 1800),
+  );
+  const burstCount = hasUpgrades
+    ? Math.max(1, Math.round(primary.profile.burstCount + upg.burstCount))
+    : primary.profile.burstCount;
+  const spreadDeg = hasUpgrades
+    ? round1(clamp(primary.profile.spreadDeg + upg.spreadDeg, 0.1, 15))
+    : primary.profile.spreadDeg;
+  const airJumps = hasUpgrades
+    ? Math.round(clamp(chassis.profile.airJumps + upg.airJumps, 0, 3))
+    : chassis.profile.airJumps;
 
   return {
     hp,
@@ -110,9 +217,9 @@ export function computeCombatStats(blueprint: VehicleBlueprint): CombatStats {
     burnDps,
     blastRadius,
     meleeCooldownMs,
-    burstCount: primary.profile.burstCount,
-    spreadDeg: primary.profile.spreadDeg,
-    airJumps: chassis.profile.airJumps,
+    burstCount,
+    spreadDeg,
+    airJumps,
   };
 }
 
@@ -127,7 +234,7 @@ function norm(value: number, min: number, max: number): number {
 export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
   const effectiveToughness = stats.hp * 0.72 + stats.armor * 4.8;
   const effectiveMobility = stats.moveSpeed * 0.8 + stats.jumpPower * 0.25 + stats.airJumps * 45;
-  const regenRate = 1000 / Math.max(350, stats.ammoRegenMs);
+  const regenRate = 1000 / Math.max(240, stats.ammoRegenMs);
   const effectiveBurstDps = stats.primaryDamage * stats.burstCount * stats.fireRate;
   const sustainedDps = stats.primaryDamage * stats.burstCount * regenRate;
   const effectiveFirepower =
@@ -140,7 +247,7 @@ export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
     stats.fireRate * Math.max(1, stats.burstCount * 0.65) +
     regenRate * 4.5 +
     stats.magSize * 0.18;
-  const meleeCycleRate = 1000 / Math.max(200, stats.meleeCooldownMs);
+  const meleeCycleRate = 1000 / Math.max(150, stats.meleeCooldownMs);
   const effectiveMeleePower =
     stats.meleeDamage * (0.9 + meleeCycleRate * 0.45) +
     stats.sawDps * 0.65 +
@@ -150,11 +257,11 @@ export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
     stats.knockback * 0.12;
 
   return {
-    armor: norm(effectiveToughness, 160, 460),
-    mobility: norm(effectiveMobility, 285, 540),
-    firepower: norm(effectiveFirepower, 60, 215),
-    fireRate: norm(effectiveFireRate, 3.5, 19.0),
-    melee: norm(effectiveMeleePower, 25, 210),
+    armor: norm(effectiveToughness, 160, 620),
+    mobility: norm(effectiveMobility, 285, 620),
+    firepower: norm(effectiveFirepower, 60, 320),
+    fireRate: norm(effectiveFireRate, 3.5, 25.0),
+    melee: norm(effectiveMeleePower, 25, 310),
     weight: norm(stats.weight, 45, 105),
   };
 }

@@ -2,8 +2,10 @@ import {
   PRESET_BLUEPRINTS,
   PVP_RULES,
   cloneBlueprint,
+  enforcePvpBlueprintBudget,
   evaluatePlatforms,
   getPvpArena,
+  hasPartMilestone,
   type AiDifficulty,
   type GameConfig,
   type GamePhase,
@@ -49,6 +51,7 @@ import {
   stepEntityTimers,
   stepProjectiles,
   stepShield,
+  triggerHardLandingShock,
   tryFirePrimary,
   tryTriggerSecondary,
 } from './weapons';
@@ -123,8 +126,10 @@ export class PvpModeState {
     this.jumpPads = createRuntimeJumpPads(this.arena.jumpPads);
     this.hazards = createRuntimeHazards(this.arena.hazards);
 
-    const bp1 = cloneBlueprint(config.playerBlueprint);
-    const bp2 = cloneBlueprint(config.opponentBlueprint ?? PRESET_BLUEPRINTS[1]!);
+    const bp1 = enforcePvpBlueprintBudget(cloneBlueprint(config.playerBlueprint));
+    const bp2 = enforcePvpBlueprintBudget(
+      cloneBlueprint(config.opponentBlueprint ?? PRESET_BLUEPRINTS[1]!),
+    );
 
     // PVP strict invariants: zero reserve ammo, fixed 3 non-regenerable shields.
     this.p1 = createRuntimeEntity({
@@ -206,6 +211,8 @@ export class PvpModeState {
     ent.meleeHitIds.clear();
     ent.meleeHitCooldowns.clear();
     ent.flamerCastHits.clear();
+    ent.flamerDetonateCooldowns.clear();
+    ent.sawVampHealedThisCast = 0;
     ent.meleeTickAccumMs = 0;
     ent.dropThroughTimerMs = 0;
     ent.coyoteTimerMs = 110;
@@ -222,6 +229,13 @@ export class PvpModeState {
     ent.hookSourceId = null;
     ent.contactSawTickMs = 0;
     ent.ramCooldownMs = 0;
+    ent.outOfCombatTimerMs = 0;
+    ent.bastionRegenAccumMs = 0;
+    ent.dodgeCooldownMs = 0;
+    ent.postMeleeBuffTimerMs = 0;
+    ent.postMeleeDamageReady = false;
+    ent.sawSlamCooldownMs = 0;
+    ent.lastAirborneVy = 0;
     ent.flipDurationMs = 0;
     ent.flipElapsedMs = 0;
     ent.weaponHeat = 0;
@@ -456,7 +470,15 @@ export class PvpModeState {
         tryTriggerSecondary(ctx, ent, input);
       }
       stepActiveMelee(ctx, ent, simDtMs);
-      stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events);
+      stepEntityPhysics(
+        ent,
+        dtSec,
+        this.bounds,
+        this.platforms,
+        this.events,
+        undefined,
+        (landingEnt, impactVy) => triggerHardLandingShock(ctx, landingEnt, impactVy),
+      );
     }
 
     if (!this.pendingRoundOutcome) {
@@ -466,10 +488,19 @@ export class PvpModeState {
     resolveEntityCollisions(this.entities, null, dtSec, this.bounds, {
       onContactDamage: (atk, def, dmg, kx, ky, reason) => {
         if (this.pendingRoundOutcome) return;
+        const sawShred =
+          reason === 'saw' &&
+          atk.blueprint.chassisId === 'chassis_saw_wheel' &&
+          hasPartMilestone(atk.blueprint, 'chassis', 1);
+        const spikeRam =
+          reason === 'ram' &&
+          atk.blueprint.hullId === 'hull_spike' &&
+          hasPartMilestone(atk.blueprint, 'hull', 1);
         applyDamageToEntity(ctx, def, dmg, atk, {
           knockX: kx,
           knockY: ky,
-          armorBypass: reason === 'saw' ? 0.1 : 0.15,
+          armorBypass: sawShred || spikeRam ? 0.35 : reason === 'saw' ? 0.1 : 0.15,
+          stunMs: spikeRam ? 280 : undefined,
         });
       },
     });

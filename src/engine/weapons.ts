@@ -6,6 +6,7 @@ import {
   getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
+  hasPartMilestone,
   type AudioEventType,
   type GameMode,
   type InputState,
@@ -166,6 +167,7 @@ export function applyDamageToEntity(
     textLabel?: string;
     sourceTeam?: TeamSide;
     isBurn?: boolean;
+    isThorns?: boolean;
   },
 ): DamageResult {
   if (!target.alive) {
@@ -227,8 +229,27 @@ export function applyDamageToEntity(
 
   const effectiveArmor = target.armor * (1 - clamp(options?.armorBypass ?? 0, 0, 0.9));
   let damage = rawDamage * getDamageMitigationFactor(effectiveArmor) * guardFactor;
+  // Drill Lv.3: 60% damage reduction while dashing.
+  if (
+    target.flags.dashing &&
+    target.blueprint.secondaryId === 'secondary_drill' &&
+    hasPartMilestone(target.blueprint, 'secondary', 1)
+  ) {
+    damage *= 0.4;
+  }
   if (source && source.flags.overchargeTimerMs > 0) {
     damage *= OVERCHARGE_MULT;
+  }
+  // Dome Lv.3: tactical fire control boosts combo damage by 15%.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.blueprint.hullId === 'hull_dome' &&
+    hasPartMilestone(source.blueprint, 'hull', 1) &&
+    source.comboCount >= (ctx.mode === 'pvp' ? 2 : 4)
+  ) {
+    damage *= 1.15;
   }
   if (ctx.mode === 'pvp' && ctx.suddenDeath) {
     damage *= PVP_RULES.suddenDeathDamageMult;
@@ -237,6 +258,32 @@ export function applyDamageToEntity(
   const finalDamage = Math.max(1, Math.round(damage));
   target.hp = Math.max(0, target.hp - finalDamage);
   target.hitFlash = 1;
+  // Reset Bastion out-of-combat self-repair timer on non-burn hits.
+  if (!options?.isThorns) {
+    target.outOfCombatTimerMs = 0;
+  }
+
+  // Bastion Lv.3: reflect 18% raw damage to nearby attackers (guarded by isThorns to prevent recursion).
+  if (
+    !options?.isThorns &&
+    !options?.isBurn &&
+    target.alive &&
+    target.hp > 0 &&
+    source &&
+    source.alive &&
+    source.id !== target.id &&
+    target.blueprint.hullId === 'hull_bastion' &&
+    hasPartMilestone(target.blueprint, 'hull', 1) &&
+    Math.hypot(source.x - target.x, source.y - target.y) <= 155
+  ) {
+    const thornsDmg = Math.max(2, Math.round(rawDamage * 0.18));
+    applyDamageToEntity(ctx, source, thornsDmg, target, {
+      armorBypass: 0.25,
+      ignoreInvuln: false,
+      isThorns: true,
+      textLabel: `反震 ${thornsDmg}`,
+    });
+  }
 
   if (options?.knockX || options?.knockY || options?.stunMs || options?.flip) {
     applyKnockback(
@@ -338,6 +385,15 @@ export function applyDamageToBoss(
   let damage = rawDamage * getDamageMitigationFactor(effectiveArmor);
   if (hitWeakPoint) damage *= WEAK_POINT_MULT;
   if (source && source.flags.overchargeTimerMs > 0) damage *= OVERCHARGE_MULT;
+  if (
+    !isBurn &&
+    source &&
+    source.blueprint.hullId === 'hull_dome' &&
+    hasPartMilestone(source.blueprint, 'hull', 1) &&
+    source.comboCount >= 4
+  ) {
+    damage *= 1.15;
+  }
 
   const finalDamage = Math.max(1, Math.round(damage));
   boss.hp = Math.max(0, boss.hp - finalDamage);
@@ -439,11 +495,19 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
 
   const refillStep = getAmmoRefillStep(ent.maxAmmo);
   const regenMs = getEffectiveAmmoRegenMs(ent, mode);
+  // Scout Lv.6: +35% faster ammo regeneration while moving fast.
+  const speedloadBoost =
+    ent.blueprint.hullId === 'hull_scout' &&
+    hasPartMilestone(ent.blueprint, 'hull', 2) &&
+    Math.abs(ent.vx) >= 210
+      ? 1.35
+      : 1;
+  const effDtMs = dtMs * speedloadBoost;
 
   if (mode === 'pvp') {
     // PVP: strictly zero reserve ammo, slow natural recharge only.
     ent.reserveAmmo = 0;
-    ent.ammoRegenTimerMs += dtMs;
+    ent.ammoRegenTimerMs += effDtMs;
     ent.ammoRegenProgress = clamp(ent.ammoRegenTimerMs / regenMs, 0, 1);
     if (ent.ammoRegenTimerMs >= regenMs) {
       ent.ammoRegenTimerMs -= regenMs;
@@ -459,7 +523,7 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
   // PVE: short regen draws from finite reserveAmmo; falls back to slow emergency regen if totally empty.
   if (ent.reserveAmmo > 0) {
     ent.emergencyRegenTimerMs = 0;
-    ent.ammoRegenTimerMs += dtMs;
+    ent.ammoRegenTimerMs += effDtMs;
     ent.ammoRegenProgress = clamp(ent.ammoRegenTimerMs / regenMs, 0, 1);
     if (ent.ammoRegenTimerMs >= regenMs) {
       ent.ammoRegenTimerMs -= regenMs;
@@ -476,7 +540,7 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
     ent.ammoRegenTimerMs = 0;
     // Slow fallback prevents softlock if a player burns all reserve ammo against a boss.
     const fallbackMs = Math.max(regenMs * 2.8, Math.round(ent.stats.ammoRegenMs * 2.5));
-    ent.emergencyRegenTimerMs += dtMs;
+    ent.emergencyRegenTimerMs += effDtMs;
     ent.ammoRegenProgress = clamp(ent.emergencyRegenTimerMs / fallbackMs, 0, 1);
     if (ent.emergencyRegenTimerMs >= fallbackMs) {
       ent.emergencyRegenTimerMs -= fallbackMs;
@@ -498,10 +562,28 @@ export function tryFirePrimary(
   const primary = getPrimaryById(ent.blueprint.primaryId);
   const profile = primary.profile;
 
-  const rateMult = ent.flags.rapidFireTimerMs > 0 ? RAPID_FIRE_MULT : 1;
+  const siegeMode =
+    ent.blueprint.chassisId === 'chassis_twin_tread' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1) &&
+    ent.flags.grounded &&
+    Math.abs(ent.vx) < 25;
+  const hoverAirAim =
+    ent.blueprint.chassisId === 'chassis_hover_jet' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1) &&
+    !ent.flags.grounded;
+  const spikeFrenzyShot =
+    ent.postMeleeDamageReady &&
+    ent.blueprint.hullId === 'hull_spike' &&
+    hasPartMilestone(ent.blueprint, 'hull', 2);
+  if (spikeFrenzyShot) {
+    ent.postMeleeDamageReady = false;
+  }
+
+  const rateMult = (ent.flags.rapidFireTimerMs > 0 ? RAPID_FIRE_MULT : 1) * (siegeMode ? 1.18 : 1);
   ent.fireCooldownMs = 1000 / Math.max(0.25, ent.stats.fireRate * rateMult);
   ent.ammo -= 1;
   ent.ammoRegenDelayMs = AMMO_REGEN_DELAY_MS;
+  const prevHeat = ent.weaponHeat;
   ent.weaponHeat = clamp(ent.weaponHeat + getWeaponHeatGain(primary.id), 0, 1);
 
   const turretY = ent.y + ent.height * 0.5 + hull.profile.turretOffsetY * 0.65;
@@ -527,9 +609,22 @@ export function tryFirePrimary(
   const muzzleX = ent.x + Math.cos(angle) * profile.muzzleLength;
   const muzzleY = turretY + Math.sin(angle) * profile.muzzleLength;
 
-  const burstCount = profile.burstCount;
-  const spreadRad = (profile.spreadDeg * Math.PI) / 180;
-  const dmgScale = ent.enemyMeta?.damageScale ?? 1;
+  // Read upgraded burstCount & spreadDeg from stats (not static profile!).
+  const burstCount = ent.stats.burstCount;
+  const spreadRad = ((ent.stats.spreadDeg * (siegeMode ? 0.5 : 1)) * Math.PI) / 180;
+  const dmgScale =
+    (ent.enemyMeta?.damageScale ?? 1) *
+    (hoverAirAim ? 1.15 : 1) *
+    (spikeFrenzyShot ? 1.25 : 1);
+
+  const primaryM1 = hasPartMilestone(ent.blueprint, 'primary', 1);
+  const primaryM2 = hasPartMilestone(ent.blueprint, 'primary', 2);
+  const overheatedShot = primary.id === 'primary_twin_mg' && primaryM2 && prevHeat >= 0.45;
+  const railSuperEmp = primary.id === 'primary_railgun' && primaryM2;
+  const howitzerThermo = primary.id === 'primary_howitzer' && primaryM2;
+  const mortarConcuss = primary.id === 'primary_mortar' && primaryM2;
+  const plasmaBounce = primary.id === 'primary_plasma' && primaryM1;
+  const plasmaSingularity = primary.id === 'primary_plasma' && primaryM2;
 
   for (let i = 0; i < burstCount; i++) {
     const jitter = (ctx.rng() - 0.5) * 2 * spreadRad;
@@ -552,11 +647,11 @@ export function tryFirePrimary(
       prevY: py,
       vx: Math.cos(shotAngle) * speed,
       vy: Math.sin(shotAngle) * speed,
-      radius: profile.projectileRadius,
+      radius: profile.projectileRadius + (howitzerThermo || plasmaSingularity ? 1.5 : 0),
       angle: shotAngle,
-      damage: ent.stats.primaryDamage * dmgScale,
+      damage: ent.stats.primaryDamage * dmgScale * (overheatedShot ? 1.25 : 1),
       blastRadius: ent.stats.blastRadius,
-      color: profile.projectileColor,
+      color: overheatedShot ? '#ff5733' : howitzerThermo ? '#ff6424' : profile.projectileColor,
       ageMs: 0,
       maxLifeMs:
         profile.projectileKind === 'rail'
@@ -570,11 +665,41 @@ export function tryFirePrimary(
       gravityScale: profile.gravityScale,
       trail: [{ x: px, y: py }],
       hitIds: new Set<string>(),
-      armorBypass: profile.projectileKind === 'rail' ? 0.55 : profile.projectileKind === 'plasma' ? 0.2 : 0,
+      armorBypass: railSuperEmp
+        ? 0.75
+        : overheatedShot
+          ? 0.45
+          : profile.projectileKind === 'rail'
+            ? 0.55
+            : profile.projectileKind === 'plasma'
+              ? 0.2
+              : mortarConcuss
+                ? 0.35
+                : 0,
       knockback: profile.projectileKind === 'shell' || profile.projectileKind === 'mortar' ? 160 : 85,
       pullForce: 0,
-      empShieldDrainMs:
-        profile.projectileKind === 'rail' ? 380 : profile.projectileKind === 'plasma' ? 260 : 0,
+      empShieldDrainMs: railSuperEmp
+        ? 720
+        : plasmaSingularity
+          ? 420
+          : howitzerThermo
+            ? 260
+            : profile.projectileKind === 'rail'
+              ? 380
+              : profile.projectileKind === 'plasma'
+                ? 260
+                : 0,
+      ...(overheatedShot ? { burnDps: 12 } : {}),
+      ...(primary.id === 'primary_howitzer' && primaryM1 ? { splitKind: 'howitzer_frag' as const } : {}),
+      ...(primary.id === 'primary_mortar' && primaryM1 ? { splitKind: 'mortar_cluster' as const } : {}),
+      ...(howitzerThermo ? { igniteOnBlast: true, blastBurnDps: 18 } : {}),
+      ...(mortarConcuss ? { concussionStunMs: 380 } : railSuperEmp ? { concussionStunMs: 220 } : {}),
+      ...(primary.id === 'primary_railgun' && primaryM1
+        ? { chainLightningDamage: ent.stats.primaryDamage * dmgScale * 0.45 }
+        : {}),
+      ...(plasmaBounce ? { bouncesLeft: 1 } : {}),
+      ...(plasmaSingularity ? { singularityRadius: 150 } : {}),
+      ...(overheatedShot ? { overheatedShot: true } : {}),
     };
     ctx.projectiles.push(proj);
   }
@@ -583,19 +708,19 @@ export function tryFirePrimary(
   ent.muzzleFlash = 1;
   ctx.events.emitVfx('muzzle', muzzleX, muzzleY, {
     angle,
-    radius: profile.projectileKind === 'rail' ? 28 : profile.projectileKind === 'bullet' ? 14 : 22,
-    color: profile.projectileColor,
-    intensity: 1,
+    radius: profile.projectileKind === 'rail' ? (railSuperEmp ? 36 : 28) : profile.projectileKind === 'bullet' ? 14 : 22,
+    color: overheatedShot ? '#ff5733' : profile.projectileColor,
+    intensity: spikeFrenzyShot || railSuperEmp ? 1.25 : 1,
   });
   if (profile.projectileKind === 'rail') {
     ctx.events.emitVfx('lightning', muzzleX, muzzleY, {
-      dx: Math.cos(angle) * 260,
-      dy: Math.sin(angle) * 260,
-      color: '#6be7ff',
-      intensity: 0.9,
-      durationMs: 140,
+      dx: Math.cos(angle) * (railSuperEmp ? 340 : 260),
+      dy: Math.sin(angle) * (railSuperEmp ? 340 : 260),
+      color: railSuperEmp ? '#a8f8ff' : '#6be7ff',
+      intensity: railSuperEmp ? 1.25 : 0.9,
+      durationMs: railSuperEmp ? 180 : 140,
     });
-    ctx.requestCameraShake(5);
+    ctx.requestCameraShake(railSuperEmp ? 7 : 5);
   } else if (profile.projectileKind === 'shell' || profile.projectileKind === 'mortar') {
     ctx.requestCameraShake(3.5);
   }
@@ -614,6 +739,9 @@ export function tryTriggerSecondary(
 
   const secondary = getSecondaryById(ent.blueprint.secondaryId);
   const profile = secondary.profile;
+  const secRange = ent.stats.meleeRange;
+  const secM1 = hasPartMilestone(ent.blueprint, 'secondary', 1);
+  const secM2 = hasPartMilestone(ent.blueprint, 'secondary', 2);
   const dmgScale = ent.enemyMeta?.damageScale ?? 1;
   const allowOblique = profile.meleeKind === 'flamer' || profile.meleeKind === 'hook';
   const resolvedAim = resolveSecondaryAimAngle(ent, input, allowOblique);
@@ -625,8 +753,22 @@ export function tryTriggerSecondary(
   ent.flags.meleeActive = true;
   ent.meleeHitIds.clear();
   ent.flamerCastHits.clear();
+  ent.sawVampHealedThisCast = 0;
   ent.meleeTickAccumMs = 0;
   ent.meleeAngle = resolvedAim.angle;
+
+  // Spike Hull Lv.6: triggering melee grants speed frenzy + next primary shot +25%.
+  if (ent.blueprint.hullId === 'hull_spike' && hasPartMilestone(ent.blueprint, 'hull', 2)) {
+    ent.postMeleeBuffTimerMs = 2200;
+    ent.postMeleeDamageReady = true;
+    ctx.events.emitVfx('boost', ent.x, ent.y + ent.height * 0.5, {
+      radius: 36,
+      color: '#ff9d2e',
+      secondaryColor: '#ffe066',
+      intensity: 0.9,
+      durationMs: 240,
+    });
+  }
 
   const originX = ent.x + ent.facing * (ent.width * 0.42);
   const originY = ent.y + ent.height * 0.46;
@@ -636,12 +778,47 @@ export function tryTriggerSecondary(
       ctx.events.emitAudio('melee_saw', { volume: 0.65 });
       ctx.events.emitVfx('slash', originX + ent.facing * 26, originY, {
         angle: ent.meleeAngle,
-        radius: profile.range * 0.62,
+        radius: secRange * 0.62,
         color: profile.effectColor,
         durationMs: profile.durationMs,
       });
       if (profile.lungeSpeed > 0) {
         ent.vx += ent.facing * profile.lungeSpeed * 0.5;
+      }
+      // Chainsaw Lv.6: launch a piercing ranged saw_wave crescent!
+      if (secM2) {
+        const waveSpeed = 540;
+        const wx = originX + ent.facing * 24;
+        const wy = originY;
+        const wAngle = ent.facing === 1 ? 0 : Math.PI;
+        ctx.projectiles.push({
+          id: ctx.nextProjectileId(),
+          ownerId: ent.id,
+          sourceRefId: ent.id,
+          team: ent.team,
+          ownerTeam: ent.team,
+          kind: 'saw_wave',
+          x: wx,
+          y: wy,
+          prevX: wx,
+          prevY: wy,
+          vx: ent.facing * waveSpeed,
+          vy: 0,
+          radius: 18,
+          angle: wAngle,
+          damage: ent.stats.meleeDamage * 1.35 * dmgScale,
+          blastRadius: 0,
+          color: '#ffd452',
+          ageMs: 0,
+          maxLifeMs: 460,
+          piercing: true,
+          gravityScale: 0,
+          trail: [{ x: wx, y: wy }],
+          hitIds: new Set<string>(),
+          armorBypass: 0.3,
+          knockback: 150,
+          pullForce: 0,
+        });
       }
       break;
 
@@ -649,28 +826,95 @@ export function tryTriggerSecondary(
       ctx.events.emitAudio('melee_flip', { volume: 0.72 });
       ctx.events.emitVfx('slash', originX + ent.facing * 28, originY - 6, {
         angle: ent.facing === 1 ? -0.6 : Math.PI + 0.6,
-        radius: profile.range * 0.72,
+        radius: secRange * 0.72,
         color: profile.effectColor,
         durationMs: 220,
       });
       ent.vx += ent.facing * profile.lungeSpeed * 0.6;
+      // Flipper Lv.6: deflect hostile projectiles in front arc!
+      if (secM2) {
+        for (const proj of ctx.projectiles) {
+          if (!isHostileTeam(ent.team, proj.team)) continue;
+          if (proj.kind === 'flame' || proj.kind === 'hook' || proj.kind === 'saw_wave' || proj.parried) continue;
+          const dx = proj.x - ent.x;
+          const dy = Math.abs(proj.y - originY);
+          const inFront = ent.facing === 1 ? dx >= -16 && dx <= 130 : dx <= 16 && dx >= -130;
+          if (!inFront || dy > 64) continue;
+          const origOwner = ctx.entities.find((e) => e.id === proj.ownerId);
+          const speed = Math.max(420, Math.hypot(proj.vx, proj.vy) * 1.2);
+          if (origOwner && origOwner.alive) {
+            const tx = origOwner.x - proj.x;
+            const ty = origOwner.y + origOwner.height * 0.45 - proj.y;
+            const len = Math.max(1, Math.hypot(tx, ty));
+            proj.vx = (tx / len) * speed;
+            proj.vy = (ty / len) * speed;
+          } else {
+            proj.vx = -proj.vx * 1.2;
+            proj.vy = -proj.vy * 1.2;
+          }
+          proj.angle = Math.atan2(proj.vy, proj.vx);
+          proj.ownerId = ent.id;
+          proj.team = ent.team;
+          proj.ownerTeam = ent.team;
+          proj.parried = true;
+          proj.hitIds.clear();
+          proj.ageMs = 0;
+          proj.maxLifeMs = Math.max(proj.maxLifeMs, 1400);
+          ctx.events.emitVfx('hit_text', proj.x, proj.y - 18, {
+            text: 'DEFLECT!',
+            color: '#ffe066',
+            intensity: 1.35,
+          });
+          ctx.events.emitVfx('spark', proj.x, proj.y, {
+            radius: 26,
+            color: '#ffe066',
+            intensity: 1.2,
+          });
+          ctx.events.emitAudio('shield_hit', { volume: 0.85, pitch: 1.45 });
+        }
+      }
       // Immediate hydraulic arc hit check.
-      executeSingleMeleeArc(ctx, ent, profile.range, ent.stats.meleeDamage * dmgScale, {
+      executeSingleMeleeArc(ctx, ent, secRange, ent.stats.meleeDamage * dmgScale, {
         knockX: ent.facing * ent.stats.knockback * 0.72,
         knockY: -ent.stats.flipForce,
         stunMs: 560,
         flip: true,
         armorBypass: 0.15,
       });
+      // Flipper Lv.3: forward ground shockwave launches enemies not hit by primary arc.
+      if (secM1) {
+        const waveRange = Math.max(165, secRange + 60);
+        const wLeft = ent.facing === 1 ? ent.x : ent.x - waveRange;
+        const wRight = ent.facing === 1 ? ent.x + waveRange : ent.x;
+        ctx.events.emitVfx('shockwave', originX + ent.facing * 52, ent.y + ent.height - 6, {
+          radius: 92,
+          color: '#ffae42',
+          intensity: 1.15,
+          durationMs: 280,
+        });
+        for (const target of ctx.entities) {
+          if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+          if (ent.meleeHitIds.has(target.id)) continue;
+          if (target.x >= wLeft && target.x <= wRight && Math.abs(target.y + target.height - (ent.y + ent.height)) <= 72) {
+            ent.meleeHitIds.add(target.id);
+            applyDamageToEntity(ctx, target, ent.stats.meleeDamage * 0.65 * dmgScale, ent, {
+              knockX: ent.facing * 180,
+              knockY: -360,
+              stunMs: 360,
+              armorBypass: 0.2,
+            });
+          }
+        }
+      }
       break;
 
     case 'drill':
       ctx.events.emitAudio('melee_drill', { volume: 0.74 });
       ent.flags.dashing = true;
-      ent.vx = ent.facing * profile.lungeSpeed;
+      ent.vx = ent.facing * profile.lungeSpeed * (secM1 ? 1.18 : 1);
       ctx.events.emitVfx('shockwave', originX, originY, {
-        radius: 34,
-        color: profile.effectColor,
+        radius: secM2 ? 48 : 34,
+        color: secM2 ? '#6be7ff' : profile.effectColor,
         durationMs: 200,
       });
       break;
@@ -681,9 +925,10 @@ export function tryTriggerSecondary(
         ctx,
         ent,
         ent.meleeAngle,
-        profile.range,
+        secRange,
         ent.stats.meleeDamage * dmgScale,
         ent.stats.burnDps * dmgScale,
+        secM1,
       );
       break;
 
@@ -709,16 +954,17 @@ export function tryTriggerSecondary(
         angle,
         damage: ent.stats.meleeDamage * dmgScale,
         blastRadius: 0,
-        color: profile.effectColor,
+        color: secM2 ? '#aefaff' : profile.effectColor,
         ageMs: 0,
-        maxLifeMs: Math.round((profile.range / HOOK_PROJECTILE_SPEED) * 1000) + 60,
+        maxLifeMs: Math.round((secRange / HOOK_PROJECTILE_SPEED) * 1000) + 60,
         piercing: false,
         gravityScale: 0,
         trail: [{ x: ent.x, y: originY }],
         hitIds: new Set<string>(),
-        armorBypass: 0.15,
+        armorBypass: secM1 ? 0.3 : 0.15,
         knockback: 0,
         pullForce: profile.pullForce,
+        empShieldDrainMs: secM1 ? 480 : 0,
       };
       ctx.projectiles.push(hookProj);
       break;
@@ -758,15 +1004,18 @@ function spawnFlameCone(
   range: number,
   damage: number,
   burnDps: number,
+  wideFlamer = false,
 ): void {
   const originX = ent.x + Math.cos(baseAngle) * (ent.width * 0.44);
   const originY = ent.y + ent.height * 0.45 + Math.sin(baseAngle) * 14;
   const dirX = Math.cos(baseAngle);
   const dirY = Math.sin(baseAngle);
-  const puffCount = 3;
+  const puffCount = wideFlamer ? 5 : 3;
+  const burnDur = wideFlamer ? 3400 : BURN_DURATION_MS;
+  const half = (puffCount - 1) / 2;
 
   for (let i = 0; i < puffCount; i++) {
-    const spread = ((i - 1) * 12 + (ctx.rng() - 0.5) * 8) * (Math.PI / 180);
+    const spread = ((i - half) * (wideFlamer ? 9.5 : 12) + (ctx.rng() - 0.5) * 8) * (Math.PI / 180);
     const angle = baseAngle + spread;
     const speed = 410 + ctx.rng() * 80;
     const maxLifeMs = Math.round((range / speed) * 1000);
@@ -783,11 +1032,11 @@ function spawnFlameCone(
       prevY: originY,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
-      radius: 15,
+      radius: wideFlamer ? 17 : 15,
       angle,
       damage,
       blastRadius: 0,
-      color: i === 1 ? '#ffae38' : '#ff5f24',
+      color: i === Math.floor(half) ? '#ffae38' : '#ff5f24',
       ageMs: 0,
       maxLifeMs,
       piercing: true,
@@ -801,12 +1050,13 @@ function spawnFlameCone(
   }
   ctx.events.emitVfx('flame', originX + dirX * 24, originY + dirY * 24, {
     angle: baseAngle,
-    radius: range * 0.5,
+    radius: range * (wideFlamer ? 0.6 : 0.5),
     color: '#ff5f24',
     secondaryColor: '#ffe066',
     durationMs: 220,
   });
 
+  const perpLimit = wideFlamer ? 82 : 58;
   // Also refresh burn along the aimed cone directly so oblique shots ignite immediately.
   for (const target of ctx.entities) {
     if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
@@ -815,8 +1065,8 @@ function spawnFlameCone(
     const relY = target.y + target.height * 0.5 - originY;
     const along = relX * dirX + relY * dirY;
     const perp = Math.abs(relX * -dirY + relY * dirX);
-    if (along > 0 && along <= range && perp <= 58) {
-      target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, BURN_DURATION_MS);
+    if (along > 0 && along <= range && perp <= perpLimit) {
+      target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, burnDur);
       target.burnDpsActive = Math.max(target.burnDpsActive, burnDps);
       target.burnSourceId = ent.id;
       target.burnSourceTeam = ent.team;
@@ -830,7 +1080,7 @@ function spawnFlameCone(
     const along = relX * dirX + relY * dirY;
     const perp = Math.abs(relX * -dirY + relY * dirX);
     if (along > 0 && along <= range + ctx.boss.width * 0.45 && perp <= ctx.boss.height * 0.6) {
-      ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, BURN_DURATION_MS);
+      ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, burnDur);
       ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, burnDps);
       ctx.boss.burnSourceId = ent.id;
       ctx.boss.burnSourceTeam = ent.team;
@@ -850,6 +1100,7 @@ function executeSingleMeleeArc(
     flip: boolean;
     armorBypass: number;
     shieldDrainMs?: number;
+    drillBlast?: boolean;
   },
 ): void {
   const reachLeft = ent.facing === 1 ? ent.x - 10 : ent.x - range;
@@ -889,6 +1140,9 @@ function executeSingleMeleeArc(
       stunMs: opts.stunMs,
       flip: opts.flip,
     });
+    if (opts.drillBlast && !res.blocked) {
+      triggerDrillShatterBlast(ctx, ent, target.x, target.y + target.height * 0.5, damage * 0.7);
+    }
     if (opts.flip && !res.blocked) {
       ctx.events.emitVfx('flip', target.x, target.y + target.height * 0.5, {
         radius: 48,
@@ -923,6 +1177,15 @@ function executeSingleMeleeArc(
         ent.y + ent.height * 0.4,
         opts.armorBypass,
       );
+      if (opts.drillBlast) {
+        triggerDrillShatterBlast(
+          ctx,
+          ent,
+          clamp(ent.x + ent.facing * 52, bossRect.left, bossRect.right),
+          ent.y + ent.height * 0.45,
+          damage * 0.7,
+        );
+      }
     }
   }
 
@@ -1247,6 +1510,9 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
   ent.meleeTimerMs -= dtMs;
   const secondary = getSecondaryById(ent.blueprint.secondaryId);
   const profile = secondary.profile;
+  const secRange = ent.stats.meleeRange;
+  const secM1 = hasPartMilestone(ent.blueprint, 'secondary', 1);
+  const secM2 = hasPartMilestone(ent.blueprint, 'secondary', 2);
   const dmgScale = ent.enemyMeta?.damageScale ?? 1;
 
   if (profile.meleeKind === 'saw') {
@@ -1256,8 +1522,8 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
       ent.meleeTickAccumMs -= SAW_TICK_MS;
       const tickDmg = (ent.stats.sawDps * (SAW_TICK_MS / 1000) + ent.stats.meleeDamage * 0.14) * dmgScale;
       const tempSet = new Set<string>();
-      const reachLeft = ent.facing === 1 ? ent.x - 6 : ent.x - profile.range;
-      const reachRight = ent.facing === 1 ? ent.x + profile.range : ent.x + 6;
+      const reachLeft = ent.facing === 1 ? ent.x - 6 : ent.x - secRange;
+      const reachRight = ent.facing === 1 ? ent.x + secRange : ent.x + 6;
       const hitbox = {
         left: reachLeft,
         right: reachRight,
@@ -1269,11 +1535,22 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
         if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
         const tRect = getCenteredRect(target.x, target.y, target.width, target.height);
         if (hitbox.left < tRect.right && hitbox.right > tRect.left && hitbox.top < tRect.bottom && hitbox.bottom > tRect.top) {
-          applyDamageToEntity(ctx, target, tickDmg, ent, {
+          const hitRes = applyDamageToEntity(ctx, target, tickDmg, ent, {
             knockX: ent.facing * sawKnock,
             knockY: -25,
             armorBypass: 0.1,
           });
+          // Chainsaw Lv.3: lifesteal up to 6 HP per tick (capped per cast to stay balanced).
+          if (secM1 && hitRes.dealt > 0 && ent.sawVampHealedThisCast < 18 && ent.hp < ent.maxHp) {
+            const heal = Math.min(6, Math.max(1, Math.round(hitRes.dealt * 0.14)), 18 - ent.sawVampHealedThisCast);
+            ent.hp = Math.min(ent.maxHp, ent.hp + heal);
+            ent.sawVampHealedThisCast += heal;
+            ctx.events.emitVfx('spark', ent.x, ent.y + ent.height * 0.35, {
+              radius: 14,
+              color: '#7ee081',
+              intensity: 0.75,
+            });
+          }
           ctx.events.emitVfx('spark', (ent.x + target.x) * 0.5, target.y + target.height * 0.45, {
             radius: 20,
             color: '#ffd452',
@@ -1285,7 +1562,7 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
       if (ctx.boss && ctx.boss.alive && ent.team === 'player') {
         const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
         if (hitbox.left < bRect.right && hitbox.right > bRect.left && hitbox.top < bRect.bottom && hitbox.bottom > bRect.top) {
-          applyDamageToBoss(
+          const bossHit = applyDamageToBoss(
             ctx,
             ctx.boss,
             tickDmg,
@@ -1294,6 +1571,11 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
             ent.y + ent.height * 0.45,
             0.12,
           );
+          if (secM1 && bossHit.dealt > 0 && ent.sawVampHealedThisCast < 18 && ent.hp < ent.maxHp) {
+            const heal = Math.min(6, Math.max(1, Math.round(bossHit.dealt * 0.14)), 18 - ent.sawVampHealedThisCast);
+            ent.hp = Math.min(ent.maxHp, ent.hp + heal);
+            ent.sawVampHealedThisCast += heal;
+          }
         }
       }
 
@@ -1304,14 +1586,15 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
       }
     }
   } else if (profile.meleeKind === 'drill') {
-    // Initial burst thrust + heavy shield-breaking impact.
-    executeSingleMeleeArc(ctx, ent, profile.range, ent.stats.meleeDamage * dmgScale, {
+    // Initial burst thrust + heavy shield-breaking impact (Lv.6 instant shatter + blast).
+    executeSingleMeleeArc(ctx, ent, secRange, ent.stats.meleeDamage * dmgScale, {
       knockX: ent.facing * ent.stats.knockback,
       knockY: -180,
       stunMs: 360,
       flip: false,
-      armorBypass: 0.5,
-      shieldDrainMs: 700,
+      armorBypass: secM2 ? 0.75 : 0.5,
+      shieldDrainMs: secM2 ? 1400 : 700,
+      drillBlast: secM2,
     });
 
     // Continuous auger drill sawDps multi-hit & ongoing shield pressure.
@@ -1320,8 +1603,8 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
       ent.meleeTickAccumMs -= SAW_TICK_MS;
       const drillTickDmg = ent.stats.sawDps * (SAW_TICK_MS / 1000) * dmgScale;
       if (drillTickDmg <= 0) break;
-      const reachLeft = ent.facing === 1 ? ent.x - 6 : ent.x - profile.range;
-      const reachRight = ent.facing === 1 ? ent.x + profile.range : ent.x + 6;
+      const reachLeft = ent.facing === 1 ? ent.x - 6 : ent.x - secRange;
+      const reachRight = ent.facing === 1 ? ent.x + secRange : ent.x + 6;
       const hitbox = {
         left: reachLeft,
         right: reachRight,
@@ -1333,16 +1616,16 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
         const tRect = getCenteredRect(target.x, target.y, target.width, target.height);
         if (hitbox.left < tRect.right && hitbox.right > tRect.left && hitbox.top < tRect.bottom && hitbox.bottom > tRect.top) {
           if (target.flags.shielding) {
-            drainShieldTimer(ctx, target, 240, 'BREAK!');
+            drainShieldTimer(ctx, target, secM2 ? 1400 : 240, 'BREAK!');
           }
           applyDamageToEntity(ctx, target, drillTickDmg, ent, {
             knockX: ent.facing * 70,
             knockY: -35,
-            armorBypass: 0.45,
+            armorBypass: secM2 ? 0.75 : 0.45,
           });
           ctx.events.emitVfx('spark', (ent.x + target.x) * 0.5, target.y + target.height * 0.45, {
             radius: 18,
-            color: '#f2e8cf',
+            color: secM2 ? '#6be7ff' : '#f2e8cf',
             intensity: 0.9,
           });
         }
@@ -1357,7 +1640,7 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
             ent,
             clamp(ent.x + ent.facing * 52, bRect.left, bRect.right),
             ent.y + ent.height * 0.45,
-            0.45,
+            secM2 ? 0.75 : 0.45,
           );
         }
       }
@@ -1375,9 +1658,10 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
         ctx,
         ent,
         ent.meleeAngle,
-        profile.range,
+        secRange,
         ent.stats.meleeDamage * dmgScale,
         ent.stats.burnDps * dmgScale,
+        secM1,
       );
     }
   }
@@ -1386,6 +1670,175 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
     ent.meleeTimerMs = 0;
     ent.flags.meleeActive = false;
     ent.flags.dashing = false;
+  }
+}
+
+function triggerDrillShatterBlast(
+  ctx: CombatContext,
+  ent: RuntimeEntity,
+  x: number,
+  y: number,
+  dmg: number,
+): void {
+  const radius = 85;
+  ctx.events.emitVfx('explosion', x, y, {
+    radius,
+    color: '#6be7ff',
+    secondaryColor: '#ffffff',
+    intensity: 1.25,
+  });
+  ctx.events.emitAudio('explosion_sm', { volume: 0.72, pitch: 1.15 });
+  ctx.requestCameraShake(7);
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+    const dist = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
+    if (dist <= radius + Math.max(target.width, target.height) * 0.35) {
+      applyDamageToEntity(ctx, target, dmg, ent, {
+        armorBypass: 0.65,
+        knockX: (target.x >= x ? 1 : -1) * 180,
+        knockY: -160,
+        stunMs: 240,
+      });
+    }
+  }
+}
+
+function triggerChainLightning(
+  ctx: CombatContext,
+  source: RuntimeEntity | null,
+  sourceTeam: TeamSide,
+  fromX: number,
+  fromY: number,
+  excludeId: string,
+  damage: number,
+): void {
+  let bestTarget: RuntimeEntity | null = null;
+  let bestDist = 220;
+  for (const cand of ctx.entities) {
+    if (!cand.alive || cand.id === excludeId || !isHostileTeam(sourceTeam, cand.team)) continue;
+    const d = Math.hypot(cand.x - fromX, cand.y + cand.height * 0.45 - fromY);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestTarget = cand;
+    }
+  }
+  if (bestTarget) {
+    const tx = bestTarget.x;
+    const ty = bestTarget.y + bestTarget.height * 0.45;
+    if (bestTarget.flags.shielding) {
+      drainShieldTimer(ctx, bestTarget, 220, 'ARC!');
+    }
+    applyDamageToEntity(ctx, bestTarget, damage, source, {
+      armorBypass: 0.4,
+      textLabel: `电弧 ${Math.max(1, Math.round(damage))}`,
+    });
+    ctx.events.emitVfx('lightning', fromX, fromY, {
+      dx: tx - fromX,
+      dy: ty - fromY,
+      color: '#6be7ff',
+      intensity: 1,
+      durationMs: 180,
+    });
+    return;
+  }
+  // Fall back to Boss if chaining from a nearby minion.
+  if (ctx.boss && ctx.boss.alive && ctx.boss.id !== excludeId && isHostileTeam(sourceTeam, 'boss')) {
+    const d = Math.hypot(ctx.boss.x - fromX, ctx.boss.y + ctx.boss.height * 0.5 - fromY);
+    if (d <= 240) {
+      applyDamageToBoss(ctx, ctx.boss, damage, source, ctx.boss.x, ctx.boss.y + ctx.boss.height * 0.5, 0.4);
+      ctx.events.emitVfx('lightning', fromX, fromY, {
+        dx: ctx.boss.x - fromX,
+        dy: ctx.boss.y + ctx.boss.height * 0.5 - fromY,
+        color: '#6be7ff',
+        intensity: 1,
+        durationMs: 180,
+      });
+    }
+  }
+}
+
+function triggerHookNova(
+  ctx: CombatContext,
+  puller: RuntimeEntity | null,
+  sourceTeam: TeamSide,
+  x: number,
+  y: number,
+): void {
+  // Refund +2 primary magazine rounds (NEVER touch reserveAmmo).
+  if (puller && puller.alive) {
+    puller.ammo = Math.min(puller.maxAmmo, puller.ammo + 2);
+  }
+  const radius = 110;
+  ctx.events.emitVfx('shockwave', x, y, {
+    radius,
+    color: '#5ee3ff',
+    intensity: 1.2,
+    durationMs: 280,
+  });
+  ctx.events.emitVfx('lightning', x - 34, y, {
+    dx: 68,
+    dy: 0,
+    color: '#aefaff',
+    intensity: 1.1,
+    durationMs: 200,
+  });
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(sourceTeam, target.team)) continue;
+    const dist = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
+    if (dist <= radius + Math.max(target.width, target.height) * 0.3) {
+      applyDamageToEntity(ctx, target, 28, puller, {
+        armorBypass: 0.35,
+        stunMs: 320,
+        textLabel: '磁暴 28',
+      });
+    }
+  }
+}
+
+function tryFlamerDetonate(
+  ctx: CombatContext,
+  source: RuntimeEntity | null,
+  sourceTeam: TeamSide,
+  targetId: string,
+  x: number,
+  y: number,
+  isBurning: boolean,
+): void {
+  if (!isBurning || !source) return;
+  if (source.blueprint.secondaryId !== 'secondary_flamer' || !hasPartMilestone(source.blueprint, 'secondary', 2)) {
+    return;
+  }
+  if ((source.flamerDetonateCooldowns.get(targetId) ?? 0) > 0) return;
+  source.flamerDetonateCooldowns.set(targetId, 600);
+  const radius = 90;
+  ctx.events.emitVfx('explosion', x, y, {
+    radius,
+    color: '#ff5f24',
+    secondaryColor: '#ffe066',
+    intensity: 1.25,
+  });
+  ctx.events.emitVfx('hit_text', x, y - 22, {
+    text: 'IGNITE!',
+    color: '#ffe066',
+    intensity: 1.3,
+  });
+  ctx.events.emitAudio('explosion_sm', { volume: 0.78, pitch: 0.96 });
+  ctx.requestCameraShake(6);
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(sourceTeam, target.team)) continue;
+    const d = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
+    if (d <= radius + Math.max(target.width, target.height) * 0.35) {
+      applyDamageToEntity(ctx, target, 34, source, {
+        armorBypass: 0.35,
+        knockY: -120,
+      });
+    }
+  }
+  if (ctx.boss && ctx.boss.alive && isHostileTeam(sourceTeam, 'boss')) {
+    const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+    if (circleIntersectsRect(x, y, radius, bRect)) {
+      applyDamageToBoss(ctx, ctx.boss, 34, source, x, y, 0.35);
+    }
   }
 }
 
@@ -1448,7 +1901,10 @@ export function stepShield(
     ent.shieldActiveTimerMs = SHIELD_DURATION_MS;
     ent.shieldElapsedMs = 0;
     ent.flags.shieldTimerMs = SHIELD_DURATION_MS;
-    ent.shieldCooldownMs = PVP_RULES.shieldCooldownMs;
+    // Dome Lv.6: -22% shield cooldown in PVP.
+    const domeCore =
+      ent.blueprint.hullId === 'hull_dome' && hasPartMilestone(ent.blueprint, 'hull', 2);
+    ent.shieldCooldownMs = Math.round(PVP_RULES.shieldCooldownMs * (domeCore ? 0.78 : 1));
     ent.shieldCooldownProgress = 0;
 
     // Opening shield immediately cancels any ongoing melee/dash.
@@ -1500,13 +1956,54 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
     ent.weaponHeat = Math.max(0, ent.weaponHeat - coolRate * dtSec);
   }
 
-  // Per-target flamer hit cooldowns.
+  // Per-target flamer hit & detonation cooldowns.
   if (ent.meleeHitCooldowns.size > 0) {
     for (const [key, remaining] of ent.meleeHitCooldowns) {
       const next = remaining - dtMs;
       if (next <= 0) ent.meleeHitCooldowns.delete(key);
       else ent.meleeHitCooldowns.set(key, next);
     }
+  }
+  if (ent.flamerDetonateCooldowns.size > 0) {
+    for (const [key, remaining] of ent.flamerDetonateCooldowns) {
+      const next = remaining - dtMs;
+      if (next <= 0) ent.flamerDetonateCooldowns.delete(key);
+      else ent.flamerDetonateCooldowns.set(key, next);
+    }
+  }
+
+  if (ent.dodgeCooldownMs > 0) ent.dodgeCooldownMs = Math.max(0, ent.dodgeCooldownMs - dtMs);
+  if (ent.sawSlamCooldownMs > 0) ent.sawSlamCooldownMs = Math.max(0, ent.sawSlamCooldownMs - dtMs);
+  if (ent.postMeleeBuffTimerMs > 0) {
+    ent.postMeleeBuffTimerMs = Math.max(0, ent.postMeleeBuffTimerMs - dtMs);
+    if (ent.postMeleeBuffTimerMs <= 0) {
+      ent.postMeleeDamageReady = false;
+    }
+  }
+
+  // Bastion Lv.6: out-of-combat self-repair after 4000ms without taking damage.
+  ent.outOfCombatTimerMs += dtMs;
+  if (
+    ent.alive &&
+    ent.hp < ent.maxHp &&
+    ent.blueprint.hullId === 'hull_bastion' &&
+    hasPartMilestone(ent.blueprint, 'hull', 2) &&
+    ent.outOfCombatTimerMs >= 4000
+  ) {
+    ent.bastionRegenAccumMs += dtMs;
+    if (ent.bastionRegenAccumMs >= 1000) {
+      ent.bastionRegenAccumMs -= 1000;
+      const healRate = ctx.mode === 'pvp' ? 0.022 : 0.035;
+      const heal = Math.max(2, Math.round(ent.maxHp * healRate));
+      ent.hp = Math.min(ent.maxHp, ent.hp + heal);
+      ctx.events.emitVfx('hit_text', ent.x, ent.y - 18, {
+        text: `+${heal}`,
+        color: '#6ef58f',
+        intensity: 0.72,
+      });
+    }
+  } else {
+    ent.bastionRegenAccumMs = 0;
   }
 
   if (ent.flags.invulnTimerMs > 0) ent.flags.invulnTimerMs = Math.max(0, ent.flags.invulnTimerMs - dtMs);
@@ -1606,6 +2103,85 @@ export function damageSecretDoor(ctx: CombatContext, damage: number): boolean {
   return false;
 }
 
+function spawnSubmunitions(
+  ctx: CombatContext,
+  proj: RuntimeProjectile,
+  x: number,
+  y: number,
+): void {
+  if (proj.isSubmunition || !proj.splitKind) return;
+  if (proj.splitKind === 'howitzer_frag') {
+    const offsets = [-180, 180];
+    for (const vx of offsets) {
+      ctx.projectiles.push({
+        id: ctx.nextProjectileId(),
+        ownerId: proj.ownerId,
+        sourceRefId: proj.sourceRefId,
+        team: proj.team,
+        ownerTeam: proj.ownerTeam,
+        kind: 'shell',
+        x,
+        y: y - 10,
+        prevX: x,
+        prevY: y - 10,
+        vx: vx + (ctx.rng() - 0.5) * 40,
+        vy: -285 - ctx.rng() * 45,
+        radius: 5.5,
+        angle: -Math.PI * 0.5,
+        damage: proj.damage * 0.35,
+        blastRadius: 36,
+        color: '#ffba42',
+        ageMs: 0,
+        maxLifeMs: 1100,
+        piercing: false,
+        gravityScale: 0.88,
+        trail: [{ x, y: y - 10 }],
+        hitIds: new Set<string>(),
+        armorBypass: proj.armorBypass,
+        knockback: 90,
+        pullForce: 0,
+        isSubmunition: true,
+        igniteOnBlast: proj.igniteOnBlast,
+        blastBurnDps: proj.blastBurnDps,
+      });
+    }
+  } else if (proj.splitKind === 'mortar_cluster') {
+    const spreads = [-210, 0, 210];
+    for (const vx of spreads) {
+      ctx.projectiles.push({
+        id: ctx.nextProjectileId(),
+        ownerId: proj.ownerId,
+        sourceRefId: proj.sourceRefId,
+        team: proj.team,
+        ownerTeam: proj.ownerTeam,
+        kind: 'mortar',
+        x,
+        y: y - 12,
+        prevX: x,
+        prevY: y - 12,
+        vx: vx + (ctx.rng() - 0.5) * 30,
+        vy: vx === 0 ? -360 : -295,
+        radius: 6,
+        angle: -Math.PI * 0.5,
+        damage: proj.damage * 0.4,
+        blastRadius: 48,
+        color: '#ff9038',
+        ageMs: 0,
+        maxLifeMs: 1350,
+        piercing: false,
+        gravityScale: 1.0,
+        trail: [{ x, y: y - 12 }],
+        hitIds: new Set<string>(),
+        armorBypass: proj.armorBypass,
+        knockback: 110,
+        pullForce: 0,
+        isSubmunition: true,
+        concussionStunMs: proj.concussionStunMs,
+      });
+    }
+  }
+}
+
 function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y: number): void {
   const radius = proj.blastRadius;
   const source = ctx.entities.find((e) => e.id === proj.ownerId) ?? null;
@@ -1615,6 +2191,14 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
     secondaryColor: '#ffe066',
     intensity: radius >= 80 ? 1.25 : 0.95,
   });
+  if (proj.igniteOnBlast || proj.concussionStunMs || proj.singularityRadius) {
+    ctx.events.emitVfx('shockwave', x, y, {
+      radius: Math.max(radius * 1.1, proj.singularityRadius ?? 0),
+      color: proj.singularityRadius ? '#7be3f6' : '#ffae38',
+      intensity: 1.15,
+      durationMs: 280,
+    });
+  }
   ctx.events.emitAudio(radius >= 65 ? 'explosion_lg' : 'explosion_sm', {
     volume: radius >= 65 ? 0.72 : 0.48,
   });
@@ -1634,8 +2218,30 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
       applyDamageToEntity(ctx, target, proj.damage * falloff, source, {
         armorBypass: proj.armorBypass,
         knockX: dir * proj.knockback * falloff,
-        knockY: -120 * falloff,
+        knockY: proj.concussionStunMs ? -220 * falloff : -120 * falloff,
+        stunMs: proj.concussionStunMs,
       });
+      if (proj.igniteOnBlast && !target.flags.shielding) {
+        target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 2200);
+        target.burnDpsActive = Math.max(target.burnDpsActive, proj.blastBurnDps ?? 18);
+        target.burnSourceId = proj.ownerId;
+        target.burnSourceTeam = proj.team;
+      }
+    }
+  }
+
+  // Plasma Lv.6 singularity pulls nearby enemies inward toward blast center.
+  if (proj.singularityRadius && proj.singularityRadius > 0) {
+    for (const target of ctx.entities) {
+      if (!target.alive || !isHostileTeam(proj.team, target.team) || target.flags.shielding) continue;
+      const dx = x - target.x;
+      const dy = y - (target.y + target.height * 0.5);
+      const dist = Math.hypot(dx, dy);
+      if (dist > 8 && dist <= proj.singularityRadius) {
+        const pull = (1 - dist / proj.singularityRadius) * 290;
+        target.vx += (dx / dist) * pull;
+        target.vy += (dy / dist) * pull * 0.35;
+      }
     }
   }
 
@@ -1643,6 +2249,12 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
     const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
     if (circleIntersectsRect(x, y, radius, bRect)) {
       applyDamageToBoss(ctx, ctx.boss, proj.damage * 0.9, source, x, y, proj.armorBypass);
+      if (proj.igniteOnBlast) {
+        ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 2200);
+        ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.blastBurnDps ?? 18);
+        ctx.boss.burnSourceId = proj.ownerId;
+        ctx.boss.burnSourceTeam = proj.team;
+      }
     }
   }
 
@@ -1652,6 +2264,9 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
   } else {
     damagePropsAndScaffoldsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
   }
+
+  // Spawn Howitzer Lv.3 frag or Mortar Lv.3 cluster submunitions (non-recursive).
+  spawnSubmunitions(ctx, proj, x, y);
 }
 
 function projectileHitsRect(
@@ -1723,6 +2338,18 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       proj.x = hitLeftWall
         ? ctx.bounds.wallInset + proj.radius
         : ctx.bounds.worldWidth - ctx.bounds.wallInset - proj.radius;
+      // Plasma Lv.3: bounce off side walls once instead of terminating!
+      if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+        proj.bouncesLeft -= 1;
+        proj.vx = -proj.vx;
+        proj.angle = Math.atan2(proj.vy, proj.vx);
+        proj.damage *= 0.75;
+        proj.maxLifeMs += 550;
+        proj.prevX = proj.x;
+        proj.prevY = proj.y;
+        ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 22, color: '#4cf3ff', intensity: 0.95 });
+        continue;
+      }
       if (proj.blastRadius >= 32 || proj.kind === 'shell' || proj.kind === 'mortar' || proj.kind === 'boss_missile') {
         triggerBlast(ctx, proj, proj.x, proj.y);
       } else {
@@ -1888,6 +2515,10 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
           target.shieldCooldownMs = Math.max(0, target.shieldCooldownMs - PVP_RULES.shieldCooldownMs * 0.25);
           target.shieldParryFlash = 1;
+          // Dome Lv.6: perfect parry refills +2 primary magazine rounds (reserveAmmo untouched).
+          if (target.blueprint.hullId === 'hull_dome' && hasPartMilestone(target.blueprint, 'hull', 2)) {
+            target.ammo = Math.min(target.maxAmmo, target.ammo + 2);
+          }
           if (target.isPlayer) {
             ctx.stats.perfectParries = (ctx.stats.perfectParries ?? 0) + 1;
           }
@@ -1935,6 +2566,16 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             }
             if (proj.empShieldDrainMs && proj.empShieldDrainMs > 0) {
               drainShieldTimer(ctx, target, proj.empShieldDrainMs, 'BREAK!');
+              // Hook Lv.3 drains shield and still pulls if shield shattered or hit by hook.
+              if (proj.kind === 'hook' && !target.flags.shielding && source && source.alive) {
+                const dx = source.x - target.x;
+                target.vx = (dx >= 0 ? 1 : -1) * Math.min(proj.pullForce, Math.max(260, Math.abs(dx) * 3.1));
+                target.vy = Math.min(target.vy, -190);
+                target.flags.grounded = false;
+                target.flags.hooked = true;
+                target.hookedTimerMs = 280;
+                target.hookSourceId = source.id;
+              }
             } else {
               ctx.events.emitVfx('hit_text', target.x, target.y - 10, {
                 text: 'BLOCK',
@@ -1950,16 +2591,24 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
         if (proj.kind === 'flame') {
           tryApplyFlamerHit(source, target.id, proj.burnDps ?? 0, () => {
+            const wasBurning = target.flags.burningTimerMs > 0;
             const dir = proj.vx >= 0 ? 1 : -1;
             applyDamageToEntity(ctx, target, proj.damage, source, {
               armorBypass: proj.armorBypass,
               knockX: dir * proj.knockback,
               knockY: -45,
             });
-            target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, BURN_DURATION_MS);
+            const wideFlamer =
+              source?.blueprint.secondaryId === 'secondary_flamer' &&
+              hasPartMilestone(source.blueprint, 'secondary', 1);
+            target.flags.burningTimerMs = Math.max(
+              target.flags.burningTimerMs,
+              wideFlamer ? 3400 : BURN_DURATION_MS,
+            );
             target.burnDpsActive = Math.max(target.burnDpsActive, proj.burnDps ?? 16);
             target.burnSourceId = proj.ownerId;
             target.burnSourceTeam = proj.team;
+            tryFlamerDetonate(ctx, source, proj.team, target.id, hitX, hitY, wasBurning);
           });
           continue;
         }
@@ -1968,9 +2617,15 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
         if (proj.kind === 'hook') {
           const puller = source;
+          const hookM1 =
+            puller?.blueprint.secondaryId === 'secondary_hook' &&
+            hasPartMilestone(puller.blueprint, 'secondary', 1);
+          const hookM2 =
+            puller?.blueprint.secondaryId === 'secondary_hook' &&
+            hasPartMilestone(puller.blueprint, 'secondary', 2);
           applyDamageToEntity(ctx, target, proj.damage, puller, {
             armorBypass: proj.armorBypass,
-            stunMs: 280,
+            stunMs: hookM1 ? 620 : 280,
           });
           if (puller && puller.alive && !target.flags.shielding) {
             const dx = puller.x - target.x;
@@ -1990,6 +2645,9 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
               durationMs: 260,
             });
           }
+          if (hookM2) {
+            triggerHookNova(ctx, puller, proj.team, hitX, hitY);
+          }
           shouldRemove = true;
           break;
         }
@@ -1999,7 +2657,26 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           armorBypass: proj.armorBypass,
           knockX: dir * proj.knockback,
           knockY: proj.kind === 'shell' || proj.kind === 'mortar' ? -130 : -45,
+          stunMs: proj.concussionStunMs,
         });
+
+        // Twin MG Lv.6 overheated AP rounds & Howitzer Lv.6 thermobaric shells ignite direct hits.
+        if (proj.overheatedShot && proj.burnDps && !target.flags.shielding) {
+          target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 1200);
+          target.burnDpsActive = Math.max(target.burnDpsActive, proj.burnDps);
+          target.burnSourceId = proj.ownerId;
+          target.burnSourceTeam = proj.team;
+        } else if (proj.igniteOnBlast && !target.flags.shielding) {
+          target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 2200);
+          target.burnDpsActive = Math.max(target.burnDpsActive, proj.blastBurnDps ?? 18);
+          target.burnSourceId = proj.ownerId;
+          target.burnSourceTeam = proj.team;
+        }
+
+        // Railgun Lv.3 chain lightning jumps to another hostile target within 220px.
+        if (proj.chainLightningDamage && proj.chainLightningDamage > 0) {
+          triggerChainLightning(ctx, source, proj.team, hitX, hitY, target.id, proj.chainLightningDamage);
+        }
 
         if (proj.kind === 'plasma') {
           ctx.events.emitVfx('lightning', hitX, hitY, {
@@ -2013,6 +2690,39 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
         if (proj.blastRadius >= 32) {
           triggerBlast(ctx, proj, hitX, hitY);
+        }
+
+        // Plasma Lv.3: bounce off first enemy hit toward nearby foe or reflect back.
+        if (proj.kind === 'plasma' && proj.bouncesLeft && proj.bouncesLeft > 0) {
+          proj.bouncesLeft -= 1;
+          const speed = Math.hypot(proj.vx, proj.vy);
+          const nextEnemy = ctx.entities.find(
+            (e) =>
+              e.alive &&
+              e.id !== target.id &&
+              isHostileTeam(proj.team, e.team) &&
+              Math.hypot(e.x - hitX, e.y + e.height * 0.45 - hitY) <= 360,
+          );
+          if (nextEnemy) {
+            const dx = nextEnemy.x - hitX;
+            const dy = nextEnemy.y + nextEnemy.height * 0.45 - hitY;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            proj.vx = (dx / len) * speed;
+            proj.vy = (dy / len) * speed;
+          } else {
+            proj.vx = -proj.vx;
+            proj.vy = -proj.vy * 0.85;
+          }
+          proj.angle = Math.atan2(proj.vy, proj.vx);
+          proj.damage *= 0.75;
+          proj.maxLifeMs += 550;
+          proj.x = hitX + Math.cos(proj.angle) * (proj.radius + 8);
+          proj.y = hitY + Math.sin(proj.angle) * (proj.radius + 8);
+          proj.prevX = proj.x;
+          proj.prevY = proj.y;
+          ctx.events.emitVfx('spark', hitX, hitY, { radius: 22, color: '#4cf3ff', intensity: 1 });
+          shouldRemove = false;
+          break;
         }
 
         if (!proj.piercing) {
@@ -2034,14 +2744,25 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         const hitY = proj.prevY + (proj.y - proj.prevY) * hitT;
         if (proj.kind === 'flame') {
           tryApplyFlamerHit(source, ctx.boss.id, proj.burnDps ?? 0, () => {
+            const wasBurning = ctx.boss!.burnTimerMs > 0;
             applyDamageToBoss(ctx, ctx.boss!, proj.damage, source, hitX, hitY, proj.armorBypass);
-            ctx.boss!.burnTimerMs = Math.max(ctx.boss!.burnTimerMs, BURN_DURATION_MS);
+            const wideFlamer =
+              source?.blueprint.secondaryId === 'secondary_flamer' &&
+              hasPartMilestone(source.blueprint, 'secondary', 1);
+            ctx.boss!.burnTimerMs = Math.max(
+              ctx.boss!.burnTimerMs,
+              wideFlamer ? 3400 : BURN_DURATION_MS,
+            );
             ctx.boss!.burnDpsActive = Math.max(ctx.boss!.burnDpsActive, proj.burnDps ?? 16);
             ctx.boss!.burnSourceId = proj.ownerId;
             ctx.boss!.burnSourceTeam = proj.team;
+            tryFlamerDetonate(ctx, source, proj.team, ctx.boss!.id, hitX, hitY, wasBurning);
           });
         } else if (proj.kind === 'hook') {
           proj.hitIds.add(ctx.boss.id);
+          const hookM2 =
+            source?.blueprint.secondaryId === 'secondary_hook' &&
+            hasPartMilestone(source.blueprint, 'secondary', 2);
           applyDamageToBoss(ctx, ctx.boss, proj.damage, source, hitX, hitY, proj.armorBypass);
           if (source && source.alive && ctx.boss.alive) {
             const dx = ctx.boss.x - source.x;
@@ -2061,10 +2782,27 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
               durationMs: 280,
             });
           }
+          if (hookM2) {
+            triggerHookNova(ctx, source, proj.team, hitX, hitY);
+          }
           shouldRemove = true;
         } else {
           proj.hitIds.add(ctx.boss.id);
           applyDamageToBoss(ctx, ctx.boss, proj.damage, source, hitX, hitY, proj.armorBypass);
+          if (proj.overheatedShot && proj.burnDps) {
+            ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 1200);
+            ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.burnDps);
+            ctx.boss.burnSourceId = proj.ownerId;
+            ctx.boss.burnSourceTeam = proj.team;
+          } else if (proj.igniteOnBlast) {
+            ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 2200);
+            ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.blastBurnDps ?? 18);
+            ctx.boss.burnSourceId = proj.ownerId;
+            ctx.boss.burnSourceTeam = proj.team;
+          }
+          if (proj.chainLightningDamage && proj.chainLightningDamage > 0) {
+            triggerChainLightning(ctx, source, proj.team, hitX, hitY, ctx.boss.id, proj.chainLightningDamage);
+          }
           if (proj.kind === 'plasma') {
             ctx.events.emitVfx('lightning', hitX, hitY, {
               dx: (ctx.rng() - 0.5) * 42,
@@ -2087,7 +2825,19 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     // Ground collision.
     if (!shouldRemove && proj.y + proj.radius >= ctx.bounds.groundY) {
       proj.y = ctx.bounds.groundY - proj.radius;
-      if (proj.kind === 'hook' || proj.kind === 'flame' || proj.kind === 'bullet') {
+      // Plasma Lv.3: bounce off ground once!
+      if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+        proj.bouncesLeft -= 1;
+        proj.vy = -Math.max(180, Math.abs(proj.vy) * 0.85);
+        proj.angle = Math.atan2(proj.vy, proj.vx);
+        proj.damage *= 0.75;
+        proj.maxLifeMs += 550;
+        proj.prevX = proj.x;
+        proj.prevY = proj.y;
+        ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 20, color: '#4cf3ff', intensity: 0.9 });
+        continue;
+      }
+      if (proj.kind === 'hook' || proj.kind === 'flame' || proj.kind === 'bullet' || proj.kind === 'saw_wave') {
         if (proj.kind === 'bullet') {
           ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 10, intensity: 0.45 });
         }
@@ -2175,4 +2925,68 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
   }
 
   return false;
+}
+
+/**
+ * Triggers landing shockwave milestones for upgraded chassis (Saw Wheel Lv.6 / Quad Leg Lv.3).
+ */
+export function triggerHardLandingShock(
+  ctx: CombatContext,
+  ent: RuntimeEntity,
+  impactVy: number,
+): void {
+  if (!ent.alive || ent.sawSlamCooldownMs > 0 || impactVy < 300) return;
+
+  const isSawSlam =
+    ent.blueprint.chassisId === 'chassis_saw_wheel' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 2);
+  const isQuadSlam =
+    ent.blueprint.chassisId === 'chassis_quad_leg' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1);
+  if (!isSawSlam && !isQuadSlam) return;
+
+  ent.sawSlamCooldownMs = 1500;
+  const radius = isQuadSlam ? 145 : 130;
+  const dmg = isQuadSlam ? 22 : 24;
+  const bypass = isQuadSlam ? 0.25 : 0.35;
+  const knockY = isQuadSlam ? -340 : -220;
+  const stunMs = isQuadSlam ? 280 : 0;
+  const color = isQuadSlam ? '#ffe066' : '#ffd452';
+  const groundY = ent.y + ent.height;
+
+  ctx.events.emitVfx('shockwave', ent.x, groundY, {
+    radius,
+    color,
+    intensity: 1.15,
+    durationMs: 280,
+  });
+  ctx.events.emitVfx('debris', ent.x, groundY - 4, {
+    radius: radius * 0.55,
+    intensity: 0.9,
+  });
+  ctx.events.emitAudio('explosion_sm', { volume: 0.65, pitch: isQuadSlam ? 0.78 : 1.05 });
+  ctx.requestCameraShake(7);
+
+  for (const target of ctx.entities) {
+    if (!target.alive || target.id === ent.id || !isHostileTeam(ent.team, target.team)) continue;
+    const ty = target.y + target.height * 0.5;
+    const dist = Math.hypot(target.x - ent.x, ty - groundY);
+    if (dist <= radius + Math.max(target.width, target.height) * 0.45) {
+      const dir = target.x >= ent.x ? 1 : -1;
+      applyDamageToEntity(ctx, target, dmg, ent, {
+        armorBypass: bypass,
+        knockX: dir * 210,
+        knockY,
+        stunMs: stunMs || undefined,
+      });
+    }
+  }
+
+  if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+    const by = ctx.boss.y + ctx.boss.height * 0.5;
+    const dist = Math.hypot(ctx.boss.x - ent.x, by - groundY);
+    if (dist <= radius + ctx.boss.width * 0.45) {
+      applyDamageToBoss(ctx, ctx.boss, dmg, ent, ctx.boss.x, by, bypass);
+    }
+  }
 }

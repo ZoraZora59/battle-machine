@@ -1,15 +1,30 @@
 import {
+  MAX_PART_UPGRADE_LEVEL,
+  MILESTONE_TIER1_LEVEL,
+  MILESTONE_TIER2_LEVEL,
   PARTS_BY_SLOT,
+  PVP_UPGRADE_POINT_BUDGET,
   STAT_BAR_META,
   cloneBlueprint,
   compareCombatStats,
   computeCombatStats,
+  createZeroUpgrades,
+  getBlueprintPartIdForSlot,
   getLockedPartsInBlueprint,
+  getNextUpgradeCost,
   getPartUnlockCost,
   getPartUnlockHint,
+  getPresetDefaultPvpUpgrades,
+  getPveLevelsForBlueprint,
+  getUpgradeTrack,
   isBlueprintUnlocked,
   isPartUnlockedByContext,
+  isUpgradableSlot,
   normalizeCombatStats,
+  resolvePveBlueprint,
+  resolvePvpBlueprint,
+  sanitizeUpgradeLevels,
+  sumUpgradePoints,
   type AudioEventType,
   type CanvasRendererLike,
   type PaintScheme,
@@ -21,7 +36,10 @@ import {
   type SaveData,
   type SecondaryWeaponDef,
   type SecondaryWeaponId,
+  type UpgradablePartId,
+  type UpgradableSlot,
   type VehicleBlueprint,
+  type VehicleUpgradeLevels,
 } from '@shared/index';
 import { bindImeSafeEnter } from './dialog';
 import { UI_ICONS, escapeHtml, partSlotIcon } from './icons';
@@ -60,6 +78,12 @@ export interface GarageCallbacks {
   onDeleteBlueprint: (id: string) => SaveData;
   onSelectBlueprint: (id: string) => SaveData;
   onUnlockPart: (partId: string) => { ok: boolean; save: SaveData };
+  onUpgradePart: (partId: UpgradablePartId) => { ok: boolean; newLevel: number; save: SaveData };
+  onSetPartLevelSandbox: (partId: UpgradablePartId, level: number) => SaveData;
+  onUpdatePvpUpgrades: (
+    blueprintId: string,
+    upgrades: VehicleUpgradeLevels,
+  ) => { bp: VehicleBlueprint; save: SaveData };
   onToggleSandbox: (enabled: boolean) => SaveData;
   onToggleMute: () => void;
   onPlaySfx: (type: AudioEventType) => void;
@@ -148,7 +172,9 @@ export class GarageView {
   private save: SaveData;
   private draft: VehicleBlueprint;
   private originalPresetName = '';
+  private garageMode: 'pve' | 'pvp' = 'pve';
   private hoverBlueprint: VehicleBlueprint | null = null;
+  private hoverUpgradePreview: VehicleUpgradeLevels | null = null;
   private activeSlot: PartSlot = 'hull';
   private facing: 1 | -1 = 1;
   private fireDemoTimer = 0;
@@ -170,6 +196,11 @@ export class GarageView {
   private readonly saveBtn: HTMLButtonElement;
   private readonly deleteBtn: HTMLButtonElement;
   private readonly tabButtons: HTMLButtonElement[];
+  private readonly upgradeDeckEl: HTMLElement;
+  private readonly modeButtons: HTMLButtonElement[];
+  private readonly pvpBudgetWrapEl: HTMLElement;
+  private readonly pvpBudgetTextEl: HTMLElement;
+  private readonly pvpResetBtn: HTMLButtonElement;
   private readonly tabPanel: HTMLElement;
   private readonly statsEl: HTMLElement;
   private readonly stageTagEl: HTMLElement;
@@ -230,6 +261,15 @@ export class GarageView {
             ${UI_ICONS.trash()}
             <span>删除</span>
           </button>
+          <div class="garage-mode-spacer"></div>
+          <div class="garage-mode-switch" role="group" aria-label="配装模式">
+            <button type="button" class="bm-btn bm-btn--sm" data-garage-mode="pve" aria-pressed="true">PVE 成长</button>
+            <button type="button" class="bm-btn bm-btn--sm bm-btn--cyan" data-garage-mode="pvp" aria-pressed="false">PVP 10点DIY</button>
+          </div>
+          <div class="pvp-budget-bar" data-pvp-budget-wrap hidden>
+            <span class="bm-badge bm-badge--cyan pvp-budget-chip" data-pvp-budget></span>
+            <button type="button" class="bm-btn bm-btn--sm" data-pvp-reset>重置</button>
+          </div>
         </section>
 
         <section class="steel-panel garage-stage" aria-label="实时战车预览">
@@ -265,9 +305,10 @@ export class GarageView {
           <div class="bm-tablist" role="tablist" aria-label="战车部件槽位">
             ${SLOT_TABS.map(
               (t, idx) =>
-                `<button type="button" role="tab" id="garage-tab-${t.slot}" class="bm-tab" data-slot="${t.slot}" aria-selected="${idx === 0 ? 'true' : 'false'}" tabindex="${idx === 0 ? '0' : '-1'}">${partSlotIcon(t.slot)}<span>${t.label}</span></button>`,
+                `<button type="button" role="tab" id="garage-tab-${t.slot}" class="bm-tab" data-slot="${t.slot}" aria-selected="${idx === 0 ? 'true' : 'false'}" tabindex="${idx === 0 ? '0' : '-1'}">${partSlotIcon(t.slot)}<span>${t.label}</span><span class="tab-lv-badge" data-tab-lv="${t.slot}" hidden></span></button>`,
             ).join('')}
           </div>
+          <div class="upgrade-deck" data-upgrade-deck></div>
           <div class="bm-tabpanel bm-scroll" role="tabpanel" id="garage-panel" aria-labelledby="garage-tab-hull">
             <div class="part-grid" data-part-grid></div>
           </div>
@@ -286,13 +327,21 @@ export class GarageView {
     this.saveBtn = root.querySelector('[data-bp-save]')!;
     this.deleteBtn = root.querySelector('[data-bp-del]')!;
     this.tabButtons = Array.from(root.querySelectorAll('[role="tab"]'));
+    this.upgradeDeckEl = root.querySelector('[data-upgrade-deck]')!;
+    this.modeButtons = Array.from(root.querySelectorAll('[data-garage-mode]'));
+    this.pvpBudgetWrapEl = root.querySelector('[data-pvp-budget-wrap]')!;
+    this.pvpBudgetTextEl = root.querySelector('[data-pvp-budget]')!;
+    this.pvpResetBtn = root.querySelector('[data-pvp-reset]')!;
     this.tabPanel = root.querySelector('#garage-panel')!;
     this.statsEl = root.querySelector('[data-stats]')!;
     this.stageTagEl = root.querySelector('[data-stage-tag]')!;
     this.deployBtnLabelEl = root.querySelector('[data-deploy-label]')!;
 
     this.bindEvents();
+    this.syncModeControls();
     this.syncBlueprintBar();
+    this.syncTabLevelBadges();
+    this.renderUpgradeDeck();
     this.renderPartGrid();
     this.renderStats();
   }
@@ -331,8 +380,31 @@ export class GarageView {
       this.save = this.callbacks.onToggleSandbox(this.sandboxInput.checked);
       this.callbacks.onUiClick();
       this.syncBlueprintBar();
+      this.syncTabLevelBadges();
+      this.renderUpgradeDeck();
       this.renderPartGrid();
       this.renderStats();
+    });
+
+    for (const btn of this.modeButtons) {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.garageMode as 'pve' | 'pvp';
+        if (nextMode === this.garageMode) return;
+        this.callbacks.onUiClick();
+        this.setMode(nextMode);
+      });
+    }
+
+    this.pvpResetBtn.addEventListener('click', () => {
+      if (this.garageMode !== 'pvp') return;
+      const zeros = createZeroUpgrades();
+      const res = this.callbacks.onUpdatePvpUpgrades(this.draft.id, zeros);
+      this.save = res.save;
+      this.draft = cloneBlueprint(res.bp);
+      this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
+      this.hoverUpgradePreview = null;
+      this.callbacks.onUiClick();
+      this.refreshAllUpgradeUi();
     });
 
     this.bpSelect.addEventListener('change', () => {
@@ -344,10 +416,9 @@ export class GarageView {
         this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
       }
       this.hoverBlueprint = null;
+      this.hoverUpgradePreview = null;
       this.callbacks.onUiClick();
-      this.syncBlueprintBar();
-      this.renderPartGrid();
-      this.renderStats();
+      this.refreshAllUpgradeUi();
     });
 
     bindImeSafeEnter(this.bpNameInput, () => {
@@ -367,9 +438,7 @@ export class GarageView {
         this.originalPresetName = '';
       }
       this.callbacks.onUiClick();
-      this.syncBlueprintBar();
-      this.renderPartGrid();
-      this.renderStats();
+      this.refreshAllUpgradeUi();
     });
 
     this.saveBtn.addEventListener('click', () => {
@@ -388,9 +457,7 @@ export class GarageView {
         this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
       }
       this.callbacks.onUiClick();
-      this.syncBlueprintBar();
-      this.renderPartGrid();
-      this.renderStats();
+      this.refreshAllUpgradeUi();
     });
 
     root.querySelector('[data-demo-fire]')!.addEventListener('click', () => {
@@ -500,6 +567,7 @@ export class GarageView {
   private selectTab(slot: PartSlot): void {
     this.activeSlot = slot;
     this.hoverBlueprint = null;
+    this.hoverUpgradePreview = null;
     this.triggerSlotHighlight(slot, 0.55);
     for (const btn of this.tabButtons) {
       const active = btn.dataset.slot === slot;
@@ -511,8 +579,306 @@ export class GarageView {
     }
     this.tabPanel.setAttribute('aria-labelledby', `garage-tab-${slot}`);
     this.callbacks.onUiClick();
+    this.syncTabLevelBadges();
+    this.renderUpgradeDeck();
     this.renderPartGrid();
     this.renderStats();
+  }
+
+  private getCurrentPvpLevels(bp: VehicleBlueprint = this.draft): VehicleUpgradeLevels {
+    return bp.pvpUpgrades
+      ? sanitizeUpgradeLevels(bp.pvpUpgrades)
+      : getPresetDefaultPvpUpgrades(bp);
+  }
+
+  private getEffectiveBlueprint(
+    bp: VehicleBlueprint,
+    overrideLevels?: VehicleUpgradeLevels | null,
+  ): VehicleBlueprint {
+    const resolved =
+      this.garageMode === 'pve'
+        ? resolvePveBlueprint(bp, this.save.partUpgrades)
+        : resolvePvpBlueprint(bp);
+    if (overrideLevels) {
+      resolved.upgrades = sanitizeUpgradeLevels(overrideLevels);
+    }
+    return resolved;
+  }
+
+  private syncModeControls(): void {
+    for (const btn of this.modeButtons) {
+      const active = btn.dataset.garageMode === this.garageMode;
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    const isPvp = this.garageMode === 'pvp';
+    this.pvpBudgetWrapEl.hidden = !isPvp;
+    if (isPvp) {
+      const used = sumUpgradePoints(this.getCurrentPvpLevels());
+      this.pvpBudgetTextEl.innerHTML = `${UI_ICONS.bolt()}<span>${used}/${PVP_UPGRADE_POINT_BUDGET}</span>`;
+      this.pvpResetBtn.disabled = used <= 0;
+    }
+  }
+
+  private syncTabLevelBadges(): void {
+    const levels =
+      this.garageMode === 'pve'
+        ? getPveLevelsForBlueprint(this.draft, this.save.partUpgrades)
+        : this.getCurrentPvpLevels();
+    for (const btn of this.tabButtons) {
+      const slot = btn.dataset.slot as PartSlot;
+      const badge = btn.querySelector<HTMLElement>(`[data-tab-lv="${slot}"]`);
+      if (!badge) continue;
+      if (!isUpgradableSlot(slot)) {
+        badge.hidden = true;
+        continue;
+      }
+      const lv = levels[slot];
+      const partId = getBlueprintPartIdForSlot(this.draft, slot);
+      const nextCost = getNextUpgradeCost(lv);
+      const canAfford =
+        this.garageMode === 'pve' &&
+        !this.save.sandboxAllUnlocked &&
+        nextCost !== null &&
+        this.save.scrap >= nextCost &&
+        this.isUnlocked(PARTS_BY_SLOT[slot].find((p) => p.id === partId)!);
+
+      badge.hidden = false;
+      badge.className = `tab-lv-badge${
+        lv >= MILESTONE_TIER2_LEVEL
+          ? ' tab-lv-badge--t2'
+          : lv >= MILESTONE_TIER1_LEVEL
+            ? ' tab-lv-badge--t1'
+            : lv > 0
+              ? ' tab-lv-badge--on'
+              : ''
+      }`;
+      badge.innerHTML = `${lv > 0 ? `Lv.${lv}` : 'Lv.0'}${canAfford ? '<span class="tab-lv-dot" aria-hidden="true"></span>' : ''}`;
+    }
+  }
+
+  private celebrateLevelChange(slot: UpgradableSlot, prevLv: number, nextLv: number): void {
+    const crossedTier =
+      (prevLv < MILESTONE_TIER1_LEVEL && nextLv >= MILESTONE_TIER1_LEVEL) ||
+      (prevLv < MILESTONE_TIER2_LEVEL && nextLv >= MILESTONE_TIER2_LEVEL);
+    if (crossedTier) {
+      this.callbacks.onUiUnlock();
+      if (slot === 'primary') this.triggerFireDemo();
+      else if (slot === 'secondary') this.triggerMeleeDemo();
+      this.triggerSlotHighlight(slot, 0.9);
+    } else {
+      this.callbacks.onUiEquip();
+      this.triggerSlotHighlight(slot, 0.45);
+    }
+  }
+
+  private refreshAllUpgradeUi(): void {
+    this.syncModeControls();
+    this.syncBlueprintBar();
+    this.syncTabLevelBadges();
+    this.renderUpgradeDeck();
+    this.renderPartGrid();
+    this.renderStats();
+  }
+
+  private renderUpgradeDeck(): void {
+    if (!isUpgradableSlot(this.activeSlot)) {
+      this.upgradeDeckEl.hidden = true;
+      return;
+    }
+    this.upgradeDeckEl.hidden = false;
+
+    const slot = this.activeSlot;
+    const partId = getBlueprintPartIdForSlot(this.draft, slot);
+    const partDef = PARTS_BY_SLOT[slot].find((p) => p.id === partId);
+    const track = getUpgradeTrack(partId);
+    const isPvp = this.garageMode === 'pvp';
+    const levels = isPvp
+      ? this.getCurrentPvpLevels()
+      : getPveLevelsForBlueprint(this.draft, this.save.partUpgrades);
+    const currentLv = levels[slot];
+    const usedPoints = sumUpgradePoints(levels);
+    const previewLv = this.hoverUpgradePreview ? this.hoverUpgradePreview[slot] : currentLv;
+    const unlocked = partDef ? this.isUnlocked(partDef) : true;
+    const nextCost = getNextUpgradeCost(currentLv);
+
+    const pipsHtml = Array.from({ length: MAX_PART_UPGRADE_LEVEL }, (_, idx) => {
+      const pipNum = idx + 1;
+      const isMilestone = pipNum === MILESTONE_TIER1_LEVEL || pipNum === MILESTONE_TIER2_LEVEL;
+      const filled = pipNum <= currentLv;
+      const isPreviewAdd = !filled && pipNum <= previewLv;
+      const isPreviewDrop = filled && pipNum > previewLv;
+      const tierCls =
+        filled && currentLv >= MILESTONE_TIER2_LEVEL
+          ? ' upgrade-pip--t2'
+          : filled && currentLv >= MILESTONE_TIER1_LEVEL
+            ? ' upgrade-pip--t1'
+            : filled
+              ? ' upgrade-pip--on'
+              : '';
+      return `<span class="upgrade-pip${isMilestone ? ' upgrade-pip--milestone' : ''}${tierCls}${isPreviewAdd ? ' upgrade-pip--preview-up' : ''}${isPreviewDrop ? ' upgrade-pip--preview-down' : ''}" aria-hidden="true">${isMilestone ? '◆' : ''}</span>`;
+    }).join('');
+
+    let controlsHtml = '';
+    if (isPvp) {
+      const canDec = currentLv > 0;
+      const canInc = currentLv < MAX_PART_UPGRADE_LEVEL && usedPoints < PVP_UPGRADE_POINT_BUDGET;
+      controlsHtml = `
+        <div class="upgrade-stepper" role="group" aria-label="PVP 加点">
+          <button type="button" class="bm-btn bm-btn--sm upgrade-step-btn" data-pvp-dec ${canDec ? '' : 'disabled'} aria-label="减1点">−</button>
+          <span class="upgrade-step-val">Lv.${currentLv}</span>
+          <button type="button" class="bm-btn bm-btn--cyan bm-btn--sm upgrade-step-btn" data-pvp-inc ${canInc ? '' : 'disabled'} aria-label="加1点">+</button>
+        </div>
+      `;
+    } else {
+      const sandboxControls = this.save.sandboxAllUnlocked
+        ? `<div class="upgrade-stepper" role="group" aria-label="沙盒调级">
+            <button type="button" class="bm-btn bm-btn--sm upgrade-step-btn" data-sb-dec ${currentLv <= 0 ? 'disabled' : ''} aria-label="降1级">−</button>
+            <button type="button" class="bm-btn bm-btn--sm upgrade-step-btn" data-sb-inc ${currentLv >= MAX_PART_UPGRADE_LEVEL ? 'disabled' : ''} aria-label="升1级">+</button>
+          </div>`
+        : '';
+
+      if (!unlocked) {
+        controlsHtml = `<span class="bm-badge bm-badge--crimson">${UI_ICONS.lock()}<span>锁定</span></span>${sandboxControls}`;
+      } else if (nextCost === null) {
+        controlsHtml = `<span class="bm-badge bm-badge--cyan">MAX</span>${sandboxControls}`;
+      } else {
+        const canBuy = this.save.scrap >= nextCost;
+        controlsHtml = `
+          <button type="button" class="bm-btn bm-btn--amber bm-btn--sm" data-upgrade-btn ${canBuy ? '' : 'disabled'}>
+            <span>强化 +1</span>
+            <span class="upgrade-cost">${UI_ICONS.scrap()}${nextCost}</span>
+          </button>
+          ${sandboxControls}
+        `;
+      }
+    }
+
+    const lvBadgeCls =
+      currentLv >= MILESTONE_TIER2_LEVEL
+        ? 'bm-badge--cyan'
+        : currentLv >= MILESTONE_TIER1_LEVEL
+          ? 'bm-badge--amber'
+          : '';
+    const m1On = currentLv >= MILESTONE_TIER1_LEVEL;
+    const m2On = currentLv >= MILESTONE_TIER2_LEVEL;
+
+    this.upgradeDeckEl.innerHTML = `
+      <div class="upgrade-deck__top">
+        <div class="upgrade-deck__meta">
+          <span class="upgrade-deck__name">${escapeHtml(partDef?.name ?? partId)}</span>
+          <span class="bm-badge ${lvBadgeCls} upgrade-deck__lv">Lv.${currentLv}/${MAX_PART_UPGRADE_LEVEL}</span>
+          <span class="upgrade-deck__rate">${escapeHtml(track.perLevelChip)}</span>
+        </div>
+        <div class="upgrade-pips" aria-label="等级进度 ${currentLv} / ${MAX_PART_UPGRADE_LEVEL}">${pipsHtml}</div>
+        <div class="upgrade-deck__actions">${controlsHtml}</div>
+      </div>
+      <div class="milestone-strip">
+        <span class="milestone-pill${m1On ? ' milestone-pill--t1' : ''}">
+          <strong>Lv.3</strong>
+          <span>${escapeHtml(track.milestone1.name)}</span>
+          <span class="milestone-pill__chip">${escapeHtml(track.milestone1.chip)}</span>
+        </span>
+        <span class="milestone-pill${m2On ? ' milestone-pill--t2' : ''}">
+          <strong>Lv.6</strong>
+          <span>${escapeHtml(track.milestone2.name)}</span>
+          <span class="milestone-pill__chip">${escapeHtml(track.milestone2.chip)}</span>
+        </span>
+      </div>
+    `;
+
+    const bindPreviewHover = (el: Element | null, nextLv: number) => {
+      if (!el) return;
+      const enter = () => {
+        this.hoverUpgradePreview = { ...levels, [slot]: nextLv };
+        this.renderStats();
+      };
+      const leave = () => {
+        this.hoverUpgradePreview = null;
+        this.renderStats();
+      };
+      el.addEventListener('pointerenter', enter);
+      el.addEventListener('pointerleave', leave);
+      el.addEventListener('focus', enter);
+      el.addEventListener('blur', leave);
+    };
+
+    const upBtn = this.upgradeDeckEl.querySelector<HTMLButtonElement>('[data-upgrade-btn]');
+    if (upBtn) {
+      bindPreviewHover(upBtn, Math.min(MAX_PART_UPGRADE_LEVEL, currentLv + 1));
+      upBtn.addEventListener('click', () => {
+        const res = this.callbacks.onUpgradePart(partId);
+        this.save = res.save;
+        this.hoverUpgradePreview = null;
+        if (res.ok) {
+          this.celebrateLevelChange(slot, currentLv, res.newLevel);
+        } else {
+          this.callbacks.onPlaySfx('shield_hit');
+        }
+        this.refreshAllUpgradeUi();
+      });
+    }
+
+    const sbDec = this.upgradeDeckEl.querySelector<HTMLButtonElement>('[data-sb-dec]');
+    if (sbDec) {
+      bindPreviewHover(sbDec, Math.max(0, currentLv - 1));
+      sbDec.addEventListener('click', () => {
+        const nextLv = Math.max(0, currentLv - 1);
+        this.save = this.callbacks.onSetPartLevelSandbox(partId, nextLv);
+        this.hoverUpgradePreview = null;
+        this.celebrateLevelChange(slot, currentLv, nextLv);
+        this.refreshAllUpgradeUi();
+      });
+    }
+
+    const sbInc = this.upgradeDeckEl.querySelector<HTMLButtonElement>('[data-sb-inc]');
+    if (sbInc) {
+      bindPreviewHover(sbInc, Math.min(MAX_PART_UPGRADE_LEVEL, currentLv + 1));
+      sbInc.addEventListener('click', () => {
+        const nextLv = Math.min(MAX_PART_UPGRADE_LEVEL, currentLv + 1);
+        this.save = this.callbacks.onSetPartLevelSandbox(partId, nextLv);
+        this.hoverUpgradePreview = null;
+        this.celebrateLevelChange(slot, currentLv, nextLv);
+        this.refreshAllUpgradeUi();
+      });
+    }
+
+    const pvpDec = this.upgradeDeckEl.querySelector<HTMLButtonElement>('[data-pvp-dec]');
+    if (pvpDec) {
+      bindPreviewHover(pvpDec, Math.max(0, currentLv - 1));
+      pvpDec.addEventListener('click', () => {
+        const nextLevels: VehicleUpgradeLevels = { ...levels, [slot]: Math.max(0, currentLv - 1) };
+        const res = this.callbacks.onUpdatePvpUpgrades(this.draft.id, nextLevels);
+        this.save = res.save;
+        this.draft = cloneBlueprint(res.bp);
+        this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
+        this.hoverUpgradePreview = null;
+        this.callbacks.onUiClick();
+        this.refreshAllUpgradeUi();
+      });
+    }
+
+    const pvpInc = this.upgradeDeckEl.querySelector<HTMLButtonElement>('[data-pvp-inc]');
+    if (pvpInc) {
+      bindPreviewHover(pvpInc, Math.min(MAX_PART_UPGRADE_LEVEL, currentLv + 1));
+      pvpInc.addEventListener('click', () => {
+        if (usedPoints >= PVP_UPGRADE_POINT_BUDGET || currentLv >= MAX_PART_UPGRADE_LEVEL) return;
+        const nextLevels: VehicleUpgradeLevels = { ...levels, [slot]: currentLv + 1 };
+        const res = this.callbacks.onUpdatePvpUpgrades(this.draft.id, nextLevels);
+        this.save = res.save;
+        this.draft = cloneBlueprint(res.bp);
+        this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
+        this.hoverUpgradePreview = null;
+        this.celebrateLevelChange(slot, currentLv, currentLv + 1);
+        this.refreshAllUpgradeUi();
+      });
+    }
+  }
+
+  setMode(mode: 'pve' | 'pvp'): void {
+    this.garageMode = mode;
+    this.hoverBlueprint = null;
+    this.hoverUpgradePreview = null;
+    this.refreshAllUpgradeUi();
   }
 
   setDeployLabel(label: string): void {
@@ -539,9 +905,8 @@ export class GarageView {
       this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
     }
     this.hoverBlueprint = null;
-    this.syncBlueprintBar();
-    this.renderPartGrid();
-    this.renderStats();
+    this.hoverUpgradePreview = null;
+    this.refreshAllUpgradeUi();
   }
 
   private syncBlueprintBar(): void {
@@ -559,9 +924,14 @@ export class GarageView {
     if (lockedParts.length > 0) {
       this.stageTagEl.className = 'bm-badge bm-badge--crimson garage-stage__tag';
       this.stageTagEl.innerHTML = `${UI_ICONS.lock()}<span>${escapeHtml(this.draft.name)} · 含锁定×${lockedParts.length}</span>`;
+    } else if (this.garageMode === 'pvp') {
+      const used = sumUpgradePoints(this.getCurrentPvpLevels());
+      this.stageTagEl.className = 'bm-badge bm-badge--cyan garage-stage__tag';
+      this.stageTagEl.textContent = `${this.draft.name} · PVP ${used}/${PVP_UPGRADE_POINT_BUDGET}点`;
     } else {
+      const totalLv = sumUpgradePoints(getPveLevelsForBlueprint(this.draft, this.save.partUpgrades));
       this.stageTagEl.className = 'bm-badge bm-badge--amber garage-stage__tag';
-      this.stageTagEl.textContent = `${this.draft.name}${this.draft.isPreset ? ' · 预置' : ''}`;
+      this.stageTagEl.textContent = `${this.draft.name} · PVE 总Lv.${totalLv}`;
     }
   }
 
@@ -616,9 +986,18 @@ export class GarageView {
           ? `<span style="font-size:0.72rem;color:var(--muted-steel);font-weight:800;">装备</span>`
           : `<span class="bm-badge ${canBuy ? 'bm-badge--amber' : 'bm-badge--crimson'}" style="min-block-size:24px;padding:0.1rem 0.45rem;font-size:0.7rem;">${UI_ICONS.lock()}${escapeHtml(hint)}</span>`;
 
+      const partLv =
+        this.garageMode === 'pve' && isUpgradableSlot(part.slot)
+          ? Math.max(0, this.save.partUpgrades[part.id as UpgradablePartId] ?? 0)
+          : 0;
+      const partLvBadge =
+        partLv > 0
+          ? `<span class="part-card__lv${partLv >= MILESTONE_TIER2_LEVEL ? ' part-card__lv--t2' : partLv >= MILESTONE_TIER1_LEVEL ? ' part-card__lv--t1' : ''}">Lv.${partLv}</span>`
+          : '';
+
       card.innerHTML = `
         <div class="part-card__top">
-          <span class="part-card__name" style="display:inline-flex;align-items:center;gap:0.35rem;">${leadingIcon}${escapeHtml(part.name)}</span>
+          <span class="part-card__name" style="display:inline-flex;align-items:center;gap:0.35rem;">${leadingIcon}${escapeHtml(part.name)}${partLvBadge}</span>
           <span class="part-card__tag">${escapeHtml(part.tag)}</span>
         </div>
         ${swatchHtml}
@@ -659,9 +1038,7 @@ export class GarageView {
               }
               this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
               this.triggerSlotHighlight(part.slot, 0.55);
-              this.syncBlueprintBar();
-              this.renderPartGrid();
-              this.renderStats();
+              this.refreshAllUpgradeUi();
               return;
             }
           }
@@ -673,15 +1050,14 @@ export class GarageView {
 
         this.draft = applyPartToBlueprint(this.draft, part);
         this.hoverBlueprint = null;
+        this.hoverUpgradePreview = null;
         if (this.draft.isPreset) {
           this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
         }
         this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
         this.triggerSlotHighlight(part.slot, 0.55);
         this.callbacks.onUiEquip();
-        this.syncBlueprintBar();
-        this.renderPartGrid();
-        this.renderStats();
+        this.refreshAllUpgradeUi();
       });
 
       grid.appendChild(card);
@@ -689,8 +1065,13 @@ export class GarageView {
   }
 
   private renderStats(): void {
-    const baseStats = computeCombatStats(this.draft);
-    const previewStats = this.hoverBlueprint ? computeCombatStats(this.hoverBlueprint) : baseStats;
+    const baseBp = this.getEffectiveBlueprint(this.draft);
+    const previewBp = this.getEffectiveBlueprint(
+      this.hoverBlueprint ?? this.draft,
+      this.hoverUpgradePreview,
+    );
+    const baseStats = computeCombatStats(baseBp);
+    const previewStats = computeCombatStats(previewBp);
     const baseNorm = normalizeCombatStats(baseStats);
     const previewNorm = normalizeCombatStats(previewStats);
     const delta = compareCombatStats(baseStats, previewStats);
@@ -755,7 +1136,10 @@ export class GarageView {
       this.canvas.height = Math.round(h * dpr);
     }
 
-    const displayBp = this.hoverBlueprint ?? this.draft;
+    const displayBp = this.getEffectiveBlueprint(
+      this.hoverBlueprint ?? this.draft,
+      this.hoverUpgradePreview,
+    );
     this.ctx.save();
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.renderer.renderVehiclePreview(this.ctx, displayBp, w, h, {

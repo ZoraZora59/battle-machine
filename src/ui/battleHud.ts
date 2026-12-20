@@ -32,6 +32,7 @@ export interface BattleResultContext {
   isLocal2P: boolean;
   hasNextStage: boolean;
   newlyUnlockedNames: string[];
+  canUpgrade?: boolean;
   online?: OnlineHudContext | null;
   scrapEarnedOverride?: number;
   initialRoom?: RoomStatePayload | null;
@@ -422,6 +423,7 @@ export class BattleHudView {
       isLocal2P,
       hasNextStage,
       newlyUnlockedNames,
+      canUpgrade,
       online,
       scrapEarnedOverride,
       initialRoom,
@@ -571,9 +573,9 @@ export class BattleHudView {
         ${
           isPve && snapshot.winner === 'player' && hasNextStage
             ? `<button type="submit" value="next" class="bm-btn bm-btn--amber">${UI_ICONS.play()}<span>下一关</span></button>
-               <button type="submit" value="garage" class="bm-btn">${UI_ICONS.wrench()}<span>车库</span></button>
+               <button type="submit" value="garage" class="bm-btn${canUpgrade ? ' bm-btn--amber' : ''}">${UI_ICONS.wrench()}<span>${canUpgrade ? '去强化' : '车库'}</span></button>
                <button type="submit" value="menu" class="bm-btn">${UI_ICONS.home()}<span>主菜单</span></button>`
-            : `<button type="submit" value="garage" class="bm-btn bm-btn--amber">${UI_ICONS.wrench()}<span>车库</span></button>
+            : `<button type="submit" value="garage" class="bm-btn bm-btn--amber">${UI_ICONS.wrench()}<span>${isPve && canUpgrade ? '去强化' : '车库'}</span></button>
                <button type="submit" value="menu" class="bm-btn" style="grid-column:1 / -1;">${UI_ICONS.home()}<span>主菜单</span></button>`
         }
       `;

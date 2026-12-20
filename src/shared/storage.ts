@@ -10,12 +10,21 @@ import {
   isPartUnlockedByContext,
 } from './partsCatalog';
 import {
+  PVP_UPGRADE_POINT_BUDGET,
+  clampLevel,
+  clampUpgradeBudget,
+  getNextUpgradeCost,
+  isUpgradablePartId,
+} from './upgrades';
+import {
   SAVE_VERSION,
   type AiDifficulty,
   type EmblemConfig,
   type PveStageId,
   type SaveData,
+  type UpgradablePartId,
   type VehicleBlueprint,
+  type VehicleUpgradeLevels,
 } from './types';
 
 export const SAVE_STORAGE_KEY = 'battle_machine_save_v1';
@@ -61,6 +70,7 @@ function cloneSave(save: SaveData): SaveData {
   return {
     ...save,
     unlockedPartIds: [...save.unlockedPartIds],
+    partUpgrades: { ...(save.partUpgrades ?? {}) },
     blueprints: save.blueprints.map(cloneBlueprint),
     emblems: save.emblems.map(cloneEmblem),
     clearedStageIds: [...save.clearedStageIds],
@@ -101,6 +111,7 @@ export function createDefaultSaveData(now: number = Date.now()): SaveData {
     version: SAVE_VERSION,
     scrap: 240,
     unlockedPartIds: getDefaultUnlockedPartIds(),
+    partUpgrades: {},
     blueprints,
     activeBlueprintId: blueprints[0]?.id ?? 'preset_iron_reaper',
     p2BlueprintId: blueprints[1]?.id ?? 'preset_sand_viper',
@@ -137,6 +148,15 @@ function mergeWithDefaults(raw: unknown): SaveData {
   if (Array.isArray(obj.unlockedPartIds)) {
     for (const id of obj.unlockedPartIds) {
       if (typeof id === 'string') unlockedSet.add(id);
+    }
+  }
+
+  const partUpgrades: Partial<Record<UpgradablePartId, number>> = {};
+  if (obj.partUpgrades && typeof obj.partUpgrades === 'object') {
+    for (const [k, v] of Object.entries(obj.partUpgrades)) {
+      if (!isUpgradablePartId(k)) continue;
+      const lv = clampLevel(v);
+      if (lv > 0) partUpgrades[k] = lv;
     }
   }
 
@@ -255,6 +275,7 @@ function mergeWithDefaults(raw: unknown): SaveData {
     version: SAVE_VERSION,
     scrap: typeof obj.scrap === 'number' && Number.isFinite(obj.scrap) ? Math.max(0, Math.floor(obj.scrap)) : defaults.scrap,
     unlockedPartIds: Array.from(unlockedSet),
+    partUpgrades,
     blueprints,
     activeBlueprintId,
     p2BlueprintId,
@@ -305,6 +326,10 @@ export interface StorageManager {
   addScrap(amount: number): SaveData;
   isPartUnlocked(partId: string): boolean;
   unlockPart(partId: string, overrideCost?: number): { ok: boolean; reason?: 'not_found' | 'already_unlocked' | 'insufficient_scrap'; save: SaveData };
+  getPartLevel(partId: UpgradablePartId): number;
+  upgradePart(partId: UpgradablePartId): { ok: boolean; reason?: 'invalid_part' | 'locked' | 'max_level' | 'insufficient_scrap'; level: number; save: SaveData };
+  setPartLevelSandbox(partId: UpgradablePartId, level: number): SaveData;
+  updateBlueprintPvpUpgrades(blueprintId: string, pvpUpgrades: VehicleUpgradeLevels): { blueprintId: string; save: SaveData };
   setSandboxAllUnlocked(enabled: boolean): SaveData;
   recordStageClear(
     stageId: PveStageId,
@@ -565,6 +590,89 @@ export function createStorageManager(
       data.scrap -= cost;
       data.unlockedPartIds.push(part.id);
       return { ok: true, save: write(data) };
+    },
+    getPartLevel(partId) {
+      if (!isUpgradablePartId(partId)) return 0;
+      const data = read();
+      return clampLevel(data.partUpgrades?.[partId]);
+    },
+    upgradePart(partId) {
+      const data = read();
+      if (!isUpgradablePartId(partId)) {
+        return { ok: false, reason: 'invalid_part', level: 0, save: data };
+      }
+      const part = getPartById(partId);
+      if (!part) {
+        return { ok: false, reason: 'invalid_part', level: 0, save: data };
+      }
+      const unlocked = isPartUnlockedByContext(part, {
+        unlockedPartIds: data.unlockedPartIds,
+        clearedStageIds: data.clearedStageIds,
+        pvpWins: data.pvpRecord.wins,
+        sandboxAllUnlocked: data.sandboxAllUnlocked,
+      });
+      const currentLv = clampLevel(data.partUpgrades?.[partId]);
+      if (!unlocked) {
+        return { ok: false, reason: 'locked', level: currentLv, save: data };
+      }
+      const cost = getNextUpgradeCost(currentLv);
+      if (cost === null) {
+        return { ok: false, reason: 'max_level', level: currentLv, save: data };
+      }
+      if (data.scrap < cost) {
+        return { ok: false, reason: 'insufficient_scrap', level: currentLv, save: data };
+      }
+      const nextLv = currentLv + 1;
+      data.scrap -= cost;
+      data.partUpgrades = { ...(data.partUpgrades ?? {}), [partId]: nextLv };
+      return { ok: true, level: nextLv, save: write(data) };
+    },
+    setPartLevelSandbox(partId, level) {
+      const data = read();
+      if (!data.sandboxAllUnlocked || !isUpgradablePartId(partId)) {
+        return data;
+      }
+      const nextLv = clampLevel(level);
+      const nextMap = { ...(data.partUpgrades ?? {}) };
+      if (nextLv <= 0) {
+        delete nextMap[partId];
+      } else {
+        nextMap[partId] = nextLv;
+      }
+      data.partUpgrades = nextMap;
+      return write(data);
+    },
+    updateBlueprintPvpUpgrades(blueprintId, pvpUpgrades) {
+      const data = read();
+      const clean = clampUpgradeBudget(pvpUpgrades, PVP_UPGRADE_POINT_BUDGET);
+      const idx = data.blueprints.findIndex((bp) => bp.id === blueprintId);
+      if (idx < 0) {
+        return { blueprintId, save: data };
+      }
+      const existing = data.blueprints[idx]!;
+      const isProtectedPreset =
+        presetBlueprintIds.has(existing.id) || Boolean(existing.isPreset);
+      if (isProtectedPreset) {
+        const existingNames = new Set(data.blueprints.map((bp) => bp.name));
+        const copy: VehicleBlueprint = {
+          ...cloneBlueprint(existing),
+          id: `custom_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          name: buildUniqueBlueprintName(existing.name, existingNames),
+          pvpUpgrades: clean,
+          isPreset: false,
+          updatedAt: Date.now(),
+        };
+        data.blueprints.push(copy);
+        data.activeBlueprintId = copy.id;
+        return { blueprintId: copy.id, save: write(data) };
+      }
+      const updated: VehicleBlueprint = {
+        ...cloneBlueprint(existing),
+        pvpUpgrades: clean,
+        updatedAt: Date.now(),
+      };
+      data.blueprints[idx] = updated;
+      return { blueprintId: updated.id, save: write(data) };
     },
     setSandboxAllUnlocked(enabled) {
       const data = read();

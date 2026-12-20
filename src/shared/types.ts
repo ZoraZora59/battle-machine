@@ -97,6 +97,39 @@ export interface PartStatModifiers {
   sawDps?: number;
   blastRadius?: number;
   meleeCooldownMs?: number;
+  spreadDeg?: number;
+  contactSawDps?: number;
+  burnDps?: number;
+  burstCount?: number;
+  airJumps?: number;
+}
+
+export type UpgradableSlot = 'hull' | 'chassis' | 'primary' | 'secondary';
+
+export type UpgradablePartId = HullId | ChassisId | PrimaryWeaponId | SecondaryWeaponId;
+
+export interface VehicleUpgradeLevels {
+  hull: number;
+  chassis: number;
+  primary: number;
+  secondary: number;
+}
+
+export interface PartMilestoneDef {
+  level: 3 | 6;
+  id: string;
+  name: string;
+  chip: string;
+}
+
+export interface PartUpgradeTrack {
+  partId: UpgradablePartId;
+  slot: UpgradableSlot;
+  perLevelChip: string;
+  perLevel: PartStatModifiers;
+  atLevels?: Partial<Record<number, PartStatModifiers>>;
+  milestone1: PartMilestoneDef;
+  milestone2: PartMilestoneDef;
 }
 
 export type ProjectileKind =
@@ -108,7 +141,8 @@ export type ProjectileKind =
   | 'flame'
   | 'boss_orb'
   | 'boss_missile'
-  | 'hook';
+  | 'hook'
+  | 'saw_wave';
 
 export type MeleeBehaviorKind = 'saw' | 'flipper' | 'drill' | 'flamer' | 'hook';
 
@@ -267,6 +301,10 @@ export interface VehicleBlueprint {
   paintId: PaintId;
   pilotId: PilotId;
   emblem: EmblemConfig;
+  /** Active combat upgrade levels (undefined treated as all 0 for legacy compatibility). */
+  upgrades?: VehicleUpgradeLevels;
+  /** Saved PVP point-budget DIY build for this blueprint. */
+  pvpUpgrades?: VehicleUpgradeLevels;
   isPreset?: boolean;
   roleTag?: string;
   updatedAt?: number;
@@ -965,6 +1003,8 @@ export interface SaveData {
   version: number;
   scrap: number;
   unlockedPartIds: string[];
+  /** Permanent PVE part upgrade levels keyed by UpgradablePartId (0..6). */
+  partUpgrades: Partial<Record<UpgradablePartId, number>>;
   blueprints: VehicleBlueprint[];
   activeBlueprintId: string;
   p2BlueprintId: string;

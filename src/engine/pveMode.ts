@@ -6,6 +6,7 @@ import {
   evaluatePlatforms,
   getPlatformSurfaceY,
   getPveStage,
+  hasPartMilestone,
   rollSecretDoorSpawn,
   type AiDifficulty,
   type BossDef,
@@ -76,6 +77,7 @@ import {
   stepEntityTimers,
   stepProjectiles,
   stepShield,
+  triggerHardLandingShock,
   tryFirePrimary,
   tryTriggerSecondary,
 } from './weapons';
@@ -426,6 +428,8 @@ export class PveModeState {
     p.meleeTimerMs = 0;
     p.hazardInvulnMs = 0;
     p.weaponHeat = 0;
+    p.sawVampHealedThisCast = 0;
+    p.flamerDetonateCooldowns.clear();
     p.coyoteTimerMs = 110;
     p.jumpBufferTimerMs = 0;
   }
@@ -1218,22 +1222,34 @@ export class PveModeState {
         label = `+${p.value} HP`;
         color = '#6ef58f';
         break;
-      case 'overcharge':
+      case 'overcharge': {
+        const buffMult =
+          this.player.blueprint.hullId === 'hull_dome' &&
+          hasPartMilestone(this.player.blueprint, 'hull', 2)
+            ? 1.45
+            : 1;
         this.player.flags.overchargeTimerMs = Math.max(
           this.player.flags.overchargeTimerMs,
-          OVERCHARGE_DURATION_MS,
+          Math.round(OVERCHARGE_DURATION_MS * buffMult),
         );
         label = 'OVERCHARGE';
         color = '#ff9d2e';
         break;
-      case 'rapid_fire':
+      }
+      case 'rapid_fire': {
+        const buffMult =
+          this.player.blueprint.hullId === 'hull_dome' &&
+          hasPartMilestone(this.player.blueprint, 'hull', 2)
+            ? 1.45
+            : 1;
         this.player.flags.rapidFireTimerMs = Math.max(
           this.player.flags.rapidFireTimerMs,
-          RAPID_FIRE_DURATION_MS,
+          Math.round(RAPID_FIRE_DURATION_MS * buffMult),
         );
         label = 'RAPID FIRE';
         color = '#5ee3ff';
         break;
+      }
       case 'scrap':
         this.stats.scrapEarned += p.value;
         label = `+${p.value} SCRAP`;
@@ -1284,8 +1300,11 @@ export class PveModeState {
         this.triggerSecretDoor();
       },
       onEntityKilled: (victim) => {
-        if (victim.team === 'enemy' && this.rng() < ENEMY_DROP_CHANCE) {
-          this.spawnPickup(victim.x, victim.y + victim.height * 0.45, rollPickupKind(this.rng));
+        if (victim.team === 'enemy') {
+          this.stats.scrapEarned += this.difficultyScale.dmg > 1 ? 16 : 12;
+          if (this.rng() < ENEMY_DROP_CHANCE) {
+            this.spawnPickup(victim.x, victim.y + victim.height * 0.45, rollPickupKind(this.rng));
+          }
         }
       },
       onPlatformDamaged: (platIdx, hp, hitFlash, broken) => {
@@ -1435,7 +1454,15 @@ export class PveModeState {
       if (!wasBossZone && this.isBossZone) {
         return;
       }
-      stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events, this.props);
+      stepEntityPhysics(
+        ent,
+        dtSec,
+        this.bounds,
+        this.platforms,
+        this.events,
+        this.props,
+        (landingEnt, impactVy) => triggerHardLandingShock(ctx, landingEnt, impactVy),
+      );
     }
 
     stepJumpPads(this.jumpPads, this.entities, simDtMs, this.events);
@@ -1449,10 +1476,12 @@ export class PveModeState {
         onSummonEnemy: (archetype, x) => this.summonBossMinion(archetype, x),
         onDeathSequenceComplete: () => {
           this.stats.bossDefeated = true;
-          this.stats.scrapEarned +=
+          const baseClearScrap =
             this.stage.scrapReward +
             this.bossDef.scrapReward +
             (this.stats.usedSecretDoor ? SECRET_DOOR_BONUS_SCRAP : 0);
+          const rewardMult = this.difficultyScale.dmg > 1 ? 1.35 : 1;
+          this.stats.scrapEarned += Math.floor(baseClearScrap * rewardMult);
           this.stats.score = Math.round(this.player.score);
           this.stats.grade = computePveGrade(this.stats, this.player.maxHp);
           this.winner = 'player';
@@ -1468,10 +1497,19 @@ export class PveModeState {
     // Collisions, projectiles, hazards, pickups.
     resolveEntityCollisions(this.entities, this.boss, dtSec, this.bounds, {
       onContactDamage: (atk, def, dmg, kx, ky, reason) => {
+        const sawShred =
+          reason === 'saw' &&
+          atk.blueprint.chassisId === 'chassis_saw_wheel' &&
+          hasPartMilestone(atk.blueprint, 'chassis', 1);
+        const spikeRam =
+          reason === 'ram' &&
+          atk.blueprint.hullId === 'hull_spike' &&
+          hasPartMilestone(atk.blueprint, 'hull', 1);
         applyDamageToEntity(ctx, def, dmg, atk, {
           knockX: kx,
           knockY: ky,
-          armorBypass: reason === 'saw' ? 0.1 : 0.15,
+          armorBypass: sawShred || spikeRam ? 0.35 : reason === 'saw' ? 0.1 : 0.15,
+          stunMs: spikeRam ? 280 : undefined,
         });
       },
       onBossContact: (_boss, victim, dmg, kx) => {
@@ -1482,7 +1520,23 @@ export class PveModeState {
         });
       },
       onBossHitByEntity: (atk, boss, dmg, hitX, hitY, reason) => {
-        applyDamageToBoss(ctx, boss, dmg, atk, hitX, hitY, reason === 'ram' ? 0.25 : 0.12);
+        const sawShred =
+          reason === 'saw' &&
+          atk.blueprint.chassisId === 'chassis_saw_wheel' &&
+          hasPartMilestone(atk.blueprint, 'chassis', 1);
+        const spikeRam =
+          reason === 'ram' &&
+          atk.blueprint.hullId === 'hull_spike' &&
+          hasPartMilestone(atk.blueprint, 'hull', 1);
+        applyDamageToBoss(
+          ctx,
+          boss,
+          dmg,
+          atk,
+          hitX,
+          hitY,
+          sawShred || spikeRam ? 0.35 : reason === 'ram' ? 0.25 : 0.12,
+        );
       },
     });
 

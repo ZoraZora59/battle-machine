@@ -905,6 +905,7 @@ export const PRESET_BLUEPRINTS: readonly VehicleBlueprint[] = [
     paintId: 'paint_gunmetal',
     pilotId: 'pilot_maya',
     emblem: cloneEmblem(PRESET_EMBLEMS[0]!),
+    pvpUpgrades: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
     isPreset: true,
     roleTag: '重炮切割',
   },
@@ -918,6 +919,7 @@ export const PRESET_BLUEPRINTS: readonly VehicleBlueprint[] = [
     paintId: 'paint_olive_steel',
     pilotId: 'pilot_knox',
     emblem: cloneEmblem(PRESET_EMBLEMS[1]!),
+    pvpUpgrades: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
     isPreset: true,
     roleTag: '连射掀翻',
   },
@@ -931,6 +933,7 @@ export const PRESET_BLUEPRINTS: readonly VehicleBlueprint[] = [
     paintId: 'paint_hazard_amber',
     pilotId: 'pilot_knox',
     emblem: cloneEmblem(PRESET_EMBLEMS[2]!),
+    pvpUpgrades: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
     isPreset: true,
     roleTag: '曲射冲钻',
   },
@@ -944,6 +947,7 @@ export const PRESET_BLUEPRINTS: readonly VehicleBlueprint[] = [
     paintId: 'paint_crimson_rust',
     pilotId: 'pilot_rin',
     emblem: cloneEmblem(PRESET_EMBLEMS[3]!),
+    pvpUpgrades: { hull: 0, chassis: 4, primary: 3, secondary: 3 },
     isPreset: true,
     roleTag: '跃击穿甲',
   },
@@ -957,6 +961,7 @@ export const PRESET_BLUEPRINTS: readonly VehicleBlueprint[] = [
     paintId: 'paint_cobalt_storm',
     pilotId: 'pilot_maya',
     emblem: cloneEmblem(PRESET_EMBLEMS[4]!),
+    pvpUpgrades: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
     isPreset: true,
     roleTag: '悬浮牵引',
   },
@@ -1132,5 +1137,7 @@ export function cloneBlueprint(blueprint: VehicleBlueprint): VehicleBlueprint {
   return {
     ...blueprint,
     emblem: cloneEmblem(blueprint.emblem),
+    ...(blueprint.upgrades ? { upgrades: { ...blueprint.upgrades } } : {}),
+    ...(blueprint.pvpUpgrades ? { pvpUpgrades: { ...blueprint.pvpUpgrades } } : {}),
   };
 }

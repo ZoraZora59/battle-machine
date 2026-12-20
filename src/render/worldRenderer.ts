@@ -1,7 +1,10 @@
 import {
   DEFAULT_GROUND_Y,
+  UPGRADABLE_SLOTS,
+  getActiveMilestoneCount,
   getHullById,
   getPlatformSurfaceY,
+  getSlotUpgradeLevel,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   type CrateSnapshot,
@@ -2263,9 +2266,9 @@ export function drawProjectile(
       break;
     }
     case 'bullet': {
-      // Stretched golden tracer slug
+      // Stretched tracer slug (overheated AP rounds tint orange-red via p.color)
       traceRoundRect(ctx, -10, -3.2, 20, 6.4, 3);
-      ctx.fillStyle = '#ffe975';
+      ctx.fillStyle = p.color || '#ffe975';
       ctx.fill();
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.6;
@@ -2373,6 +2376,29 @@ export function drawProjectile(
       ctx.fill();
       break;
     }
+    case 'saw_wave': {
+      // Crescent amber-gold saw blade wave with spinning inner teeth glint
+      const r = Math.max(12, p.radius * 1.15);
+      const spin = paused ? 0 : Math.sin(timeSec * 36) * 0.14;
+      ctx.rotate(spin);
+      ctx.beginPath();
+      ctx.arc(-r * 0.35, 0, r, -Math.PI * 0.44, Math.PI * 0.44, false);
+      ctx.quadraticCurveTo(r * 0.15, 0, -r * 0.35 + Math.cos(Math.PI * 0.44) * r, -Math.sin(Math.PI * 0.44) * r);
+      ctx.closePath();
+      ctx.fillStyle = p.color || '#ffd452';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      // Inner white crescent highlight arc
+      ctx.beginPath();
+      ctx.arc(-r * 0.42, 0, r * 0.84, -Math.PI * 0.36, Math.PI * 0.36, false);
+      ctx.strokeStyle = '#fff7c8';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      break;
+    }
     case 'hook': {
       tracePolygon(ctx, [
         [-6, -6],
@@ -2442,6 +2468,33 @@ export function drawEntityWorldHud(
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2;
   ctx.stroke();
+
+  // Milestone star pips (compact amber/cyan diamonds to the left of world HP bar)
+  const milestoneCount = getActiveMilestoneCount(entity.blueprint);
+  if (milestoneCount > 0) {
+    const pipColors: string[] = [];
+    for (const slot of UPGRADABLE_SLOTS) {
+      const lv = getSlotUpgradeLevel(entity.blueprint, slot);
+      if (lv >= 6) pipColors.push('#5ee8ff');
+      else if (lv >= 3) pipColors.push('#ffd452');
+    }
+    const baseX = cx - barW * 0.5 - 7;
+    const midY = topY + barH * 0.5;
+    for (let i = 0; i < pipColors.length; i++) {
+      const px = baseX - i * 8;
+      ctx.beginPath();
+      ctx.moveTo(px, midY - 4);
+      ctx.lineTo(px + 3.6, midY);
+      ctx.lineTo(px, midY + 4);
+      ctx.lineTo(px - 3.6, midY);
+      ctx.closePath();
+      ctx.fillStyle = pipColors[i]!;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+  }
 
   // PVP fixed shield charge pips directly under world bar
   if (isPvp && entity.maxShieldCharges > 0) {

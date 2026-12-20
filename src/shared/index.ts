@@ -1,6 +1,7 @@
 export * from './types';
 export * from './contracts';
 export * from './partsCatalog';
+export * from './upgrades';
 export * from './stats';
 export * from './stages';
 export * from './sceneGeometry';

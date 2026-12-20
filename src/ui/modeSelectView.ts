@@ -3,8 +3,13 @@ import {
   PVE_STAGES,
   PVP_ARENAS,
   PVP_RULES,
+  PVP_UPGRADE_POINT_BUDGET,
   cloneBlueprint,
   extractRoomCode,
+  formatUpgradeSummary,
+  resolvePveBlueprint,
+  resolvePvpBlueprint,
+  sumUpgradePoints,
   type AiDifficulty,
   type CanvasRendererLike,
   type EmblemConfig,
@@ -386,7 +391,7 @@ export class ModeSelectView {
         <div class="top-bar__spacer"></div>
         <button type="button" class="bm-btn bm-btn--sm" data-garage>
           ${UI_ICONS.wrench()}
-          <span>车库</span>
+          <span>${isPve ? '车库' : 'DIY配点'}</span>
         </button>
         <button type="button" class="bm-btn bm-btn--sm" data-emblem>
           ${UI_ICONS.emblem()}
@@ -462,7 +467,7 @@ export class ModeSelectView {
         <span class="bm-badge bm-badge--olive">${UI_ICONS.star()} ${this.save.clearedStageIds.length}/${PVE_STAGES.length}</span>
         <div style="display:flex;gap:0.35rem;" role="group" aria-label="PVE 难度">
           <button type="button" class="bm-btn bm-btn--sm" data-pve-diff="normal" aria-pressed="${this.pveDifficulty === 'normal'}">普通</button>
-          <button type="button" class="bm-btn bm-btn--sm bm-btn--orange" data-pve-diff="hard" aria-pressed="${this.pveDifficulty === 'hard'}">老兵</button>
+          <button type="button" class="bm-btn bm-btn--sm bm-btn--orange" data-pve-diff="hard" aria-pressed="${this.pveDifficulty === 'hard'}">老兵 +35%⚙</button>
         </div>
         <div class="top-bar__spacer"></div>
         <span class="bm-badge">${UI_ICONS.door()} 暗门 · BOSS</span>
@@ -496,6 +501,7 @@ export class ModeSelectView {
         </div>
         <div class="top-bar__spacer"></div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;" aria-label="PVP 规则">
+          <span class="bm-badge bm-badge--cyan">${UI_ICONS.bolt()} ${PVP_UPGRADE_POINT_BUDGET}点DIY</span>
           <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
           <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
           <span class="bm-badge bm-badge--crimson">${UI_ICONS.ban()} 无道具</span>
@@ -549,6 +555,7 @@ export class ModeSelectView {
       <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" aria-label="PVP 战绩与规则">
         <span class="bm-badge bm-badge--olive">${UI_ICONS.trophy()} ${rec.wins}-${rec.losses}</span>
         ${streakBadge}
+        <span class="bm-badge bm-badge--cyan">${UI_ICONS.bolt()} ${PVP_UPGRADE_POINT_BUDGET}点DIY</span>
         <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
         <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
       </div>
@@ -572,6 +579,7 @@ export class ModeSelectView {
         this.save = this.callbacks.onSelectAiDifficulty(diff);
         this.callbacks.onUiClick();
         this.renderTopRow();
+        this.renderDeployBar();
       });
     });
 
@@ -754,8 +762,10 @@ export class ModeSelectView {
       if (seat !== mySeat && info) {
         const oppName = bar.querySelector(`[data-seat-name="${seat}"]`);
         const oppEm = bar.querySelector(`[data-seat-em="${seat}"]`);
+        const oppBuild = bar.querySelector(`[data-seat-build="${seat}"]`);
         if (oppName) oppName.textContent = info.blueprint.name;
         if (oppEm) oppEm.textContent = info.blueprint.emblem.name;
+        if (oppBuild) oppBuild.textContent = `⚡ ${sumUpgradePoints(info.blueprint.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(info.blueprint.upgrades)}`;
       }
     }
   }
@@ -780,8 +790,10 @@ export class ModeSelectView {
         .join('');
 
     if (this.mode === 'pve') {
+      const resolvedP1 = this.getP1Blueprint();
+      const totalLv = sumUpgradePoints(resolvedP1.upgrades);
       bar.innerHTML = `
-        <div class="fighter-picker" style="flex:1;max-inline-size:520px;">
+        <div class="fighter-picker" style="flex:1;max-inline-size:560px;">
           <canvas class="fighter-mini-canvas" data-p1-mini aria-label="出战战车预览"></canvas>
           <div class="fighter-picker__fields">
             <div class="fighter-picker__row">
@@ -792,6 +804,10 @@ export class ModeSelectView {
             <div class="fighter-picker__row">
               <label for="pve-emblem" class="visually-hidden">选择战车徽章</label>
               <select id="pve-emblem" class="bm-select" style="flex:1;min-inline-size:0;">${emblemOptions(this.save.activeEmblemId)}</select>
+            </div>
+            <div class="deploy-build-row">
+              <span class="deploy-build-chip">总Lv.${totalLv} · ${escapeHtml(formatUpgradeSummary(resolvedP1.upgrades))}</span>
+              <button type="button" class="bm-btn bm-btn--amber bm-btn--sm deploy-upgrade-btn" data-quick-upgrade>强化</button>
             </div>
           </div>
         </div>
@@ -807,10 +823,15 @@ export class ModeSelectView {
       bar.querySelector<HTMLSelectElement>('#pve-bp')!.addEventListener('change', (e) => {
         this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
         this.callbacks.onUiClick();
+        this.renderDeployBar();
       });
       bar.querySelector<HTMLSelectElement>('#pve-emblem')!.addEventListener('change', (e) => {
         this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
         this.callbacks.onUiClick();
+      });
+      bar.querySelector('[data-quick-upgrade]')!.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.callbacks.onOpenGarage();
       });
       bar.querySelector('[data-start]')!.addEventListener('click', () => {
         const bp = this.getP1Blueprint();
@@ -875,6 +896,7 @@ export class ModeSelectView {
         bar.querySelector<HTMLSelectElement>('#online-bp')!.addEventListener('change', (e) => {
           this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
           this.callbacks.onUiClick();
+          this.renderDeployBar();
         });
         bar.querySelector<HTMLSelectElement>('#online-em')!.addEventListener('change', (e) => {
           this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
@@ -954,6 +976,8 @@ export class ModeSelectView {
         }
 
         if (isSelf) {
+          const selfResolved = this.getP1Blueprint();
+          const selfChip = `⚡ ${sumUpgradePoints(selfResolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(selfResolved.upgrades)}`;
           return `
             <div class="fighter-picker">
               <canvas class="fighter-mini-canvas" data-${seat}-mini aria-label="${label} 战车预览"></canvas>
@@ -967,11 +991,13 @@ export class ModeSelectView {
                 </div>
                 <select data-self-bp class="bm-select" aria-label="切换本方战车" ${myReady ? 'disabled' : ''}>${bpOptions(this.save.activeBlueprintId)}</select>
                 <select data-self-em class="bm-select" aria-label="切换本方徽章" ${myReady ? 'disabled' : ''}>${emblemOptions(this.save.activeEmblemId)}</select>
+                <span class="deploy-build-chip" data-self-build="${seat}">${escapeHtml(selfChip)}</span>
               </div>
             </div>
           `;
         }
 
+        const oppChip = `⚡ ${sumUpgradePoints(info.blueprint.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(info.blueprint.upgrades)}`;
         return `
           <div class="fighter-picker">
             <canvas class="fighter-mini-canvas" data-${seat}-mini aria-label="${label} 战车预览"></canvas>
@@ -984,6 +1010,7 @@ export class ModeSelectView {
               </div>
               <div style="font-weight:900;font-size:0.95rem;" data-seat-name="${seat}">${escapeHtml(info.blueprint.name)}</div>
               <div style="font-size:0.78rem;color:var(--muted-steel);font-weight:700;" data-seat-em="${seat}">${escapeHtml(info.blueprint.emblem.name)}</div>
+              <span class="deploy-build-chip" data-seat-build="${seat}">${escapeHtml(oppChip)}</span>
             </div>
           </div>
         `;
@@ -1014,7 +1041,12 @@ export class ModeSelectView {
         selfBpSelect.addEventListener('change', (e) => {
           this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
           this.callbacks.onUiClick();
-          this.callbacks.onOnlineUpdateBlueprint?.(this.getP1Blueprint());
+          const resolved = this.getP1Blueprint();
+          const chipEl = bar.querySelector(`[data-self-build="${mySeat}"]`);
+          if (chipEl) {
+            chipEl.textContent = `⚡ ${sumUpgradePoints(resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(resolved.upgrades)}`;
+          }
+          this.callbacks.onOnlineUpdateBlueprint?.(resolved);
         });
       }
       const selfEmSelect = bar.querySelector<HTMLSelectElement>('[data-self-em]');
@@ -1034,6 +1066,14 @@ export class ModeSelectView {
     }
 
     this.p2EmblemId = this.resolveValidP2EmblemId(this.save);
+    const p1Resolved = this.getP1Blueprint();
+    const p2Resolved = this.getP2Blueprint();
+    const p1Chip = `⚡ ${sumUpgradePoints(p1Resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(p1Resolved.upgrades)}`;
+    const aiPts = this.save.aiDifficulty === 'easy' ? 4 : this.save.aiDifficulty === 'normal' ? 7 : 10;
+    const p2Chip =
+      this.opponentType === 'ai'
+        ? `AI ${aiPts}点`
+        : `⚡ ${sumUpgradePoints(p2Resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(p2Resolved.upgrades)}`;
     bar.innerHTML = `
       <div class="fighter-pickers">
         <div class="fighter-picker">
@@ -1046,6 +1086,7 @@ export class ModeSelectView {
             </div>
             <label for="pvp-p1-em" class="visually-hidden">P1 徽章</label>
             <select id="pvp-p1-em" class="bm-select">${emblemOptions(this.save.activeEmblemId)}</select>
+            <span class="deploy-build-chip" data-p1-build>${escapeHtml(p1Chip)}</span>
           </div>
         </div>
 
@@ -1059,6 +1100,7 @@ export class ModeSelectView {
             </div>
             <label for="pvp-p2-em" class="visually-hidden">P2 徽章</label>
             <select id="pvp-p2-em" class="bm-select">${emblemOptions(this.p2EmblemId)}</select>
+            <span class="deploy-build-chip" data-p2-build>${escapeHtml(p2Chip)}</span>
           </div>
         </div>
       </div>
@@ -1075,6 +1117,11 @@ export class ModeSelectView {
     bar.querySelector<HTMLSelectElement>('#pvp-p1-bp')!.addEventListener('change', (e) => {
       this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
       this.callbacks.onUiClick();
+      const nextP1 = this.getP1Blueprint();
+      const chip = bar.querySelector('[data-p1-build]');
+      if (chip) {
+        chip.textContent = `⚡ ${sumUpgradePoints(nextP1.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(nextP1.upgrades)}`;
+      }
     });
     bar.querySelector<HTMLSelectElement>('#pvp-p1-em')!.addEventListener('change', (e) => {
       this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
@@ -1083,6 +1130,11 @@ export class ModeSelectView {
     bar.querySelector<HTMLSelectElement>('#pvp-p2-bp')!.addEventListener('change', (e) => {
       this.save = this.callbacks.onSelectP2Blueprint((e.target as HTMLSelectElement).value);
       this.callbacks.onUiClick();
+      const nextP2 = this.getP2Blueprint();
+      const chip = bar.querySelector('[data-p2-build]');
+      if (chip && this.opponentType !== 'ai') {
+        chip.textContent = `⚡ ${sumUpgradePoints(nextP2.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(nextP2.upgrades)}`;
+      }
     });
     bar.querySelector<HTMLSelectElement>('#pvp-p2-em')!.addEventListener('change', (e) => {
       this.p2EmblemId = (e.target as HTMLSelectElement).value;
@@ -1106,7 +1158,10 @@ export class ModeSelectView {
       this.save.blueprints.find((b) => b.id === this.save.activeBlueprintId) ??
       this.save.blueprints[0]!;
     const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
-    return applyEmblem(bp, em);
+    const withEmblem = applyEmblem(bp, em);
+    return this.mode === 'pve'
+      ? resolvePveBlueprint(withEmblem, this.save.partUpgrades)
+      : resolvePvpBlueprint(withEmblem);
   }
 
   private getP2Blueprint(): VehicleBlueprint {
@@ -1116,7 +1171,10 @@ export class ModeSelectView {
       this.save.blueprints[0]!;
     const validId = this.resolveValidP2EmblemId(this.save);
     const em = this.save.emblems.find((e) => e.id === validId);
-    return applyEmblem(bp, em);
+    const withEmblem = applyEmblem(bp, em);
+    return this.mode === 'pve'
+      ? resolvePveBlueprint(withEmblem, this.save.partUpgrades)
+      : resolvePvpBlueprint(withEmblem);
   }
 
   updateMute(muted: boolean): void {

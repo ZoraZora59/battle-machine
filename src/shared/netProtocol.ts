@@ -11,6 +11,7 @@ import {
 } from './partsCatalog';
 import { evaluatePlatforms } from './sceneGeometry';
 import { PVP_ARENAS, PVP_RULES, getPvpArena } from './stages';
+import { sanitizeUpgradeLevels } from './upgrades';
 import {
   EMBLEM_PIXEL_COUNT,
   createNeutralInput,
@@ -304,6 +305,12 @@ export function sanitizeBlueprint(raw: unknown, fallbackOverride?: VehicleBluepr
     paintId,
     pilotId,
     emblem: sanitizeEmblem(src.emblem, fallback.emblem),
+    ...(src.upgrades && typeof src.upgrades === 'object'
+      ? { upgrades: sanitizeUpgradeLevels(src.upgrades as Partial<VehicleBlueprint['upgrades']>) }
+      : {}),
+    ...(src.pvpUpgrades && typeof src.pvpUpgrades === 'object'
+      ? { pvpUpgrades: sanitizeUpgradeLevels(src.pvpUpgrades as Partial<VehicleBlueprint['pvpUpgrades']>) }
+      : {}),
     roleTag: typeof src.roleTag === 'string' ? cleanString(src.roleTag, 12, '') || undefined : undefined,
   };
 }

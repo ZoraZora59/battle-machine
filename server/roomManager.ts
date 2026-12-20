@@ -5,6 +5,7 @@ import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   createNeutralInput,
+  enforcePvpBlueprintBudget,
   normalizeRoomCode,
   sanitizeArenaId,
   sanitizeBlueprint,
@@ -555,7 +556,7 @@ export class RoomManager {
       return;
     }
 
-    const blueprint = sanitizeBlueprint(msg.blueprint);
+    const blueprint = enforcePvpBlueprintBudget(sanitizeBlueprint(msg.blueprint));
     const arenaId = sanitizeArenaId(msg.arenaId);
     const pingMs = this.socketPings.get(socket) ?? null;
     const room: RoomState = {
@@ -634,7 +635,7 @@ export class RoomManager {
 
     this.leaveCurrentRoom(socket, true);
 
-    const blueprint = sanitizeBlueprint(msg.blueprint);
+    const blueprint = enforcePvpBlueprintBudget(sanitizeBlueprint(msg.blueprint));
     const pingMs = this.socketPings.get(socket) ?? null;
     room.seats[openSeat] = createSeatState(socket, blueprint, pingMs);
     if (room.status === 'finished') {
@@ -689,7 +690,7 @@ export class RoomManager {
       });
       return;
     }
-    found.seatState.blueprint = sanitizeBlueprint(msg.blueprint);
+    found.seatState.blueprint = enforcePvpBlueprintBudget(sanitizeBlueprint(msg.blueprint));
     found.room.lastActivityAt = this.now();
     this.broadcast(found.room, { type: 'room_state', room: toRoomPayload(found.room) });
   }
