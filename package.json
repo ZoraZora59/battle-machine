@@ -1,0 +1,21 @@
+{
+  "name": "battle-machine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Battle Machine — 钢铁战车大擂台：2D 横版自定义机器战车对战游戏",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}
