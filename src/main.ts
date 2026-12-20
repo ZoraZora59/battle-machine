@@ -1,4 +1,5 @@
 import { createGameSession } from '@engine/gameLoop';
+import { OnlineClient } from './net/onlineClient';
 import { createAudioController } from '@render/audio';
 import { createCanvasRenderer } from '@render/canvasRenderer';
 import {
@@ -10,15 +11,20 @@ import {
   cloneBlueprint,
   defaultStorage,
   isPartUnlockedByContext,
+  normalizeRoomCode,
   type AiDifficulty,
   type BgmTrackId,
   type EmblemConfig,
   type GameConfig,
   type GameSnapshot,
+  type MatchEndReason,
+  type OnlineSeat,
   type PveStageId,
   type PvpArenaId,
+  type RoomStatePayload,
   type SaveData,
   type ScreenRoute,
+  type TeamSide,
   type VehicleBlueprint,
 } from '@shared/index';
 import { BattleHudView } from '@ui/battleHud';
@@ -64,6 +70,14 @@ function getNextStageId(current?: PveStageId): PveStageId | null {
   const idx = PVE_STAGES.findIndex((s) => s.id === current);
   if (idx < 0 || idx >= PVE_STAGES.length - 1) return null;
   return PVE_STAGES[idx + 1]!.id;
+}
+
+function clearRoomQueryParam(): void {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('room')) {
+    url.searchParams.delete('room');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
 }
 
 function createModeHub(
@@ -132,6 +146,11 @@ function bootstrap(): void {
   let lastBgmTrack: BgmTrackId | null = null;
   let activeConfig: GameConfig | null = null;
   let isLocal2P = false;
+  let isOnlineMatch = false;
+  let onlineSeat: OnlineSeat | null = null;
+  let onlineMenuOpen = false;
+  let onlinePingMs: number | null = null;
+  let lastRoom: RoomStatePayload | null = null;
   let resultRecorded = false;
   let bossBgmActivated = false;
   let uiEventSeq = 1;
@@ -163,6 +182,93 @@ function bootstrap(): void {
     return save;
   };
 
+  const onlineClient = new OnlineClient({
+    onConnectionChange: (status) => {
+      if (status === 'connecting') {
+        arenaSelectView?.setOnlineState({ connecting: true, statusText: '连接中...', isError: false });
+      } else if (status === 'connected') {
+        arenaSelectView?.setOnlineState({ connecting: false, statusText: '', isError: false });
+      } else {
+        arenaSelectView?.setOnlineState({ connecting: false });
+      }
+    },
+    onError: (_code, message) => {
+      arenaSelectView?.setOnlineState({ connecting: false, statusText: message, isError: true });
+    },
+    onPingUpdate: (ms) => {
+      onlinePingMs = ms;
+    },
+    onRoomState: (room, seat) => {
+      lastRoom = room;
+      onlineSeat = seat;
+      if (room) {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('room') !== room.code) {
+          url.searchParams.set('room', room.code);
+          window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+      } else {
+        clearRoomQueryParam();
+      }
+
+      arenaSelectView?.setOnlineState({
+        room,
+        seat,
+        connecting: false,
+        statusText: '',
+        isError: false,
+      });
+
+      // Returning to lobby via rematch or opponent leaving after match end.
+      if (room && room.status === 'lobby' && (isOnlineMatch || currentRoute === 'result')) {
+        if (currentRoute === 'result') {
+          battleHud.closeResult();
+          battleHud.closePause();
+          isOnlineMatch = false;
+          onlineMenuOpen = false;
+          navigate('arena_select');
+        }
+      }
+
+      // Connection dropped during an active online match.
+      if (!room && isOnlineMatch) {
+        battleHud.closePause();
+        battleHud.closeResult();
+        isOnlineMatch = false;
+        onlineMenuOpen = false;
+        navigate('arena_select');
+        arenaSelectView?.enterOnlineMode();
+        arenaSelectView?.setOnlineState({
+          room: null,
+          seat: null,
+          statusText: '连接已断开',
+          isError: true,
+        });
+      }
+    },
+    onMatchStart: (_match, seat) => {
+      onlineSeat = seat;
+      isOnlineMatch = true;
+      isLocal2P = false;
+      onlineMenuOpen = false;
+      resultRecorded = false;
+      bossBgmActivated = false;
+      battleHud.closePause();
+      battleHud.closeResult();
+      renderer.clearVfx();
+      navigate('battle');
+      setBgm('pvp');
+    },
+    onFrameEvents: (vfx, audioEvts) => {
+      if (vfx.length > 0) renderer.pushVfxEvents(vfx);
+      if (audioEvts.length > 0) audio.playBatch(audioEvts);
+    },
+    onMatchEnd: (snap, winner, endReason) => {
+      if (!isOnlineMatch) return;
+      handleOnlineMatchFinished(snap, winner, endReason);
+    },
+  });
+
   const input = new InputManager({
     onFirstGesture: () => {
       void audio.unlock();
@@ -171,16 +277,28 @@ function bootstrap(): void {
       }
     },
     onTogglePause: () => {
-      if (currentRoute !== 'battle' || session.isFinished()) return;
+      if (currentRoute !== 'battle') return;
+      if (isOnlineMatch) {
+        onlineMenuOpen = !onlineMenuOpen;
+        if (onlineMenuOpen) {
+          input.reset();
+          battleHud.openPause(true);
+        } else {
+          battleHud.closePause();
+        }
+        return;
+      }
+      if (session.isFinished()) return;
       const nowPaused = session.togglePause();
       if (nowPaused) {
         input.reset();
-        battleHud.openPause();
+        battleHud.openPause(false);
       } else {
         battleHud.closePause();
       }
     },
     onQuickRestart: () => {
+      if (isOnlineMatch) return;
       if (currentRoute !== 'battle' && currentRoute !== 'result') return;
       if (activeConfig) {
         battleHud.closePause();
@@ -200,13 +318,46 @@ function bootstrap(): void {
   let arenaSelectView: ModeSelectView | null = null;
   let modeHubView: HTMLElement | null = null;
 
+  const leaveOnlineRoomAndReturn = (targetRoute: ScreenRoute) => {
+    battleHud.closePause();
+    battleHud.closeResult();
+    isOnlineMatch = false;
+    onlineMenuOpen = false;
+    onlineClient.leaveRoom();
+    clearRoomQueryParam();
+    navigate(targetRoute);
+  };
+
   const battleHud = new BattleHudView(renderer, save.muted, {
     onResume: () => {
-      session.resume();
+      if (isOnlineMatch) {
+        onlineMenuOpen = false;
+      } else {
+        session.resume();
+      }
       input.reset();
     },
     onRestart: () => {
+      if (isOnlineMatch) return;
       if (activeConfig) startBattle(activeConfig);
+    },
+    onRematch: () => {
+      battleHud.closeResult();
+      isOnlineMatch = false;
+      onlineMenuOpen = false;
+      onlineClient.rematch();
+      navigate('arena_select');
+      if (lastRoom) {
+        arenaSelectView?.setOnlineState({ room: lastRoom, seat: onlineSeat });
+      }
+    },
+    onLeaveRoom: () => {
+      if (currentRoute === 'result') {
+        leaveOnlineRoomAndReturn('title');
+      } else {
+        leaveOnlineRoomAndReturn('arena_select');
+        arenaSelectView?.enterOnlineMode();
+      }
     },
     onNextStage: () => {
       const next = getNextStageId(activeConfig?.pveStageId);
@@ -228,15 +379,30 @@ function bootstrap(): void {
     onGoMenu: () => {
       battleHud.closePause();
       battleHud.closeResult();
+      if (isOnlineMatch) {
+        leaveOnlineRoomAndReturn('title');
+        return;
+      }
       session.reset();
       navigate('title');
     },
     onTogglePause: () => {
-      if (currentRoute !== 'battle' || session.isFinished()) return;
+      if (currentRoute !== 'battle') return;
+      if (isOnlineMatch) {
+        onlineMenuOpen = !onlineMenuOpen;
+        if (onlineMenuOpen) {
+          input.reset();
+          battleHud.openPause(true);
+        } else {
+          battleHud.closePause();
+        }
+        return;
+      }
+      if (session.isFinished()) return;
       const nowPaused = session.togglePause();
       if (nowPaused) {
         input.reset();
-        battleHud.openPause();
+        battleHud.openPause(false);
       } else {
         battleHud.closePause();
       }
@@ -422,6 +588,29 @@ function bootstrap(): void {
         sandboxMode: save.sandboxAllUnlocked,
       });
     },
+    onOnlineCreateRoom: (arenaId: PvpArenaId, bp: VehicleBlueprint) => {
+      void onlineClient.createRoom(arenaId, bp).catch(() => {
+        // Error callback updates lobby status.
+      });
+    },
+    onOnlineJoinRoom: (code: string, bp: VehicleBlueprint) => {
+      void onlineClient.joinRoom(code, bp).catch(() => {
+        // Error callback updates lobby status.
+      });
+    },
+    onOnlineLeaveRoom: () => {
+      onlineClient.leaveRoom();
+      clearRoomQueryParam();
+    },
+    onOnlineSetArena: (arenaId: PvpArenaId) => {
+      onlineClient.setArena(arenaId);
+    },
+    onOnlineSetReady: (ready: boolean) => {
+      onlineClient.setReady(ready);
+    },
+    onOnlineUpdateBlueprint: (bp: VehicleBlueprint) => {
+      onlineClient.updateBlueprint(bp);
+    },
     onUiClick: () => playUiSfx('ui_click'),
   });
 
@@ -488,7 +677,10 @@ function bootstrap(): void {
     hideAllScreens();
 
     const activeBattle = route === 'battle' || route === 'result';
-    input.setMode({ battleActive: route === 'battle', local2P: activeBattle && isLocal2P });
+    input.setMode({
+      battleActive: route === 'battle',
+      local2P: activeBattle && isLocal2P && !isOnlineMatch,
+    });
     input.reset();
 
     switch (route) {
@@ -539,6 +731,8 @@ function bootstrap(): void {
       playerBlueprint: cloneBlueprint(config.playerBlueprint),
       opponentBlueprint: config.opponentBlueprint ? cloneBlueprint(config.opponentBlueprint) : undefined,
     };
+    isOnlineMatch = false;
+    onlineMenuOpen = false;
     isLocal2P = config.mode === 'pvp' && config.pvpOpponentType === 'local2p';
     resultRecorded = false;
     bossBgmActivated = false;
@@ -555,6 +749,44 @@ function bootstrap(): void {
     } else {
       setBgm(config.pveStageId ?? 'ruins');
     }
+  };
+
+  const handleOnlineMatchFinished = (
+    snapshot: GameSnapshot,
+    winner: TeamSide | 'draw',
+    _endReason: MatchEndReason,
+  ) => {
+    if (resultRecorded) return;
+    resultRecorded = true;
+    onlineMenuOpen = false;
+    battleHud.closePause();
+    currentRoute = 'result';
+    document.title = ROUTE_TITLES.result;
+    input.setMode({ battleActive: false, local2P: false });
+    input.reset();
+
+    const mySeat: OnlineSeat = onlineSeat ?? 'p1';
+    const myTeam: TeamSide = mySeat === 'p1' ? 'player' : 'p2';
+    const outcome = winner === 'draw' ? 'draw' : winner === myTeam ? 'win' : 'loss';
+    const scrapEarned = outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
+
+    const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
+    save = defaultStorage.recordPvpResult(outcome, scrapEarned);
+    const afterUnlocked = getUnlockedPartIdSet(save);
+    const newlyUnlockedNames = ALL_PARTS.filter(
+      (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
+    ).map((p) => p.name);
+
+    setBgm(outcome === 'loss' ? 'defeat' : 'victory');
+    titleView.updateState({ scrap: save.scrap });
+    battleHud.openResult({
+      snapshot,
+      isLocal2P: false,
+      hasNextStage: false,
+      newlyUnlockedNames,
+      online: { seat: mySeat, pingMs: onlinePingMs },
+      scrapEarnedOverride: scrapEarned,
+    });
   };
 
   const handleMatchFinished = (snapshot: GameSnapshot) => {
@@ -604,11 +836,28 @@ function bootstrap(): void {
 
   // Mount persistent battle stage hidden underneath view overlays.
   root.appendChild(battleStage);
-  navigate('title');
+
+  // Support direct invite links: https://battle.zorazora.cn/?room=XXXX
+  const inviteParam = new URLSearchParams(window.location.search).get('room');
+  const inviteCode = inviteParam ? normalizeRoomCode(inviteParam) : '';
+  if (inviteCode.length === 4) {
+    navigate('arena_select');
+    const view = ensureArenaSelect();
+    view.enterOnlineMode(inviteCode);
+    void onlineClient.joinRoom(inviteCode, view.getLocalBlueprint()).catch(() => {
+      // Error callback updates status line inside lobby.
+    });
+  } else {
+    navigate('title');
+  }
 
   window.addEventListener('resize', () => {
     if (currentRoute === 'title') titleView.resize();
     if (currentRoute === 'battle' || currentRoute === 'result') resizeBattleCanvas();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    onlineClient.dispose();
   });
 
   let lastFrameMs = performance.now();
@@ -636,6 +885,39 @@ function bootstrap(): void {
         break;
       case 'battle':
       case 'result': {
+        if (isOnlineMatch) {
+          const snap = onlineClient.getInterpolatedSnapshot(nowMs);
+          if (snap) {
+            if (currentRoute === 'battle' && !onlineMenuOpen && onlineSeat) {
+              const myTeam: TeamSide = onlineSeat === 'p1' ? 'player' : 'p2';
+              const me = snap.entities.find((e) => e.team === myTeam);
+              const aimRef = me
+                ? {
+                    screenX: me.x - snap.cameraX,
+                    screenY: me.y - snap.cameraY + me.height * 0.4,
+                    facing: me.facing,
+                  }
+                : undefined;
+              const sampled = input.sample(aimRef, me?.facing ?? 1);
+              onlineClient.pushInput(sampled.p1, nowMs);
+            }
+
+            if (battleCtx) {
+              const scaleX = battleCanvas.width / LOGICAL_WIDTH;
+              const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
+              battleCtx.save();
+              battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+              renderer.renderBattle(battleCtx, snap, dtSec);
+              battleCtx.restore();
+            }
+            battleHud.update(snap, false, {
+              seat: onlineSeat ?? 'p1',
+              pingMs: onlinePingMs,
+            });
+          }
+          break;
+        }
+
         let snap = session.getSnapshot();
         if (currentRoute === 'battle' && !session.isPaused() && !session.isFinished()) {
           const p1 = snap.entities.find((e) => e.team === 'player');

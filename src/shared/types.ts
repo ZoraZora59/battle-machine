@@ -781,6 +781,7 @@ export type MatchEndReason =
   | 'boss_defeated'
   | 'timeout_hp'
   | 'sudden_death'
+  | 'disconnect'
   | 'quit'
   | null;
 

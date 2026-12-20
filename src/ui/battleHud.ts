@@ -2,9 +2,15 @@ import {
   type CanvasRendererLike,
   type EntitySnapshot,
   type GameSnapshot,
+  type OnlineSeat,
 } from '@shared/index';
 import { closeModalDialog, openModalDialog, wireModalDialog } from './dialog';
 import { UI_ICONS, escapeHtml } from './icons';
+
+export interface OnlineHudContext {
+  seat: OnlineSeat;
+  pingMs: number | null;
+}
 
 export interface BattleHudCallbacks {
   onResume: () => void;
@@ -12,6 +18,8 @@ export interface BattleHudCallbacks {
   onNextStage: () => void;
   onGoGarage: () => void;
   onGoMenu: () => void;
+  onRematch?: () => void;
+  onLeaveRoom?: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
 }
@@ -21,6 +29,8 @@ export interface BattleResultContext {
   isLocal2P: boolean;
   hasNextStage: boolean;
   newlyUnlockedNames: string[];
+  online?: OnlineHudContext | null;
+  scrapEarnedOverride?: number;
 }
 
 function hashPixelGrid(grid: readonly string[]): string {
@@ -55,6 +65,8 @@ export class BattleHudView {
 
   private readonly hudRoot: HTMLElement;
   private readonly pauseDialog: HTMLDialogElement;
+  private readonly pauseTitleEl: HTMLElement;
+  private readonly pauseActionsEl: HTMLElement;
   private readonly resultDialog: HTMLDialogElement;
   private readonly pauseMuteBtn: HTMLButtonElement;
   private muted: boolean;
@@ -77,25 +89,12 @@ export class BattleHudView {
       <dialog id="pause-dialog" class="bm-dialog" aria-labelledby="pause-title">
         <div class="dialog-inner">
           <div class="dialog-header">
-            <h1 id="pause-title" class="dialog-title">已暂停</h1>
+            <h1 id="pause-title" class="dialog-title" data-pause-title>已暂停</h1>
             <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-pause-mute aria-label="切换静音" aria-pressed="${muted}">
               ${muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
             </button>
           </div>
-          <form method="dialog" class="dialog-actions">
-            <button type="submit" value="resume" class="bm-btn bm-btn--amber" autofocus>
-              ${UI_ICONS.play()}<span>继续</span>
-            </button>
-            <button type="submit" value="restart" class="bm-btn bm-btn--orange">
-              ${UI_ICONS.restart()}<span>重开</span>
-            </button>
-            <button type="submit" value="garage" class="bm-btn">
-              ${UI_ICONS.wrench()}<span>车库</span>
-            </button>
-            <button type="submit" value="menu" class="bm-btn">
-              ${UI_ICONS.home()}<span>主菜单</span>
-            </button>
-          </form>
+          <form method="dialog" class="dialog-actions" data-pause-actions></form>
         </div>
       </dialog>
 
@@ -107,9 +106,12 @@ export class BattleHudView {
     this.element = root;
     this.hudRoot = root.querySelector('[data-hud]')!;
     this.pauseDialog = root.querySelector('#pause-dialog')!;
+    this.pauseTitleEl = root.querySelector('[data-pause-title]')!;
+    this.pauseActionsEl = root.querySelector('[data-pause-actions]')!;
     this.resultDialog = root.querySelector('#result-dialog')!;
     this.pauseMuteBtn = root.querySelector('[data-pause-mute]')!;
 
+    this.renderPauseActions(false);
     this.pauseMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
 
     wireModalDialog(this.pauseDialog, {
@@ -117,6 +119,7 @@ export class BattleHudView {
         if (val === 'restart') this.callbacks.onRestart();
         else if (val === 'garage') this.callbacks.onGoGarage();
         else if (val === 'menu') this.callbacks.onGoMenu();
+        else if (val === 'leave') this.callbacks.onLeaveRoom?.();
         else this.callbacks.onResume();
       },
     });
@@ -125,11 +128,43 @@ export class BattleHudView {
       onCancel: () => true,
       onReturn: (val) => {
         if (val === 'restart') this.callbacks.onRestart();
+        else if (val === 'rematch') this.callbacks.onRematch?.();
         else if (val === 'next') this.callbacks.onNextStage();
         else if (val === 'garage') this.callbacks.onGoGarage();
+        else if (val === 'leave') this.callbacks.onLeaveRoom?.();
         else if (val === 'menu') this.callbacks.onGoMenu();
       },
     });
+  }
+
+  private renderPauseActions(isOnline: boolean): void {
+    this.pauseTitleEl.textContent = isOnline ? '联机菜单' : '已暂停';
+    if (isOnline) {
+      this.pauseActionsEl.innerHTML = `
+        <button type="submit" value="resume" class="bm-btn bm-btn--amber" autofocus>
+          ${UI_ICONS.play()}<span>继续</span>
+        </button>
+        <button type="submit" value="leave" class="bm-btn bm-btn--crimson">
+          ${UI_ICONS.home()}<span>离开房间</span>
+        </button>
+      `;
+      return;
+    }
+
+    this.pauseActionsEl.innerHTML = `
+      <button type="submit" value="resume" class="bm-btn bm-btn--amber" autofocus>
+        ${UI_ICONS.play()}<span>继续</span>
+      </button>
+      <button type="submit" value="restart" class="bm-btn bm-btn--orange">
+        ${UI_ICONS.restart()}<span>重开</span>
+      </button>
+      <button type="submit" value="garage" class="bm-btn">
+        ${UI_ICONS.wrench()}<span>车库</span>
+      </button>
+      <button type="submit" value="menu" class="bm-btn">
+        ${UI_ICONS.home()}<span>主菜单</span>
+      </button>
+    `;
   }
 
   setMuted(muted: boolean): void {
@@ -143,7 +178,8 @@ export class BattleHudView {
     }
   }
 
-  openPause(): void {
+  openPause(isOnline = false): void {
+    this.renderPauseActions(isOnline);
     this.pauseMuteBtn.setAttribute('aria-pressed', String(this.muted));
     openModalDialog(this.pauseDialog);
   }
@@ -157,12 +193,25 @@ export class BattleHudView {
   }
 
   openResult(ctx: BattleResultContext): void {
-    const { snapshot, isLocal2P, hasNextStage, newlyUnlockedNames } = ctx;
+    const { snapshot, isLocal2P, hasNextStage, newlyUnlockedNames, online, scrapEarnedOverride } = ctx;
     const isPve = snapshot.mode === 'pve';
+    const scrapDisplay = scrapEarnedOverride ?? snapshot.stats.scrapEarned;
 
     let title = '平局';
     let titleCls = 'dialog-title dialog-title--draw';
-    if (snapshot.winner === 'player') {
+    if (online) {
+      const myTeam = online.seat === 'p1' ? 'player' : 'p2';
+      if (snapshot.winner === 'draw') {
+        title = 'DRAW · 平局';
+        titleCls = 'dialog-title dialog-title--draw';
+      } else if (snapshot.winner === myTeam) {
+        title = 'VICTORY · 胜利';
+        titleCls = 'dialog-title dialog-title--win';
+      } else {
+        title = 'DEFEAT · 战败';
+        titleCls = 'dialog-title dialog-title--loss';
+      }
+    } else if (snapshot.winner === 'player') {
       title = isPve ? 'VICTORY · 通关' : 'P1 VICTORY';
       titleCls = 'dialog-title dialog-title--win';
     } else if (snapshot.winner === 'p2') {
@@ -177,6 +226,11 @@ export class BattleHudView {
     }
 
     const s = snapshot.stats;
+    const p1Ent = snapshot.entities.find((e) => e.team === 'player');
+    const p2Ent = snapshot.entities.find((e) => e.team === 'p2');
+    const myEnt = online ? (online.seat === 'p1' ? p1Ent : p2Ent) : p1Ent;
+    const foeEnt = online ? (online.seat === 'p1' ? p2Ent : p1Ent) : p2Ent;
+
     const statItems = isPve
       ? [
           { label: '耗时', val: `${Math.round(s.durationSec)}s` },
@@ -184,23 +238,58 @@ export class BattleHudView {
           { label: '击毁敌机', val: `${s.enemiesDestroyed}` },
           { label: '摧毁箱子', val: `${s.cratesBroken}` },
           { label: '拾取补给', val: `${s.pickupsCollected}` },
-          { label: '废料奖励', val: `+${s.scrapEarned}` },
+          { label: '废料奖励', val: `+${scrapDisplay}` },
         ]
-      : [
-          { label: '耗时', val: `${Math.round(s.durationSec)}s` },
-          { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
-          { label: '承受伤害', val: `${Math.round(s.damageTaken)}` },
-          { label: '护盾使用', val: `${s.shieldsUsed}` },
-          { label: '掀翻对手', val: `${s.flippedOpponents}` },
-          { label: '废料奖励', val: `+${s.scrapEarned}` },
-        ];
+      : online
+        ? [
+            { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+            { label: '我方伤害', val: `${Math.round(myEnt?.damageDealt ?? 0)}` },
+            { label: '对手伤害', val: `${Math.round(foeEnt?.damageDealt ?? 0)}` },
+            { label: '剩护盾', val: `${myEnt?.shieldCharges ?? 0}/3` },
+            { label: '剩血量', val: `${Math.ceil(Math.max(0, myEnt?.hp ?? 0))}` },
+            { label: '废料奖励', val: `+${scrapDisplay}` },
+          ]
+        : [
+            { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+            { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
+            { label: '承受伤害', val: `${Math.round(s.damageTaken)}` },
+            { label: '护盾使用', val: `${s.shieldsUsed}` },
+            { label: '掀翻对手', val: `${s.flippedOpponents}` },
+            { label: '废料奖励', val: `+${scrapDisplay}` },
+          ];
 
     const badges: string[] = [];
+    if (snapshot.endReason === 'disconnect') {
+      badges.push('<span class="bm-badge bm-badge--cyan">对手断线</span>');
+    }
     if (s.usedSecretDoor) badges.push('<span class="bm-badge bm-badge--amber">暗门突袭</span>');
     if (s.bossDefeated) badges.push('<span class="bm-badge bm-badge--crimson">BOSS 击破</span>');
     for (const name of newlyUnlockedNames) {
       badges.push(`<span class="bm-badge bm-badge--olive">解锁 · ${escapeHtml(name)}</span>`);
     }
+
+    const actionsHtml = online
+      ? `
+        <button type="submit" value="rematch" class="bm-btn bm-btn--amber" autofocus>
+          ${UI_ICONS.restart()}<span>再来一局</span>
+        </button>
+        <button type="submit" value="leave" class="bm-btn">
+          ${UI_ICONS.home()}<span>主菜单</span>
+        </button>
+      `
+      : `
+        <button type="submit" value="restart" class="bm-btn bm-btn--orange" autofocus>
+          ${UI_ICONS.restart()}<span>再来一局</span>
+        </button>
+        ${
+          isPve && snapshot.winner === 'player' && hasNextStage
+            ? `<button type="submit" value="next" class="bm-btn bm-btn--amber">${UI_ICONS.play()}<span>下一关</span></button>
+               <button type="submit" value="garage" class="bm-btn">${UI_ICONS.wrench()}<span>车库</span></button>
+               <button type="submit" value="menu" class="bm-btn">${UI_ICONS.home()}<span>主菜单</span></button>`
+            : `<button type="submit" value="garage" class="bm-btn bm-btn--amber">${UI_ICONS.wrench()}<span>车库</span></button>
+               <button type="submit" value="menu" class="bm-btn" style="grid-column:1 / -1;">${UI_ICONS.home()}<span>主菜单</span></button>`
+        }
+      `;
 
     const body = this.resultDialog.querySelector('[data-result-body]')!;
     body.innerHTML = `
@@ -221,25 +310,21 @@ export class BattleHudView {
       </div>
 
       <form method="dialog" class="dialog-actions">
-        <button type="submit" value="restart" class="bm-btn bm-btn--orange" autofocus>
-          ${UI_ICONS.restart()}<span>再来一局</span>
-        </button>
-        ${
-          isPve && snapshot.winner === 'player' && hasNextStage
-            ? `<button type="submit" value="next" class="bm-btn bm-btn--amber">${UI_ICONS.play()}<span>下一关</span></button>
-               <button type="submit" value="garage" class="bm-btn">${UI_ICONS.wrench()}<span>车库</span></button>
-               <button type="submit" value="menu" class="bm-btn">${UI_ICONS.home()}<span>主菜单</span></button>`
-            : `<button type="submit" value="garage" class="bm-btn bm-btn--amber">${UI_ICONS.wrench()}<span>车库</span></button>
-               <button type="submit" value="menu" class="bm-btn" style="grid-column:1 / -1;">${UI_ICONS.home()}<span>主菜单</span></button>`
-        }
+        ${actionsHtml}
       </form>
     `;
 
     openModalDialog(this.resultDialog);
   }
 
-  private ensureSkeleton(snapshot: GameSnapshot, isLocal2P: boolean): void {
-    const modeKey = `${snapshot.mode}_${isLocal2P ? '2p' : '1p'}`;
+  private ensureSkeleton(
+    snapshot: GameSnapshot,
+    isLocal2P: boolean,
+    online?: OnlineHudContext | null,
+  ): void {
+    const modeKey = online
+      ? `pvp_online_${online.seat}`
+      : `${snapshot.mode}_${isLocal2P ? '2p' : '1p'}`;
     if (this.lastModeKey === modeKey) return;
     this.lastModeKey = modeKey;
     this.lastEmblemKey1 = '';
@@ -305,13 +390,20 @@ export class BattleHudView {
         </div>
       `;
     } else {
+      const p1You = online?.seat === 'p1' ? '<span class="you-tag">你</span>' : '';
+      const p2You = online?.seat === 'p2' ? '<span class="you-tag you-tag--p2">你</span>' : '';
+      const pingSlot = online ? '<span class="ping-badge" data-ping>--ms</span>' : '';
+
       this.hudRoot.innerHTML = `
         <div class="hud-top">
           <div class="hud-card" data-p1-card>
             <canvas class="hud-emblem" width="44" height="44" data-p1-emblem aria-hidden="true"></canvas>
             <div class="hud-bars">
               <div class="hud-row">
-                <span class="hud-name" data-p1-name>P1</span>
+                <span style="display:inline-flex;align-items:center;gap:0.3rem;min-inline-size:0;">
+                  <span class="hud-name" data-p1-name>P1</span>
+                  ${p1You}
+                </span>
                 <span data-p1-hp-text>0/0</span>
               </div>
               <progress class="bm-progress bm-progress--hp" data-p1-hp value="100" max="100" aria-label="P1 生命值"></progress>
@@ -330,10 +422,11 @@ export class BattleHudView {
                 ${this.muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
               </button>
               <div class="pvp-timer" data-timer>90</div>
-              <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-pause aria-label="暂停游戏">
+              <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-pause aria-label="${online ? '联机菜单' : '暂停游戏'}">
                 ${UI_ICONS.pause()}
               </button>
             </div>
+            ${pingSlot}
             <div class="sudden-death-tag" data-sd-tag hidden>SUDDEN DEATH</div>
           </div>
 
@@ -342,7 +435,10 @@ export class BattleHudView {
             <div class="hud-bars">
               <div class="hud-row">
                 <span data-p2-hp-text>0/0</span>
-                <span class="hud-name" data-p2-name>P2</span>
+                <span style="display:inline-flex;align-items:center;gap:0.3rem;min-inline-size:0;">
+                  ${p2You}
+                  <span class="hud-name" data-p2-name>P2</span>
+                </span>
               </div>
               <progress class="bm-progress bm-progress--p2" data-p2-hp value="100" max="100" aria-label="P2 生命值"></progress>
               <div class="hud-mag-row" style="justify-content:flex-end;">
@@ -359,11 +455,12 @@ export class BattleHudView {
 
         <div class="hud-bottom">
           <div class="hud-keystrip">
-            <span class="hud-keypair">P1 <kbd class="keycap">WASD</kbd><kbd class="keycap">J</kbd><kbd class="keycap">K</kbd><kbd class="keycap">L</kbd></span>
             ${
-              isLocal2P
-                ? `<span class="hud-keypair">P2 <kbd class="keycap">←↑↓→</kbd><kbd class="keycap">N</kbd><kbd class="keycap">M</kbd><kbd class="keycap">,</kbd></span>`
-                : `<span class="hud-keypair"><kbd class="keycap">P</kbd> 暂停</span><span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>`
+              online
+                ? `<span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span><span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span><span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span><span class="hud-keypair"><kbd class="keycap">L</kbd> 护盾</span><span class="hud-keypair"><kbd class="keycap">Esc</kbd> 菜单</span>`
+                : isLocal2P
+                  ? `<span class="hud-keypair">P1 <kbd class="keycap">WASD</kbd><kbd class="keycap">J</kbd><kbd class="keycap">K</kbd><kbd class="keycap">L</kbd></span><span class="hud-keypair">P2 <kbd class="keycap">←↑↓→</kbd><kbd class="keycap">N</kbd><kbd class="keycap">M</kbd><kbd class="keycap">,</kbd></span>`
+                  : `<span class="hud-keypair">P1 <kbd class="keycap">WASD</kbd><kbd class="keycap">J</kbd><kbd class="keycap">K</kbd><kbd class="keycap">L</kbd></span><span class="hud-keypair"><kbd class="keycap">P</kbd> 暂停</span><span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>`
             }
           </div>
         </div>
@@ -397,8 +494,8 @@ export class BattleHudView {
     }
   }
 
-  update(snapshot: GameSnapshot, isLocal2P: boolean): void {
-    this.ensureSkeleton(snapshot, isLocal2P);
+  update(snapshot: GameSnapshot, isLocal2P: boolean, online?: OnlineHudContext | null): void {
+    this.ensureSkeleton(snapshot, isLocal2P, online);
 
     const p1 = snapshot.entities.find((e) => e.team === 'player');
     if (p1) {
@@ -504,6 +601,21 @@ export class BattleHudView {
         timerEl.className = `pvp-timer${snapshot.suddenDeath || sec <= 10 ? ' pvp-timer--danger' : ''}`;
       }
       if (sdEl) sdEl.hidden = !snapshot.suddenDeath;
+
+      if (online) {
+        const pingEl = this.hudRoot.querySelector<HTMLElement>('[data-ping]');
+        if (pingEl) {
+          if (online.pingMs == null) {
+            pingEl.textContent = '--ms';
+            pingEl.className = 'ping-badge';
+          } else {
+            pingEl.textContent = `${online.pingMs}ms`;
+            pingEl.className = `ping-badge${
+              online.pingMs >= 160 ? ' ping-badge--bad' : online.pingMs >= 80 ? ' ping-badge--warn' : ''
+            }`;
+          }
+        }
+      }
 
       const renderShields = (sel: string, entity: EntitySnapshot | undefined) => {
         const el = this.hudRoot.querySelector(sel);

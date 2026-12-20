@@ -25,5 +25,5 @@
       "@ui/*": ["src/ui/*"]
     }
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "server/**/*.ts", "tests/**/*.ts", "vite.config.ts", "vitest.config.ts"]
 }
