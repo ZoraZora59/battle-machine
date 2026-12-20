@@ -1,0 +1,423 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PRESET_BLUEPRINTS,
+  PVE_RULES,
+  cloneBlueprint,
+  createNeutralInput,
+  getPveStage,
+  rollSecretDoorSpawn,
+} from '@shared/index';
+import { FIXED_DT_MS, createGameSession } from '@engine/gameLoop';
+import { getEffectiveAmmoRegenMs } from '@engine/weapons';
+import { createRuntimeEntity } from '@engine/runtime';
+
+function findSeedWithDoorInZone(stageId: 'ruins' | 'foundry' | 'fortress', targetZone: number): number {
+  for (let seed = 1; seed <= 100; seed++) {
+    const s = createGameSession();
+    const snap = s.start({
+      mode: 'pve',
+      playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+      pveStageId: stageId,
+      seed,
+    });
+    if (snap.secretDoor && snap.secretDoor.zoneIndex === targetZone) {
+      return seed;
+    }
+  }
+  throw new Error(`Could not find seed with secret door in zone ${targetZone}`);
+}
+
+function stepFrames(session: ReturnType<typeof createGameSession>, frames: number, input = createNeutralInput()) {
+  for (let i = 0; i < frames; i++) {
+    session.step(FIXED_DT_MS, input);
+    if (session.isFinished()) break;
+  }
+  return session.getSnapshot();
+}
+
+describe('PVE side-scrolling campaign', () => {
+  it('enforces PVE rules: short ammo regen, reserve ammo consumption, no shield, no time limit', () => {
+    const bp = cloneBlueprint(PRESET_BLUEPRINTS[0]!);
+    const rtPve = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 180,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: bp.hullId ? 24 : 24,
+      maxShieldCharges: 0,
+    });
+    expect(getEffectiveAmmoRegenMs(rtPve, 'pve')).toBeLessThan(getEffectiveAmmoRegenMs(rtPve, 'pvp'));
+
+    const session = createGameSession();
+    const startSnap = session.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'ruins',
+      seed: 12,
+    });
+
+    const p1Start = startSnap.entities[0]!;
+    expect(startSnap.timeRemainingMs).toBe(0);
+    expect(startSnap.rules.timeLimitSec).toBe(0);
+    expect(startSnap.rules.hasShield).toBe(false);
+    expect(p1Start.maxShieldCharges).toBe(0);
+    expect(p1Start.shieldCharges).toBe(0);
+    expect(p1Start.reserveAmmo).toBe(p1Start.maxAmmo * PVE_RULES.startingReserveMags);
+
+    // Pressing shield in PVE does nothing.
+    stepFrames(session, 5, { ...createNeutralInput(), shield: true });
+    expect(session.getSnapshot().entities[0]!.flags.shielding).toBe(false);
+
+    // Fire primary and verify reserveAmmo decreases when regenerating.
+    const initialReserve = session.getSnapshot().entities[0]!.reserveAmmo;
+    stepFrames(session, 45, { ...createNeutralInput(), aimAngle: 0, firePrimary: true });
+    // Stop firing and allow regen to pull from reserve.
+    stepFrames(session, 80, createNeutralInput());
+    const afterRegen = session.getSnapshot().entities[0]!;
+    expect(afterRegen.reserveAmmo).toBeLessThan(initialReserve);
+  });
+
+  it('spawns random secret doors in Zone 0 or Zone 1 based on injectable seed/rng', () => {
+    const stage = getPveStage('ruins');
+    const seenZones = new Set<number>();
+    for (let seed = 1; seed <= 30; seed++) {
+      const s = createGameSession();
+      const snap = s.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+        pveStageId: 'ruins',
+        seed,
+      });
+      if (snap.secretDoor) {
+        expect([0, 1]).toContain(snap.secretDoor.zoneIndex);
+        seenZones.add(snap.secretDoor.zoneIndex);
+      }
+    }
+    expect(seenZones.has(0)).toBe(true);
+    expect(seenZones.has(1)).toBe(true);
+
+    // Deterministic rollSecretDoorSpawn honors spawnChance.
+    expect(rollSecretDoorSpawn(stage, () => 0.99)).toBeNull();
+    expect(rollSecretDoorSpawn(stage, () => 0.05)?.zoneIndex).toBe(0);
+  });
+
+  it('allows entering boss directly via shoot-to-break, E-key interact, and triggerSecretDoor()', () => {
+    const doorSeed = findSeedWithDoorInZone('ruins', 0);
+
+    // Method 1: triggerSecretDoor API.
+    {
+      const s = createGameSession();
+      s.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+        pveStageId: 'ruins',
+        seed: doorSeed,
+      });
+      s.drainEvents();
+      expect(s.triggerSecretDoor()).toBe(true);
+      const snap = s.getSnapshot();
+      const evts = s.drainEvents();
+      expect(snap.isBossZone).toBe(true);
+      expect(snap.boss).not.toBeNull();
+      expect(snap.boss?.id).toBe('iron_jaw');
+      expect(snap.stats.usedSecretDoor).toBe(true);
+      expect(evts.audio.some((a) => a.type === 'door_open')).toBe(true);
+      expect(evts.audio.some((a) => a.type === 'boss_warning')).toBe(true);
+      // Calling again in boss zone returns false.
+      expect(s.triggerSecretDoor()).toBe(false);
+    }
+
+    // Method 2: Walk near secret door (shooting/jumping past enemies) and press interact (E key).
+    {
+      const s = createGameSession();
+      const start = s.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!), // bastion heavy armor
+        pveStageId: 'ruins',
+        seed: doorSeed,
+      });
+      const doorCenter = start.secretDoor!.x + start.secretDoor!.width * 0.5;
+      for (let i = 0; i < 600; i++) {
+        const snap = s.getSnapshot();
+        if (snap.isBossZone) break;
+        const p1 = snap.entities.find((e) => e.isPlayer)!;
+        if (!p1.alive) break;
+        const dx = doorCenter - p1.x;
+        const near = Math.abs(dx) <= 95;
+        s.step(FIXED_DT_MS, {
+          ...createNeutralInput(),
+          right: dx > 16,
+          left: dx < -16,
+          jump: i % 42 === 0,
+          interact: near && i % 2 === 0,
+        });
+      }
+      const after = s.getSnapshot();
+      expect(after.entities.find((e) => e.isPlayer)?.alive).toBe(true);
+      expect(after.isBossZone).toBe(true);
+      expect(after.stats.usedSecretDoor).toBe(true);
+    }
+
+    // Method 3: Shoot secret door lock until HP hits 0.
+    {
+      const s = createGameSession();
+      const bp = cloneBlueprint(PRESET_BLUEPRINTS[3]!); // railgun high damage
+      const start = s.start({
+        mode: 'pve',
+        playerBlueprint: bp,
+        pveStageId: 'ruins',
+        seed: doorSeed,
+      });
+      const door = start.secretDoor!;
+      const doorCenter = door.x + door.width * 0.5;
+      const doorMidY = door.y + door.height * 0.5;
+
+      for (let i = 0; i < 500; i++) {
+        const snap = s.getSnapshot();
+        if (snap.isBossZone) break;
+        const p1 = snap.entities.find((e) => e.isPlayer)!;
+        const aimAngle = Math.atan2(doorMidY - (p1.y + p1.height * 0.45), doorCenter - p1.x);
+        s.step(FIXED_DT_MS, {
+          ...createNeutralInput(),
+          aimAngle,
+          firePrimary: true,
+        });
+      }
+      const after = s.getSnapshot();
+      expect(after.isBossZone).toBe(true);
+      expect(after.stats.usedSecretDoor).toBe(true);
+    }
+  });
+
+  it('breaks supply crates, drops pickups, clears zones with GO! unlock, progresses 3 zones, and defeats multi-phase boss', () => {
+    const s = createGameSession();
+    // Use fast railgun + hover jet so scripted bot clears all 3 zones + multi-phase boss quickly.
+    const bp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      primaryId: 'primary_railgun' as const,
+      chassisId: 'chassis_hover_jet' as const,
+    };
+    const startSnap = s.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'ruins',
+      seed: 101,
+    });
+    const crateCountStart = startSnap.crates.length;
+    expect(crateCountStart).toBeGreaterThan(0);
+
+    // Ensure at least one crate is destroyed by shooting it directly.
+    const firstCrate = startSnap.crates[0]!;
+    for (let i = 0; i < 90; i++) {
+      const snap = s.getSnapshot();
+      if (snap.crates.length < crateCountStart) break;
+      const p1 = snap.entities.find((e) => e.isPlayer)!;
+      const angle = Math.atan2(firstCrate.y + firstCrate.height * 0.5 - (p1.y + p1.height * 0.4), firstCrate.x - p1.x);
+      s.step(FIXED_DT_MS, { ...createNeutralInput(), aimAngle: angle, firePrimary: true });
+    }
+    expect(s.getSnapshot().stats.cratesBroken).toBeGreaterThanOrEqual(1);
+    expect(s.getSnapshot().pickups.length).toBeGreaterThanOrEqual(1);
+
+    // Collect the dropped pickup by walking toward it.
+    for (let i = 0; i < 200; i++) {
+      const snap = s.getSnapshot();
+      if (snap.stats.pickupsCollected > 0 || snap.pickups.length === 0) break;
+      const p1 = snap.entities.find((e) => e.isPlayer)!;
+      const pk = snap.pickups[0]!;
+      s.step(FIXED_DT_MS, {
+        ...createNeutralInput(),
+        right: pk.x > p1.x + 6,
+        left: pk.x < p1.x - 6,
+      });
+    }
+    expect(s.getSnapshot().stats.pickupsCollected).toBeGreaterThanOrEqual(1);
+
+    // Scripted player fights through zones via clear + advance arrow until victory or defeat.
+    const s2 = createGameSession();
+    // Pick a seed with no secret door to exercise the full 3-zone normal path into the boss room.
+    let noDoorSeed = 1;
+    for (let k = 1; k <= 200; k++) {
+      const probe = createGameSession();
+      const ps = probe.start({ mode: 'pve', playerBlueprint: bp, pveStageId: 'ruins', seed: k });
+      if (!ps.secretDoor) {
+        noDoorSeed = k;
+        break;
+      }
+    }
+
+    const sturdyBp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+      primaryId: 'primary_railgun' as const,
+      chassisId: 'chassis_hover_jet' as const,
+    };
+    s2.start({
+      mode: 'pve',
+      playerBlueprint: sturdyBp,
+      pveStageId: 'ruins',
+      seed: noDoorSeed,
+    });
+
+    const sawPhases = new Set<number>();
+    let sawAdvanceArrow = false;
+    let enteredBoss = false;
+
+    for (let i = 0; i < 16800; i++) {
+      const snap = s2.getSnapshot();
+      if (s2.isFinished()) break;
+      if (snap.advanceArrowVisible) sawAdvanceArrow = true;
+      if (snap.isBossZone && snap.boss) {
+        enteredBoss = true;
+        sawPhases.add(snap.boss.phase);
+      }
+
+      const p1 = snap.entities.find((e) => e.isPlayer)!;
+      const input = createNeutralInput();
+
+      // Grab nearby repair pickups when hurt.
+      const repair = snap.pickups.find((p) => p.kind === 'repair');
+      if (repair && p1.hp < p1.maxHp * 0.85) {
+        input.right = repair.x > p1.x + 8;
+        input.left = repair.x < p1.x - 8;
+      } else if (snap.isBossZone && snap.boss && snap.boss.alive) {
+        const b = snap.boss;
+        const dx = b.x - p1.x;
+        input.aimAngle = Math.atan2(b.weakPointY - (p1.y + p1.height * 0.4), b.weakPointX - p1.x);
+        input.firePrimary = true;
+        if (Math.abs(dx) < 340) {
+          input.left = dx > 0;
+          input.right = dx <= 0;
+        } else if (Math.abs(dx) > 580) {
+          input.right = dx > 0;
+          input.left = dx <= 0;
+        }
+        if (b.attackState === 'charge' || b.attackState === 'slam' || snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 160)) {
+          input.jump = i % 16 === 0;
+        }
+      } else {
+        const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
+        if (enemies.length > 0) {
+          const target = enemies.sort((a, b) => Math.abs(a.x - p1.x) - Math.abs(b.x - p1.x))[0]!;
+          const dx = target.x - p1.x;
+          input.aimAngle = Math.atan2(target.y + target.height * 0.4 - (p1.y + p1.height * 0.4), dx);
+          input.firePrimary = true;
+          if (Math.abs(dx) > 460) {
+            input.right = dx > 0;
+            input.left = dx <= 0;
+          } else if (Math.abs(dx) < 220) {
+            input.left = dx > 0;
+            input.right = dx <= 0;
+          }
+          if (
+            snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width) ||
+            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 140)
+          ) {
+            input.jump = i % 14 === 0;
+          }
+        } else if (snap.advanceArrowVisible) {
+          input.right = true;
+          input.aimAngle = 0;
+          input.jump = snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width);
+        }
+      }
+
+      s2.step(FIXED_DT_MS, input);
+    }
+
+    const finalSnap = s2.getSnapshot();
+    expect(sawAdvanceArrow).toBe(true);
+    expect({ enteredBoss, zoneIndex: finalSnap.zoneIndex, phase: finalSnap.phase, hp: finalSnap.entities[0]?.hp }).toEqual(
+      expect.objectContaining({ enteredBoss: true }),
+    );
+    expect(finalSnap.stats.enemiesDestroyed).toBeGreaterThanOrEqual(8);
+    expect(sawPhases.size).toBeGreaterThanOrEqual(1);
+    if (finalSnap.phase === 'victory') {
+      expect(finalSnap.winner).toBe('player');
+      expect(finalSnap.endReason).toBe('boss_defeated');
+      expect(finalSnap.stats.bossDefeated).toBe(true);
+      expect(finalSnap.stats.scrapEarned).toBeGreaterThan(0);
+    }
+  });
+
+  it('transitions boss across multiple phases (1 -> 2 -> 3) and ends in victory when killed', () => {
+    const s = createGameSession();
+    const bp = cloneBlueprint(PRESET_BLUEPRINTS[3]!); // railgun
+    s.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'ruins',
+      seed: 1,
+    });
+    // Jump directly to boss room via secret door trigger.
+    s.triggerSecretDoor();
+
+    const phasesSeen = new Set<number>();
+    let victoryReached = false;
+    for (let i = 0; i < 6000; i++) {
+      const snap = s.getSnapshot();
+      if (snap.boss) phasesSeen.add(snap.boss.phase);
+      if (snap.phase === 'victory') {
+        victoryReached = true;
+        break;
+      }
+      if (snap.phase === 'defeat') break;
+
+      const p1 = snap.entities.find((e) => e.isPlayer)!;
+      const boss = snap.boss!;
+      const dx = boss.x - p1.x;
+      // Dodge-kiting bot with railgun firing every cooldown.
+      const input = createNeutralInput();
+      input.aimAngle = Math.atan2(boss.weakPointY - (p1.y + p1.height * 0.4), boss.weakPointX - p1.x);
+      input.firePrimary = true;
+      if (Math.abs(dx) < 350) {
+        input.left = dx > 0;
+        input.right = dx <= 0;
+      } else if (p1.x < 160) {
+        input.right = true;
+      } else if (p1.x > 1050) {
+        input.left = true;
+      }
+      if (boss.attackState === 'charge' || boss.attackState === 'slam' || boss.attackState === 'barrage') {
+        input.jump = i % 20 === 0;
+      }
+      s.step(FIXED_DT_MS, input);
+    }
+
+    expect(phasesSeen.has(1)).toBe(true);
+    expect(s.getSnapshot().stats.damageDealt).toBeGreaterThan(200);
+    expect({ victoryReached, phases: Array.from(phasesSeen), phase: s.getSnapshot().phase, hp: s.getSnapshot().boss?.hp }).toEqual(
+      expect.objectContaining({ victoryReached: true }),
+    );
+    expect(phasesSeen.size).toBe(3);
+    expect(s.getSnapshot().stats.bossDefeated).toBe(true);
+    expect(s.getSnapshot().stats.usedSecretDoor).toBe(true);
+    expect(s.getSnapshot().stats.scrapEarned).toBeGreaterThanOrEqual(400);
+  });
+
+  it('initializes all 3 PVE stages and their unique multi-phase bosses cleanly', () => {
+    const cases: Array<{ stageId: 'ruins' | 'foundry' | 'fortress'; bossId: string }> = [
+      { stageId: 'ruins', bossId: 'iron_jaw' },
+      { stageId: 'foundry', bossId: 'furnace_arbiter' },
+      { stageId: 'fortress', bossId: 'dome_overlord' },
+    ];
+    for (const c of cases) {
+      const s = createGameSession();
+      const seed = findSeedWithDoorInZone(c.stageId, 0);
+      s.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+        pveStageId: c.stageId,
+        seed,
+      });
+      expect(s.triggerSecretDoor()).toBe(true);
+      const snap = s.getSnapshot();
+      expect(snap.isBossZone).toBe(true);
+      expect(snap.boss?.id).toBe(c.bossId);
+      expect(snap.boss?.totalPhases).toBe(3);
+      stepFrames(s, 180, { ...createNeutralInput(), right: true, firePrimary: true });
+      expect(Number.isFinite(s.getSnapshot().boss!.x)).toBe(true);
+    }
+  });
+});

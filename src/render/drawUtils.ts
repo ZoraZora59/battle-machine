@@ -1,0 +1,438 @@
+export const INK = '#14100d';
+export const INK_SOFT = '#241c16';
+export const HIGHLIGHT_WARM = '#fff1cf';
+export const STEEL_DARK = '#2a2623';
+export const HAZARD_YELLOW = '#f2a830';
+export const HAZARD_DARK = '#1e1915';
+
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+const COLOR_CACHE = new Map<string, Rgb>();
+
+export function parseHexColor(hex: string): Rgb {
+  const cached = COLOR_CACHE.get(hex);
+  if (cached) return cached;
+
+  let clean = hex.trim();
+  if (clean.startsWith('#')) {
+    clean = clean.slice(1);
+  }
+  if (clean.length === 3) {
+    clean = clean
+      .split('')
+      .map((c) => c + c)
+      .join('');
+  }
+  if (clean.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return { r: 120, g: 120, b: 120 };
+  }
+  const num = parseInt(clean, 16);
+  const rgb: Rgb = {
+    r: (num >> 16) & 0xff,
+    g: (num >> 8) & 0xff,
+    b: num & 0xff,
+  };
+  if (COLOR_CACHE.size < 256) {
+    COLOR_CACHE.set(hex, rgb);
+  }
+  return rgb;
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const rr = clampByte(r).toString(16).padStart(2, '0');
+  const gg = clampByte(g).toString(16).padStart(2, '0');
+  const bb = clampByte(b).toString(16).padStart(2, '0');
+  return `#${rr}${gg}${bb}`;
+}
+
+export function shadeColor(hex: string, amount: number): string {
+  const { r, g, b } = parseHexColor(hex);
+  if (amount >= 0) {
+    return rgbToHex(r + (255 - r) * amount, g + (255 - g) * amount, b + (255 - b) * amount);
+  }
+  const factor = 1 + amount;
+  return rgbToHex(r * factor, g * factor, b * factor);
+}
+
+export function mixColor(hexA: string, hexB: string, t: number): string {
+  const a = parseHexColor(hexA);
+  const b = parseHexColor(hexB);
+  const k = Math.max(0, Math.min(1, t));
+  return rgbToHex(
+    a.r + (b.r - a.r) * k,
+    a.g + (b.g - a.g) * k,
+    a.b + (b.b - a.b) * k,
+  );
+}
+
+export function withAlpha(hex: string, alpha: number): string {
+  const { r, g, b } = parseHexColor(hex);
+  const a = Math.max(0, Math.min(1, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+/** Deterministic hash in [0, 1). */
+export function hash01(seed: number): number {
+  const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+export function traceRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export function tracePolygon(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<readonly [number, number]>,
+  closed = true,
+): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0]![0], pts[0]![1]);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i]![0], pts[i]![1]);
+  }
+  if (closed) ctx.closePath();
+}
+
+export function drawSteelPlate(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  baseColor: string,
+  darkColor: string,
+  radius = 6,
+  strokeWidth = 2.8,
+  highlightAlpha = 0.28,
+): void {
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, shadeColor(baseColor, 0.2));
+  grad.addColorStop(0.28, baseColor);
+  grad.addColorStop(0.82, darkColor);
+  grad.addColorStop(1, shadeColor(darkColor, -0.25));
+
+  traceRoundRect(ctx, x, y, w, h, radius);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Warm upper bevel specular strip
+  if (highlightAlpha > 0 && h > 8 && w > 12) {
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = `rgba(255, 240, 200, ${highlightAlpha})`;
+    ctx.fillRect(x + 2, y + 1.5, w - 4, Math.min(5, h * 0.22));
+    // Lower shadow lip
+    ctx.fillStyle = 'rgba(10, 8, 6, 0.34)';
+    ctx.fillRect(x, y + h - Math.min(6, h * 0.24), w, Math.min(6, h * 0.24));
+    ctx.restore();
+  }
+
+  traceRoundRect(ctx, x, y, w, h, radius);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = strokeWidth;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
+export function drawRivet(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius = 2.2,
+  metalColor = '#9b968d',
+): void {
+  ctx.beginPath();
+  ctx.arc(x, y + 0.5, radius + 0.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(14, 10, 8, 0.65)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = metalColor;
+  ctx.fill();
+  ctx.lineWidth = 0.8;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x - radius * 0.32, y - radius * 0.32, radius * 0.35, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 246, 224, 0.65)';
+  ctx.fill();
+}
+
+export function drawRivetRow(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  count: number,
+  radius = 2,
+  metalColor = '#b3aca0',
+): void {
+  if (count <= 0) return;
+  if (count === 1) {
+    drawRivet(ctx, (x1 + x2) * 0.5, (y1 + y2) * 0.5, radius, metalColor);
+    return;
+  }
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    drawRivet(ctx, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius, metalColor);
+  }
+}
+
+export function drawHazardStripes(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  stripeWidth = 10,
+  yellow = HAZARD_YELLOW,
+  dark = HAZARD_DARK,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  ctx.fillStyle = dark;
+  ctx.fillRect(x, y, w, h);
+
+  ctx.fillStyle = yellow;
+  const step = stripeWidth * 2;
+  for (let sx = x - h - step; sx < x + w + step; sx += step) {
+    ctx.beginPath();
+    ctx.moveTo(sx, y + h);
+    ctx.lineTo(sx + stripeWidth, y + h);
+    ctx.lineTo(sx + stripeWidth + h, y);
+    ctx.lineTo(sx + h, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function drawWearOverlay(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  wearLevel: number,
+  seed: number,
+): void {
+  if (wearLevel <= 0.05) return;
+  ctx.save();
+  const scratchCount = Math.round(wearLevel * 7);
+  ctx.lineCap = 'round';
+
+  for (let i = 0; i < scratchCount; i++) {
+    const sx = x + 4 + hash01(seed + i * 11.3) * Math.max(2, w - 8);
+    const sy = y + 4 + hash01(seed + i * 17.7) * Math.max(2, h - 8);
+    const len = 5 + hash01(seed + i * 23.1) * 11;
+    const ang = (hash01(seed + i * 5.9) - 0.5) * 1.1;
+
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 240, 208, 0.25)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 0.9);
+    ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len - 0.9);
+    ctx.stroke();
+  }
+
+  // Subtle rust flecks near lower edges
+  const rustCount = Math.round(wearLevel * 4);
+  for (let i = 0; i < rustCount; i++) {
+    const rx = x + 4 + hash01(seed + 99 + i * 13.7) * Math.max(2, w - 8);
+    const ry = y + h * (0.52 + hash01(seed + 141 + i * 7.1) * 0.4);
+    const rr = 2 + hash01(seed + 211 + i * 3.3) * 4;
+    ctx.fillStyle = 'rgba(138, 62, 26, 0.24)';
+    ctx.beginPath();
+    ctx.arc(rx, ry, rr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function drawDamageCracks(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  severity: number,
+  seed = 7,
+): void {
+  const branches = Math.min(6, 2 + Math.floor(severity * 4));
+  ctx.save();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6 + severity * 1.1;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < branches; i++) {
+    const baseAngle = (Math.PI * 2 * i) / branches + hash01(seed + i * 3.7) * 0.7;
+    let px = cx;
+    let py = cy;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    const segs = 2 + (i % 2);
+    for (let s = 1; s <= segs; s++) {
+      const len = (radius * (0.45 + 0.45 * severity)) / segs;
+      const jitter = (hash01(seed + i * 19 + s * 11) - 0.5) * 0.65;
+      px += Math.cos(baseAngle + jitter) * len;
+      py += Math.sin(baseAngle + jitter) * len;
+      ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawSerratedWheel(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  teeth: number,
+  angle: number,
+  rimColor: string,
+  hubColor: string,
+  strokeWidth = 2.6,
+  toothDepth?: number,
+): void {
+  const depth = toothDepth ?? Math.max(5, radius * 0.28);
+  const innerR = radius - depth * 0.52;
+  const outerR = radius + depth * 0.48;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  // Outer serrated saw teeth
+  ctx.beginPath();
+  for (let i = 0; i < teeth; i++) {
+    const a0 = (i / teeth) * Math.PI * 2;
+    const aMid = ((i + 0.36) / teeth) * Math.PI * 2;
+    const aTip = ((i + 0.62) / teeth) * Math.PI * 2;
+    const aNext = ((i + 0.9) / teeth) * Math.PI * 2;
+    const x0 = Math.cos(a0) * innerR;
+    const y0 = Math.sin(a0) * innerR;
+    if (i === 0) ctx.moveTo(x0, y0);
+    else ctx.lineTo(x0, y0);
+    ctx.lineTo(Math.cos(aMid) * outerR, Math.sin(aMid) * outerR);
+    ctx.lineTo(Math.cos(aTip) * (outerR * 0.96), Math.sin(aTip) * (outerR * 0.96));
+    ctx.lineTo(Math.cos(aNext) * innerR, Math.sin(aNext) * innerR);
+  }
+  ctx.closePath();
+
+  const bladeGrad = ctx.createRadialGradient(-innerR * 0.25, -innerR * 0.25, 2, 0, 0, outerR);
+  bladeGrad.addColorStop(0, shadeColor(rimColor, 0.32));
+  bladeGrad.addColorStop(0.55, rimColor);
+  bladeGrad.addColorStop(1, shadeColor(rimColor, -0.34));
+  ctx.fillStyle = bladeGrad;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = strokeWidth;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Heavy recessed inner drum
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.84, 0, Math.PI * 2);
+  ctx.fillStyle = shadeColor(hubColor, -0.25);
+  ctx.fill();
+  ctx.stroke();
+
+  // Inner metallic ring with rivets
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.6, 0, Math.PI * 2);
+  ctx.fillStyle = hubColor;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.8, strokeWidth * 0.72);
+  ctx.stroke();
+
+  const spokeCount = Math.min(6, Math.max(4, Math.floor(teeth / 2)));
+  for (let i = 0; i < spokeCount; i++) {
+    const a = (i / spokeCount) * Math.PI * 2;
+    drawRivet(
+      ctx,
+      Math.cos(a) * innerR * 0.45,
+      Math.sin(a) * innerR * 0.45,
+      Math.max(1.4, radius * 0.08),
+      '#d2cab8',
+    );
+  }
+
+  // Center axle cap
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.24, 0, Math.PI * 2);
+  ctx.fillStyle = '#d99e3a';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.5, strokeWidth * 0.65);
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export function drawComicSmokePuff(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  color: string,
+  outlineAlpha = 0.85,
+  highlight = false,
+): void {
+  if (r <= 0.6) return;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  if (outlineAlpha > 0) {
+    ctx.strokeStyle = withAlpha(INK, outlineAlpha);
+    ctx.lineWidth = Math.max(1.2, Math.min(3.2, r * 0.14));
+    ctx.stroke();
+  }
+  if (highlight && r > 5) {
+    ctx.beginPath();
+    ctx.arc(x - r * 0.25, y - r * 0.25, r * 0.42, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 245, 210, 0.35)';
+    ctx.fill();
+  }
+}

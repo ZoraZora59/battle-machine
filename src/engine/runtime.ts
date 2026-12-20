@@ -1,0 +1,577 @@
+import {
+  getChassisById,
+  getHullById,
+  type AudioEvent,
+  type AudioEventType,
+  type BossSnapshot,
+  type CombatStats,
+  type CrateSnapshot,
+  type EnemyArchetype,
+  type EntitySnapshot,
+  type GameMode,
+  type HazardDef,
+  type HazardSnapshot,
+  type MatchStats,
+  type PickupKind,
+  type PickupSnapshot,
+  type PlatformDef,
+  type ProjectileKind,
+  type ProjectileSnapshot,
+  type SecretDoorSnapshot,
+  type TeamSide,
+  type VehicleBlueprint,
+  type VfxEvent,
+  type VfxEventType,
+} from '@shared/index';
+import { computeCombatStats } from '@shared/index';
+
+export const FIXED_DT_MS = 1000 / 60;
+export const MAX_STEP_DT_MS = 100;
+export const GRAVITY = 1350;
+export const MAX_FALL_SPEED = 920;
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/** Deterministic PRNG (Mulberry32) when seed is provided, else Math.random. */
+export function createRng(seed?: number): () => number {
+  if (seed === undefined || !Number.isFinite(seed)) {
+    return () => Math.random();
+  }
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface RectBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+}
+
+export function getCenteredRect(x: number, y: number, width: number, height: number): RectBounds {
+  return {
+    left: x - width / 2,
+    right: x + width / 2,
+    top: y,
+    bottom: y + height,
+    cx: x,
+    cy: y + height / 2,
+  };
+}
+
+export function getTopLeftRect(x: number, y: number, width: number, height: number): RectBounds {
+  return {
+    left: x,
+    right: x + width,
+    top: y,
+    bottom: y + height,
+    cx: x + width / 2,
+    cy: y + height / 2,
+  };
+}
+
+export function rectsOverlap(a: RectBounds, b: RectBounds): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+export function circleIntersectsRect(
+  cx: number,
+  cy: number,
+  radius: number,
+  rect: RectBounds,
+): boolean {
+  const closestX = clamp(cx, rect.left, rect.right);
+  const closestY = clamp(cy, rect.top, rect.bottom);
+  const dx = cx - closestX;
+  const dy = cy - closestY;
+  return dx * dx + dy * dy <= radius * radius;
+}
+
+export class EventQueue {
+  private nextVfxId = 1;
+  private nextAudioId = 1;
+  private pendingVfx: VfxEvent[] = [];
+  private pendingAudio: AudioEvent[] = [];
+  private stepVfx: VfxEvent[] = [];
+  private stepAudio: AudioEvent[] = [];
+
+  beginStep(): void {
+    this.stepVfx = [];
+    this.stepAudio = [];
+  }
+
+  emitVfx(type: VfxEventType, x: number, y: number, extra?: Omit<VfxEvent, 'id' | 'type' | 'x' | 'y'>): VfxEvent {
+    const evt: VfxEvent = {
+      id: this.nextVfxId++,
+      type,
+      x,
+      y,
+      ...extra,
+    };
+    this.pendingVfx.push(evt);
+    this.stepVfx.push(evt);
+    return evt;
+  }
+
+  emitAudio(type: AudioEventType, extra?: Omit<AudioEvent, 'id' | 'type'>): AudioEvent {
+    const evt: AudioEvent = {
+      id: this.nextAudioId++,
+      type,
+      ...extra,
+    };
+    this.pendingAudio.push(evt);
+    this.stepAudio.push(evt);
+    return evt;
+  }
+
+  getStepEvents(): { vfx: VfxEvent[]; audio: AudioEvent[] } {
+    return {
+      vfx: [...this.stepVfx],
+      audio: [...this.stepAudio],
+    };
+  }
+
+  drain(): { vfx: VfxEvent[]; audio: AudioEvent[] } {
+    const drained = {
+      vfx: this.pendingVfx,
+      audio: this.pendingAudio,
+    };
+    this.pendingVfx = [];
+    this.pendingAudio = [];
+    return drained;
+  }
+
+  reset(): void {
+    this.pendingVfx = [];
+    this.pendingAudio = [];
+    this.stepVfx = [];
+    this.stepAudio = [];
+  }
+}
+
+export interface EnemyAiMemory {
+  actionTimerMs: number;
+  strafeDir: 1 | -1;
+  jumpCooldownMs: number;
+  guardTimerMs: number;
+  firePauseTimerMs: number;
+  damageScale: number;
+  preferredRangeMin: number;
+  preferredRangeMax: number;
+  aggression: number;
+}
+
+export interface RuntimeEntity extends EntitySnapshot {
+  stats: CombatStats;
+  fireCooldownMs: number;
+  ammoRegenTimerMs: number;
+  emergencyRegenTimerMs: number;
+  meleeCooldownMs: number;
+  meleeHitIds: Set<string>;
+  meleeTickAccumMs: number;
+  airJumpsLeft: number;
+  dropThroughTimerMs: number;
+  shieldCooldownMs: number;
+  shieldActiveTimerMs: number;
+  shieldInputPrev: boolean;
+  jumpInputPrev: boolean;
+  interactInputPrev: boolean;
+  hazardInvulnMs: number;
+  burnTickAccumMs: number;
+  burnDpsActive: number;
+  hookedTimerMs: number;
+  hookSourceId: string | null;
+  contactSawTickMs: number;
+  ramCooldownMs: number;
+  flipDurationMs: number;
+  comboCount: number;
+  comboTimerMs: number;
+  enemyMeta?: EnemyAiMemory;
+  aiMemory?: {
+    reactionTimerMs: number;
+    decisionTimerMs: number;
+    strafeDir: 1 | -1;
+    burstHoldMs: number;
+    burstRestMs: number;
+    wantJump: boolean;
+  };
+}
+
+export interface RuntimeProjectile extends ProjectileSnapshot {
+  hitIds: Set<string>;
+  ownerTeam: TeamSide;
+  armorBypass: number;
+  knockback: number;
+  pullForce: number;
+  sourceRefId: string;
+}
+
+export interface RuntimePickup extends PickupSnapshot {
+  ageMs: number;
+  maxLifeMs: number;
+}
+
+export interface RuntimeCrate extends CrateSnapshot {
+  guaranteed?: PickupKind;
+}
+
+export interface RuntimeHazard extends HazardSnapshot {
+  def: HazardDef;
+  timerMs: number;
+}
+
+export interface RuntimeSecretDoor extends SecretDoorSnapshot {
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+  triggered: boolean;
+}
+
+export interface WorldBounds {
+  worldWidth: number;
+  worldHeight: number;
+  groundY: number;
+  wallInset: number;
+  unlockRightWall?: boolean;
+}
+
+export interface CombatContext {
+  mode: GameMode;
+  rng: () => number;
+  events: EventQueue;
+  entities: RuntimeEntity[];
+  boss: RuntimeBoss | null;
+  projectiles: RuntimeProjectile[];
+  crates: RuntimeCrate[];
+  secretDoor: RuntimeSecretDoor | null;
+  platforms: PlatformDef[];
+  bounds: WorldBounds;
+  stats: MatchStats;
+  suddenDeath: boolean;
+  hasShieldRule: boolean;
+  nextEntityId: () => string;
+  nextProjectileId: () => string;
+  requestCameraShake: (amount: number) => void;
+  onCrateBroken?: (crate: RuntimeCrate) => void;
+  onSecretDoorBroken?: (door: RuntimeSecretDoor) => void;
+  onEntityKilled?: (victim: RuntimeEntity, killerId: string | null) => void;
+  onBossDamaged?: (boss: RuntimeBoss, dmg: number) => void;
+}
+
+export interface RuntimeBoss extends BossSnapshot {
+  attackTimerMs: number;
+  stateDurationMs: number;
+  pendingAttack: 'charge' | 'barrage' | 'slam' | 'summon' | 'laser_sweep' | null;
+  attackPatternIndex: number;
+  subTimerMs: number;
+  laserAngle: number;
+  deathExplosionTimerMs: number;
+  summonedCount: number;
+  phaseTransitionFlashMs: number;
+  chargeDir: 1 | -1;
+  contactDamageCooldownMs: number;
+  invulnTimerMs: number;
+  speedMult: number;
+  fireRateMult: number;
+}
+
+export function createEmptyMatchStats(): MatchStats {
+  return {
+    durationSec: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    enemiesDestroyed: 0,
+    cratesBroken: 0,
+    pickupsCollected: 0,
+    scrapEarned: 0,
+    usedSecretDoor: false,
+    bossDefeated: false,
+    maxCombo: 0,
+    shieldsUsed: 0,
+    flippedOpponents: 0,
+  };
+}
+
+export function createRuntimeEntity(options: {
+  id: string;
+  team: TeamSide;
+  isPlayer: boolean;
+  name?: string;
+  archetype?: EnemyArchetype;
+  blueprint: VehicleBlueprint;
+  x: number;
+  groundY: number;
+  facing: 1 | -1;
+  reserveAmmo: number;
+  maxShieldCharges: number;
+  hpScale?: number;
+  enemyMeta?: EnemyAiMemory;
+}): RuntimeEntity {
+  const hull = getHullById(options.blueprint.hullId);
+  const chassis = getChassisById(options.blueprint.chassisId);
+  const stats = computeCombatStats(options.blueprint);
+  const maxHp = Math.max(30, Math.round(stats.hp * (options.hpScale ?? 1)));
+  const width = hull.profile.bodyWidth;
+  const height = hull.profile.bodyHeight + chassis.profile.clearance;
+
+  return {
+    id: options.id,
+    team: options.team,
+    isPlayer: options.isPlayer,
+    name: options.name ?? options.blueprint.name,
+    archetype: options.archetype,
+    blueprint: {
+      ...options.blueprint,
+      emblem: { ...options.blueprint.emblem, pixelGrid: [...options.blueprint.emblem.pixelGrid] },
+    },
+    x: options.x,
+    y: options.groundY - height,
+    vx: 0,
+    vy: 0,
+    width,
+    height,
+    facing: options.facing,
+    tiltAngle: 0,
+    wheelAngle: 0,
+    legPhase: 0,
+    aimAngle: options.facing === 1 ? 0 : Math.PI,
+    recoilOffset: 0,
+    muzzleFlash: 0,
+    hp: maxHp,
+    maxHp,
+    armor: stats.armor,
+    ammo: stats.magSize,
+    maxAmmo: stats.magSize,
+    ammoRegenProgress: 0,
+    reserveAmmo: options.reserveAmmo,
+    shieldCharges: options.maxShieldCharges,
+    maxShieldCharges: options.maxShieldCharges,
+    shieldCooldownProgress: 1,
+    meleeCooldownProgress: 1,
+    meleeTimerMs: 0,
+    meleeAngle: options.facing === 1 ? 0 : Math.PI,
+    hitFlash: 0,
+    alive: true,
+    score: 0,
+    damageDealt: 0,
+    kills: 0,
+    flags: {
+      flipped: false,
+      flipProgress: 0,
+      shielding: false,
+      shieldTimerMs: 0,
+      invulnTimerMs: 0,
+      burningTimerMs: 0,
+      stunnedTimerMs: 0,
+      overchargeTimerMs: 0,
+      rapidFireTimerMs: 0,
+      hooked: false,
+      grounded: true,
+      dashing: false,
+      meleeActive: false,
+    },
+    stats,
+    fireCooldownMs: 0,
+    ammoRegenTimerMs: 0,
+    emergencyRegenTimerMs: 0,
+    meleeCooldownMs: 0,
+    meleeHitIds: new Set<string>(),
+    meleeTickAccumMs: 0,
+    airJumpsLeft: chassis.profile.airJumps,
+    dropThroughTimerMs: 0,
+    shieldCooldownMs: 0,
+    shieldActiveTimerMs: 0,
+    shieldInputPrev: false,
+    jumpInputPrev: false,
+    interactInputPrev: false,
+    hazardInvulnMs: 0,
+    burnTickAccumMs: 0,
+    burnDpsActive: 0,
+    hookedTimerMs: 0,
+    hookSourceId: null,
+    contactSawTickMs: 0,
+    ramCooldownMs: 0,
+    flipDurationMs: 0,
+    comboCount: 0,
+    comboTimerMs: 0,
+    enemyMeta: options.enemyMeta,
+  };
+}
+
+export function isHostileTeam(a: TeamSide, b: TeamSide): boolean {
+  if (a === b) return false;
+  if ((a === 'enemy' || a === 'boss') && (b === 'enemy' || b === 'boss')) return false;
+  return true;
+}
+
+export function toEntitySnapshot(e: RuntimeEntity): EntitySnapshot {
+  return {
+    id: e.id,
+    team: e.team,
+    isPlayer: e.isPlayer,
+    name: e.name,
+    archetype: e.archetype,
+    blueprint: e.blueprint,
+    x: e.x,
+    y: e.y,
+    vx: e.vx,
+    vy: e.vy,
+    width: e.width,
+    height: e.height,
+    facing: e.facing,
+    tiltAngle: e.tiltAngle,
+    wheelAngle: e.wheelAngle,
+    legPhase: e.legPhase,
+    aimAngle: e.aimAngle,
+    recoilOffset: e.recoilOffset,
+    muzzleFlash: e.muzzleFlash,
+    hp: e.hp,
+    maxHp: e.maxHp,
+    armor: e.armor,
+    ammo: e.ammo,
+    maxAmmo: e.maxAmmo,
+    ammoRegenProgress: e.ammoRegenProgress,
+    reserveAmmo: e.reserveAmmo,
+    shieldCharges: e.shieldCharges,
+    maxShieldCharges: e.maxShieldCharges,
+    shieldCooldownProgress: e.shieldCooldownProgress,
+    meleeCooldownProgress: e.meleeCooldownProgress,
+    meleeTimerMs: e.meleeTimerMs,
+    meleeAngle: e.meleeAngle,
+    hitFlash: e.hitFlash,
+    alive: e.alive,
+    score: e.score,
+    damageDealt: e.damageDealt,
+    kills: e.kills,
+    flags: { ...e.flags },
+  };
+}
+
+export function toBossSnapshot(b: RuntimeBoss): BossSnapshot {
+  return {
+    id: b.id,
+    name: b.name,
+    nameEn: b.nameEn,
+    x: b.x,
+    y: b.y,
+    vx: b.vx,
+    vy: b.vy,
+    width: b.width,
+    height: b.height,
+    facing: b.facing,
+    hp: b.hp,
+    maxHp: b.maxHp,
+    armor: b.armor,
+    phase: b.phase,
+    totalPhases: b.totalPhases,
+    phaseName: b.phaseName,
+    attackState: b.attackState,
+    attackProgress: b.attackProgress,
+    weakPointX: b.weakPointX,
+    weakPointY: b.weakPointY,
+    weakPointExposed: b.weakPointExposed,
+    hitFlash: b.hitFlash,
+    alive: b.alive,
+    primaryColor: b.primaryColor,
+    secondaryColor: b.secondaryColor,
+    accentColor: b.accentColor,
+  };
+}
+
+export function toProjectileSnapshot(p: RuntimeProjectile): ProjectileSnapshot {
+  return {
+    id: p.id,
+    ownerId: p.ownerId,
+    team: p.team,
+    kind: p.kind,
+    x: p.x,
+    y: p.y,
+    vx: p.vx,
+    vy: p.vy,
+    radius: p.radius,
+    angle: p.angle,
+    damage: p.damage,
+    blastRadius: p.blastRadius,
+    color: p.color,
+    ageMs: p.ageMs,
+    maxLifeMs: p.maxLifeMs,
+    piercing: p.piercing,
+    gravityScale: p.gravityScale,
+    trail: p.trail ? p.trail.map((pt) => ({ x: pt.x, y: pt.y })) : undefined,
+  };
+}
+
+export function toPickupSnapshot(p: RuntimePickup): PickupSnapshot {
+  return {
+    id: p.id,
+    kind: p.kind,
+    x: p.x,
+    y: p.y,
+    vy: p.vy,
+    radius: p.radius,
+    value: p.value,
+    bobPhase: p.bobPhase,
+    lifeRatio: p.lifeRatio,
+    grounded: p.grounded,
+  };
+}
+
+export function toCrateSnapshot(c: RuntimeCrate): CrateSnapshot {
+  return {
+    id: c.id,
+    x: c.x,
+    y: c.y,
+    width: c.width,
+    height: c.height,
+    hp: c.hp,
+    maxHp: c.maxHp,
+    hitFlash: c.hitFlash,
+    dropHint: c.dropHint,
+  };
+}
+
+export function toSecretDoorSnapshot(d: RuntimeSecretDoor): SecretDoorSnapshot {
+  return {
+    id: d.id,
+    x: d.x,
+    y: d.y,
+    width: d.width,
+    height: d.height,
+    zoneIndex: d.zoneIndex,
+    active: d.active,
+    discovered: d.discovered,
+    openProgress: d.openProgress,
+    promptVisible: d.promptVisible,
+    pulsePhase: d.pulsePhase,
+    label: d.label,
+  };
+}
+
+export function toHazardSnapshot(h: RuntimeHazard): HazardSnapshot {
+  return {
+    id: h.id,
+    kind: h.kind,
+    x: h.x,
+    y: h.y,
+    width: h.width,
+    height: h.height,
+    active: h.active,
+    warning: h.warning,
+    cycleProgress: h.cycleProgress,
+  };
+}
+
+export type { ProjectileKind };
