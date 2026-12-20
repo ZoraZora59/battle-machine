@@ -296,11 +296,19 @@ describe('PVE side-scrolling campaign', () => {
       const p1 = snap.entities.find((e) => e.isPlayer)!;
       const input = createNeutralInput();
 
-      // Grab nearby repair pickups when hurt.
+      // Grab repair or close buff pickups when safe.
       const repair = snap.pickups.find((p) => p.kind === 'repair');
-      if (repair && p1.hp < p1.maxHp * 0.85) {
+      const closeBuff = snap.pickups.find(
+        (p) => (p.kind === 'overcharge' || p.kind === 'rapid_fire') && Math.abs(p.x - p1.x) < 260,
+      );
+      if (repair && p1.hp < p1.maxHp * 0.9) {
         input.right = repair.x > p1.x + 8;
         input.left = repair.x < p1.x - 8;
+        input.down = repair.y > p1.y + p1.height + 12;
+        input.jump = repair.y > p1.y + p1.height + 12 && p1.flags.grounded && i % 6 === 0;
+      } else if (closeBuff) {
+        input.right = closeBuff.x > p1.x + 8;
+        input.left = closeBuff.x < p1.x - 8;
       } else if (snap.isBossZone && snap.boss && snap.boss.alive) {
         const b = snap.boss;
         const dx = b.x - p1.x;
@@ -330,21 +338,37 @@ describe('PVE side-scrolling campaign', () => {
           const dx = target.x - p1.x;
           input.aimAngle = Math.atan2(target.cy - (p1.y + p1.height * 0.4), dx);
           input.firePrimary = true;
-          if (Math.abs(dx) > 460 || p1.x < 260) {
-            input.right = dx > 0 || p1.x < 260;
-            input.left = dx <= 0 && p1.x >= 260;
-          } else if (Math.abs(dx) < 220) {
+          input.fireSecondary = Math.abs(dx) < 130;
+          if (Math.abs(dx) > 520 || p1.x < 320) {
+            input.right = dx > 0 || p1.x < 320;
+            input.left = dx <= 0 && p1.x >= 320;
+          } else if (Math.abs(dx) < 280) {
             input.left = dx > 0;
             input.right = dx <= 0;
           }
+          // Prefer shooting explosive barrels seated near bunkers/enemies for bonus blast damage.
+          const nearbyBarrel = (snap.props ?? []).find(
+            (pr) =>
+              pr.alive &&
+              pr.kind === 'barrel' &&
+              Math.abs(pr.x + pr.width * 0.5 - target.x) < 130 &&
+              Math.abs(pr.y + pr.height * 0.5 - target.cy) < 100 &&
+              Math.abs(pr.x + pr.width * 0.5 - p1.x) > 170,
+          );
+          if (nearbyBarrel) {
+            input.aimAngle = Math.atan2(
+              nearbyBarrel.y + nearbyBarrel.height * 0.5 - (p1.y + p1.height * 0.4),
+              nearbyBarrel.x + nearbyBarrel.width * 0.5 - p1.x,
+            );
+          }
           if (
             snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width) ||
-            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 140) ||
+            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 220) ||
             (snap.props ?? []).some(
               (pr) => pr.alive && pr.kind === 'barricade' && Math.abs(pr.x + pr.width * 0.5 - p1.x) < 140,
             )
           ) {
-            input.jump = i % 14 === 0;
+            input.jump = i % 10 === 0;
           }
         } else if (snap.advanceArrowVisible) {
           input.right = true;
@@ -509,7 +533,20 @@ describe('PVE side-scrolling campaign', () => {
     }
   });
 
-  it('exposes jumpPads/props, fires bunkers, gates zoneCleared on bunkers, and smoothly tracks vertical cameraY', () => {
+  it('exposes jumpPads/props, preserves barrels from enemy patrol ram, fires bunkers, gates zoneCleared on bunkers, and smoothly tracks vertical cameraY', () => {
+    // Regression: patrolling/jumping enemies brushing past ruins Z0 barrels must not detonate them on opening.
+    const idleS = createGameSession();
+    idleS.start({
+      mode: 'pve',
+      playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      pveStageId: 'ruins',
+      seed: 1,
+    });
+    const afterIdle = stepFrames(idleS, 120, createNeutralInput());
+    const idleBarrels = (afterIdle.props ?? []).filter((p) => p.kind === 'barrel');
+    expect(idleBarrels.length).toBeGreaterThanOrEqual(5);
+    expect(idleBarrels.every((b) => b.alive)).toBe(true);
+
     const s = createGameSession();
     const start = s.start({
       mode: 'pve',

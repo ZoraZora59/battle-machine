@@ -1027,10 +1027,10 @@ export class PveModeState {
         }
         if (!prop.alive) continue;
 
-        // High-speed vehicle ram detonates/damages barrel.
+        // High-speed ram (dash or fast player ram) detonates barrel without patrolling enemies self-detonating.
         for (const ent of this.entities) {
           if (!ent.alive) continue;
-          if (Math.abs(ent.vx) < 185 && !ent.flags.dashing) continue;
+          if (!(ent.flags.dashing || (ent.isPlayer && Math.abs(ent.vx) >= 240))) continue;
           const eRect = getCenteredRect(ent.x, ent.y, ent.width, ent.height);
           if (rectsOverlap(eRect, bRect)) {
             damageProp(ctx, prop, Math.max(prop.hp, 32), ent);

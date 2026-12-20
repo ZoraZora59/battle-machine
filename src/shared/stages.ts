@@ -79,18 +79,18 @@ export const PVE_STAGES: readonly PveStageDef[] = [
           { id: 'ruins_z0_ramp_r', x: 1450, y: 492, yEnd: 598, width: 250, height: 22, oneWay: true, kind: 'ramp' },
         ],
         crateSpawns: [
-          { x: 420, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
-          { x: 860, y: 386 - 44, guaranteed: 'repair' },
+          { x: 595, y: DEFAULT_GROUND_Y - 44, guaranteed: 'ammo' },
+          { x: 960, y: 386 - 44, guaranteed: 'repair' },
           { x: 1750, y: DEFAULT_GROUND_Y - 44, guaranteed: 'scrap' },
         ],
         props: [
           { id: 'ruins_z0_bar_1', kind: 'barricade', x: 640, y: DEFAULT_GROUND_Y - 42, width: 66, height: 42, hp: 90 },
-          { id: 'ruins_z0_brl_1', kind: 'barrel', x: 740, y: DEFAULT_GROUND_Y - 46, width: 34, height: 46, hp: 28, blastRadius: 140, blastDamage: 60 },
-          { id: 'ruins_z0_brl_2', kind: 'barrel', x: 805, y: DEFAULT_GROUND_Y - 46, width: 34, height: 46, hp: 28, blastRadius: 140, blastDamage: 60 },
-          { id: 'ruins_z0_brl_3', kind: 'barrel', x: 870, y: DEFAULT_GROUND_Y - 46, width: 34, height: 46, hp: 28, blastRadius: 140, blastDamage: 60 },
+          { id: 'ruins_z0_brl_1', kind: 'barrel', x: 700, y: 386 - 46, width: 34, height: 46, hp: 46, blastRadius: 140, blastDamage: 60 },
+          { id: 'ruins_z0_brl_2', kind: 'barrel', x: 765, y: 386 - 46, width: 34, height: 46, hp: 46, blastRadius: 140, blastDamage: 60 },
+          { id: 'ruins_z0_brl_3', kind: 'barrel', x: 830, y: 386 - 46, width: 34, height: 46, hp: 46, blastRadius: 140, blastDamage: 60 },
           { id: 'ruins_z0_bar_2', kind: 'barricade', x: 1210, y: DEFAULT_GROUND_Y - 42, width: 66, height: 42, hp: 90 },
-          { id: 'ruins_z0_brl_4', kind: 'barrel', x: 1295, y: DEFAULT_GROUND_Y - 46, width: 34, height: 46, hp: 28, blastRadius: 135, blastDamage: 56 },
-          { id: 'ruins_z0_brl_5', kind: 'barrel', x: 1275, y: 492 - 46, width: 34, height: 46, hp: 28, blastRadius: 140, blastDamage: 64 },
+          { id: 'ruins_z0_brl_4', kind: 'barrel', x: 1225, y: 492 - 46, width: 34, height: 46, hp: 46, blastRadius: 135, blastDamage: 56 },
+          { id: 'ruins_z0_brl_5', kind: 'barrel', x: 1280, y: 492 - 46, width: 34, height: 46, hp: 46, blastRadius: 140, blastDamage: 64 },
           { id: 'ruins_z0_bunker_mg', kind: 'bunker_mg', x: 1335, y: 492 - 74, width: 96, height: 74, hp: 155, facing: -1, fireIntervalMs: 1250 },
         ],
         enemies: [
@@ -296,7 +296,7 @@ export const PVE_STAGES: readonly PveStageDef[] = [
         groundY: DEFAULT_GROUND_Y,
         platforms: [
           { id: 'foundry_z0_conv_1', x: 240, y: 494, width: 340, height: 22, oneWay: true, kind: 'conveyor', conveyorSpeed: 150 },
-          { id: 'foundry_z0_conv_2', x: 780, y: 494, width: 360, height: 22, oneWay: true, kind: 'conveyor', conveyorSpeed: -145 },
+          { id: 'foundry_z0_conv_2', x: 780, y: 494, width: 260, height: 22, oneWay: true, kind: 'conveyor', conveyorSpeed: -145 },
           {
             id: 'foundry_z0_gantry',
             x: 760,
@@ -897,8 +897,8 @@ export const PVP_ARENAS: readonly PvpArenaDef[] = [
         kind: 'elevator',
         motion: { axis: 'y', amplitude: 68, periodMs: 4000, phase: 0 },
       },
-      { id: 'pvp_dock_hi_l', x: 390, y: 388, width: 200, height: 22, oneWay: true, kind: 'grate' },
-      { id: 'pvp_dock_hi_r', x: 690, y: 388, width: 200, height: 22, oneWay: true, kind: 'grate' },
+      { id: 'pvp_dock_hi_l', x: 432, y: 388, width: 182, height: 22, oneWay: true, kind: 'grate' },
+      { id: 'pvp_dock_hi_r', x: 666, y: 388, width: 182, height: 22, oneWay: true, kind: 'grate' },
     ],
     jumpPads: [
       { id: 'pvp_dock_pad_l', x: 496, y: DEFAULT_GROUND_Y, width: 64, launchVy: -880, cooldownMs: 850 },

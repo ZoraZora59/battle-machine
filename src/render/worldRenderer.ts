@@ -947,17 +947,27 @@ function drawConveyorPlatform(
     ctx.fillRect(bx, y + 1, 8, h - 2);
   }
 
-  // Scrolling crisp amber chevron arrows indicating conveyor push direction
-  ctx.strokeStyle = '#f2a830';
-  ctx.lineWidth = 2.6;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let ax = x - spacing + scroll + 14; ax < x + w + spacing; ax += spacing) {
+  // Scrolling crisp amber chevron arrows clipped safely clear of both end roller bearing rings
+  const arrowMinX = leftCx + r + 14;
+  const arrowMaxX = rightCx - r - 14;
+  if (arrowMaxX > arrowMinX) {
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(ax - 4 * dir, cy - 4.5);
-    ctx.lineTo(ax + 3.5 * dir, cy);
-    ctx.lineTo(ax - 4 * dir, cy + 4.5);
-    ctx.stroke();
+    ctx.rect(arrowMinX, y + 1, arrowMaxX - arrowMinX, h - 2);
+    ctx.clip();
+    ctx.strokeStyle = '#f2a830';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let ax = x - spacing + scroll + 14; ax < x + w + spacing; ax += spacing) {
+      if (ax + 5 < arrowMinX || ax - 5 > arrowMaxX) continue;
+      ctx.beginPath();
+      ctx.moveTo(ax - 4 * dir, cy - 4.5);
+      ctx.lineTo(ax + 3.5 * dir, cy);
+      ctx.lineTo(ax - 4 * dir, cy + 4.5);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // Subtle top glossy rim
