@@ -561,6 +561,17 @@ describe('shared stats & storage regressions', () => {
     expect(sanitizeInput({ aimAngle: Number.POSITIVE_INFINITY }).aimAngle).toBe(0);
     expect(sanitizeInput({ ...createNeutralInput(), aimAngle: Math.PI * 3 }).aimAngle).toBeCloseTo(Math.PI, 4);
 
+    // Optional pointer world coordinates aimX/aimY: preserve finite, clamp out-of-range, drop invalid.
+    const validPtr = sanitizeInput({ aimX: 1650, aimY: 480 });
+    expect(validPtr.aimX).toBe(1650);
+    expect(validPtr.aimY).toBe(480);
+    const clampedPtr = sanitizeInput({ aimX: 99999, aimY: -999 });
+    expect(clampedPtr.aimX).toBe(4000);
+    expect(clampedPtr.aimY).toBe(-200);
+    const invalidPtr = sanitizeInput({ aimX: Number.NaN, aimY: Number.POSITIVE_INFINITY });
+    expect('aimX' in invalidPtr).toBe(false);
+    expect('aimY' in invalidPtr).toBe(false);
+
     // Shortest arc across +/- PI
     const mid = lerpAngle(Math.PI - 0.1, -Math.PI + 0.1, 0.5);
     expect(Math.abs(Math.abs(mid) - Math.PI)).toBeLessThan(0.05);

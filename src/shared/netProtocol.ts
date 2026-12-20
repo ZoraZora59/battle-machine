@@ -325,6 +325,14 @@ export function sanitizeInput(raw: unknown): InputState {
   if (!raw || typeof raw !== 'object') return neutral;
   const src = raw as Record<string, unknown>;
   const aimAngle = typeof src.aimAngle === 'number' ? normalizeAngle(src.aimAngle) : 0;
+  const aimX =
+    typeof src.aimX === 'number' && Number.isFinite(src.aimX)
+      ? Math.max(-200, Math.min(4000, src.aimX))
+      : undefined;
+  const aimY =
+    typeof src.aimY === 'number' && Number.isFinite(src.aimY)
+      ? Math.max(-200, Math.min(1200, src.aimY))
+      : undefined;
 
   return {
     left: Boolean(src.left),
@@ -333,6 +341,8 @@ export function sanitizeInput(raw: unknown): InputState {
     down: Boolean(src.down),
     jump: Boolean(src.jump),
     aimAngle,
+    ...(aimX !== undefined ? { aimX } : {}),
+    ...(aimY !== undefined ? { aimY } : {}),
     firePrimary: Boolean(src.firePrimary),
     fireSecondary: Boolean(src.fireSecondary),
     shield: Boolean(src.shield),

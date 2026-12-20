@@ -79,6 +79,8 @@ function defaultWsUrl(): string {
 
 function inputSignature(input: InputState): string {
   const safeAim = Number.isFinite(input.aimAngle) ? input.aimAngle : 0;
+  const qx = input.aimX !== undefined && Number.isFinite(input.aimX) ? Math.round(input.aimX / 12) : '';
+  const qy = input.aimY !== undefined && Number.isFinite(input.aimY) ? Math.round(input.aimY / 12) : '';
   return [
     input.left ? 1 : 0,
     input.right ? 1 : 0,
@@ -90,6 +92,8 @@ function inputSignature(input: InputState): string {
     input.shield ? 1 : 0,
     input.interact ? 1 : 0,
     Math.round(safeAim * 20),
+    qx,
+    qy,
   ].join('');
 }
 
@@ -545,6 +549,8 @@ export class OnlineClient {
       down: input.down,
       jump: input.jump || this.latchedJump,
       aimAngle: Number.isFinite(input.aimAngle) ? input.aimAngle : 0,
+      ...(input.aimX !== undefined && Number.isFinite(input.aimX) ? { aimX: input.aimX } : {}),
+      ...(input.aimY !== undefined && Number.isFinite(input.aimY) ? { aimY: input.aimY } : {}),
       firePrimary: input.firePrimary || this.latchedPrimary,
       fireSecondary: input.fireSecondary || this.latchedSecondary,
       shield: input.shield || this.latchedShield,

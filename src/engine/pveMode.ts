@@ -1448,6 +1448,15 @@ export class PveModeState {
 
       if (Number.isFinite(input.aimAngle)) {
         ent.aimAngle = input.aimAngle;
+        if (
+          canControl &&
+          !ent.flags.dashing &&
+          input.aimX !== undefined &&
+          Number.isFinite(input.aimX) &&
+          Math.abs(input.aimX - ent.x) > 12
+        ) {
+          ent.facing = input.aimX >= ent.x ? 1 : -1;
+        }
       }
       tryFirePrimary(ctx, ent, input);
       tryTriggerSecondary(ctx, ent, input);

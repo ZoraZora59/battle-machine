@@ -2697,3 +2697,154 @@ export function drawScreenOverlays(
   ctx.fillStyle = edgeGrad;
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 }
+
+export interface AimCrosshairOptions {
+  firingPrimary?: boolean;
+  firingSecondary?: boolean;
+  shielding?: boolean;
+  mortarPreview?: {
+    originX: number;
+    originY: number;
+    cameraX: number;
+    cameraY: number;
+    groundY: number;
+    gravityScale?: number;
+    blastRadius?: number;
+  };
+}
+
+/**
+ * Draws the industrial comic-steel tactical aim crosshair plus optional dotted
+ * high-arc trajectory preview when the active player has the siege mortar equipped.
+ */
+export function drawAimCrosshair(
+  ctx: CanvasRenderingContext2D,
+  screenX: number,
+  screenY: number,
+  timeSec: number,
+  opts: AimCrosshairOptions = {},
+): void {
+  const { firingPrimary = false, firingSecondary = false, shielding = false, mortarPreview } = opts;
+
+  // Optional mortar parabolic arc preview dots & dashed landing ellipse
+  if (mortarPreview) {
+    const gScale = mortarPreview.gravityScale ?? 1.35;
+    const g = MORTAR_GRAVITY_BASE * gScale;
+    const worldAimX = screenX + mortarPreview.cameraX;
+    const worldAimY = screenY + mortarPreview.cameraY;
+    const rawDx = worldAimX - mortarPreview.originX;
+    const dir: 1 | -1 = Math.abs(rawDx) > 8 ? (rawDx >= 0 ? 1 : -1) : 1;
+    const clampedAbsDx = Math.max(95, Math.min(740, Math.abs(rawDx)));
+    const dx = dir * clampedAbsDx;
+    const approxAngle = dir === 1 ? -0.95 : Math.PI + 0.95;
+    const muzzleX = mortarPreview.originX + Math.cos(approxAngle) * 34;
+    const muzzleY = mortarPreview.originY + Math.sin(approxAngle) * 34;
+    const targetY = Math.max(140, Math.min(mortarPreview.groundY, worldAimY));
+    const flightTime = Math.max(0.68, Math.min(1.18, 0.64 + clampedAbsDx / 1350));
+    const vx = dx / flightTime;
+    const vy = Math.max(
+      -1220,
+      Math.min(-520, (targetY - muzzleY - 0.5 * g * flightTime * flightTime) / flightTime),
+    );
+
+    ctx.save();
+    for (let i = 1; i <= 8; i++) {
+      const frac = i / 9;
+      const t = flightTime * frac;
+      const px = muzzleX + vx * t - mortarPreview.cameraX;
+      const py = muzzleY + vy * t + 0.5 * g * t * t - mortarPreview.cameraY;
+      if (px < -10 || px > LOGICAL_WIDTH + 10 || py < -12 || py > LOGICAL_HEIGHT + 12) continue;
+      const r = 3.6 - frac * 1.1;
+      const alpha = 0.72 - frac * 0.34;
+      ctx.beginPath();
+      ctx.arc(px, py, r + 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha(INK, alpha * 0.75);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha('#ff9e3d', alpha);
+      ctx.fill();
+    }
+
+    // Dashed landing blast zone preview on groundY
+    const disc = vy * vy - 4 * (0.5 * g) * (muzzleY - mortarPreview.groundY);
+    if (disc >= 0) {
+      const hitT = (-vy + Math.sqrt(disc)) / g;
+      if (hitT > 0 && hitT < 3.5) {
+        const landX = muzzleX + vx * hitT - mortarPreview.cameraX;
+        const landY = mortarPreview.groundY - mortarPreview.cameraY - 2;
+        const rx = Math.max(24, Math.min(125, (mortarPreview.blastRadius ?? 112) * 0.85));
+        ctx.save();
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -timeSec * 18;
+        ctx.strokeStyle = withAlpha('#ff7034', 0.62);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(landX, landY, rx, 11, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Industrial comic-steel tactical crosshair
+  const gap = firingPrimary ? 10 : 6.5;
+  const tickLen = firingPrimary ? 9.5 : 7.5;
+  const ringR = firingPrimary ? 16 : 12.5;
+  const mainColor = firingPrimary ? '#ff8e3c' : firingSecondary ? '#ffd666' : '#f7b93e';
+
+  ctx.save();
+  ctx.translate(screenX, screenY);
+
+  // Subtle pulse halo when firing secondary or raising shield
+  if (firingSecondary || shielding) {
+    const pulseR = ringR + 4 + Math.sin(timeSec * 20) * 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(shielding ? '#5ee3ff' : '#ff6b35', 0.72);
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+  }
+
+  // Outer reticle ring (dark ink rim + amber core)
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+  ctx.strokeStyle = withAlpha(INK, 0.82);
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.strokeStyle = withAlpha(mainColor, 0.88);
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // 4-way crosshair ticks
+  ctx.lineCap = 'round';
+  const drawTicks = (stroke: string, width: number) => {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(gap, 0);
+    ctx.lineTo(gap + tickLen, 0);
+    ctx.moveTo(-gap, 0);
+    ctx.lineTo(-(gap + tickLen), 0);
+    ctx.moveTo(0, gap);
+    ctx.lineTo(0, gap + tickLen);
+    ctx.moveTo(0, -gap);
+    ctx.lineTo(0, -(gap + tickLen));
+    ctx.stroke();
+  };
+  drawTicks(INK, 4.6);
+  drawTicks(mainColor, 2.2);
+
+  // Central ink-rimmed dot
+  ctx.beginPath();
+  ctx.arc(0, 0, 3.3, 0, Math.PI * 2);
+  ctx.fillStyle = INK;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 2, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff3c4';
+  ctx.fill();
+
+  ctx.restore();
+}

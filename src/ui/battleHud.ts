@@ -77,9 +77,10 @@ function buildPauseKeybindsHtml(modeKey: string): string {
     return `
       <div class="pause-keys">
         <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
-        <span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span>
-        <span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span>
-        <span class="hud-keypair"><kbd class="keycap">L</kbd> 护盾</span>
+        <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
+        <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
+        <span class="hud-keypair"><kbd class="keycap">Shift</kbd> 护盾</span>
+        <span class="hud-keypair"><kbd class="keycap">J/K/L</kbd> 键盘</span>
       </div>
     `;
   }
@@ -95,9 +96,10 @@ function buildPauseKeybindsHtml(modeKey: string): string {
     return `
       <div class="pause-keys">
         <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
-        <span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span>
-        <span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span>
-        <span class="hud-keypair"><kbd class="keycap">L</kbd> 护盾</span>
+        <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
+        <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
+        <span class="hud-keypair"><kbd class="keycap">Shift</kbd> 护盾</span>
+        <span class="hud-keypair"><kbd class="keycap">J/K/L</kbd> 键盘</span>
         <span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>
       </div>
     `;
@@ -105,9 +107,10 @@ function buildPauseKeybindsHtml(modeKey: string): string {
   return `
     <div class="pause-keys">
       <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
-      <span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span>
-      <span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span>
+      <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
+      <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
       <span class="hud-keypair"><kbd class="keycap">E</kbd> 暗门</span>
+      <span class="hud-keypair"><kbd class="keycap">J/K/L</kbd> 键盘</span>
       <span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>
     </div>
   `;
@@ -743,11 +746,10 @@ export class BattleHudView {
         <div class="hud-bottom">
           <div class="hud-keystrip">
             <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
-            <span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span>
-            <span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span>
+            <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
+            <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
             <span class="hud-keypair"><kbd class="keycap">E</kbd> 暗门</span>
-            <span class="hud-keypair"><kbd class="keycap">P</kbd> 暂停</span>
-            <span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>
+            <span class="hud-keypair"><kbd class="keycap">Esc</kbd> 暂停</span>
           </div>
         </div>
       `;
@@ -839,10 +841,10 @@ export class BattleHudView {
           <div class="hud-keystrip">
             ${
               online
-                ? `<span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span><span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span><span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span><span class="hud-keypair"><kbd class="keycap">L</kbd> 护盾</span><span class="hud-keypair"><kbd class="keycap">Esc</kbd> 菜单</span>`
+                ? `<span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span><span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span><span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span><span class="hud-keypair"><kbd class="keycap">Shift</kbd> 护盾</span><span class="hud-keypair"><kbd class="keycap">Esc</kbd> 菜单</span>`
                 : isLocal2P
                   ? `<span class="hud-keypair">P1 <kbd class="keycap">WASD</kbd><kbd class="keycap">J</kbd><kbd class="keycap">K</kbd><kbd class="keycap">L</kbd></span><span class="hud-keypair">P2 <kbd class="keycap">←↑↓→</kbd><kbd class="keycap">N</kbd><kbd class="keycap">M</kbd><kbd class="keycap">,</kbd><kbd class="keycap">.</kbd></span>`
-                  : `<span class="hud-keypair">P1 <kbd class="keycap">WASD</kbd><kbd class="keycap">J</kbd><kbd class="keycap">K</kbd><kbd class="keycap">L</kbd></span><span class="hud-keypair"><kbd class="keycap">P</kbd> 暂停</span><span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>`
+                  : `<span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span><span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span><span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span><span class="hud-keypair"><kbd class="keycap">Shift</kbd> 护盾</span><span class="hud-keypair"><kbd class="keycap">Esc</kbd> 暂停</span>`
             }
           </div>
         </div>

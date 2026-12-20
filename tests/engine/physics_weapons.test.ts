@@ -967,4 +967,65 @@ describe('physics & weapons simulation', () => {
     expect(aiInput.right).toBe(true);
     expect(aiInput.jump).toBe(true);
   });
+
+  it('supports backpedal kiting facing lock and scrolling-world mortar aiming', () => {
+    // Backpedal kiting in PVP: hold left while aiming right -> facing stays right and shots travel right.
+    const pvp = createGameSession();
+    pvp.start({
+      mode: 'pvp',
+      pvpOpponentType: 'local2p',
+      pvpArenaId: 'iron_pit',
+      playerBlueprint: bpWith('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      opponentBlueprint: bpWith('primary_twin_mg', 'secondary_flipper', 'chassis_twin_tread', 'hull_scout'),
+      skipCountdown: true,
+      seed: 1,
+    });
+    const pvpStart = pvp.getSnapshot();
+    const p1Start = pvpStart.entities.find((e) => e.team === 'player')!;
+    const afterKite = stepFrames(pvp, 6, {
+      ...createNeutralInput(),
+      left: true,
+      aimX: p1Start.x + 360,
+      aimY: p1Start.y + 20,
+      aimAngle: 0,
+      firePrimary: true,
+    });
+    const p1After = afterKite.entities.find((e) => e.team === 'player')!;
+    expect(p1After.facing).toBe(1);
+    expect(p1After.x).toBeLessThan(p1Start.x);
+    expect(afterKite.projectiles.some((pr) => pr.team === 'player' && pr.vx > 0)).toBe(true);
+
+    // Scrolling-world mortar aim in PVE: cursor in world coordinates (1650) right of scrolled player (1200) launches right.
+    const pve = createGameSession();
+    pve.start({
+      mode: 'pve',
+      pveStageId: 'ruins',
+      playerBlueprint: bpWith('primary_mortar', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      seed: 1,
+    });
+    let scrolledSnap = pve.getSnapshot();
+    for (let i = 0; i < 360; i++) {
+      scrolledSnap = pve.step(FIXED_DT_MS, {
+        ...createNeutralInput(),
+        right: true,
+        jump: i % 30 < 8,
+        aimAngle: 0,
+      });
+      if (scrolledSnap.entities[0]!.x >= 1150) break;
+    }
+    const p1WorldX = scrolledSnap.entities[0]!.x;
+    expect(p1WorldX).toBeGreaterThanOrEqual(800);
+    expect(scrolledSnap.cameraX).toBeGreaterThan(100);
+    const mortarSnap = pve.step(FIXED_DT_MS, {
+      ...createNeutralInput(),
+      aimX: p1WorldX + 420,
+      aimY: scrolledSnap.groundY,
+      aimAngle: -0.6,
+      firePrimary: true,
+    });
+    const shell = mortarSnap.projectiles.find((pr) => pr.team === 'player' && pr.kind === 'mortar');
+    expect(shell).toBeDefined();
+    expect(shell!.vx).toBeGreaterThan(200);
+    expect(shell!.vy).toBeLessThan(-400);
+  });
 });

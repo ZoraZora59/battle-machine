@@ -2,6 +2,7 @@ import { createGameSession } from '@engine/gameLoop';
 import { OnlineClient } from './net/onlineClient';
 import { createAudioController } from '@render/audio';
 import { createCanvasRenderer } from '@render/canvasRenderer';
+import { drawAimCrosshair } from '@render/worldRenderer';
 import {
   ALL_PARTS,
   LOGICAL_HEIGHT,
@@ -1053,11 +1054,21 @@ function bootstrap(): void {
                     screenX: me.x - snap.cameraX,
                     screenY: me.y - snap.cameraY + me.height * 0.4,
                     facing: me.facing,
+                    cameraX: snap.cameraX,
+                    cameraY: snap.cameraY,
                   }
                 : undefined;
               const sampled = input.sample(aimRef, me?.facing ?? 1);
               onlineClient.pushInput(sampled.p1, nowMs);
             }
+
+            const ptrOnline = input.getPointerState();
+            const showCrosshairOnline =
+              currentRoute === 'battle' &&
+              !onlineMenuOpen &&
+              ptrOnline.active &&
+              !document.querySelector('dialog[open]');
+            battleStage.classList.toggle('is-aiming', showCrosshairOnline);
 
             if (battleCtx) {
               const scaleX = battleCanvas.width / LOGICAL_WIDTH;
@@ -1065,6 +1076,26 @@ function bootstrap(): void {
               battleCtx.save();
               battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
               renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
+              if (showCrosshairOnline && onlineSeat) {
+                const myTeam: TeamSide = onlineSeat === 'p1' ? 'player' : 'p2';
+                const me = snap.entities.find((e) => e.team === myTeam);
+                drawAimCrosshair(battleCtx, ptrOnline.logicalX, ptrOnline.logicalY, nowMs * 0.001, {
+                  firingPrimary: ptrOnline.firingPrimary,
+                  firingSecondary: ptrOnline.firingSecondary,
+                  shielding: ptrOnline.shielding,
+                  ...(me && me.alive && me.blueprint.primaryId === 'primary_mortar'
+                    ? {
+                        mortarPreview: {
+                          originX: me.x,
+                          originY: me.y + me.height * 0.4,
+                          cameraX: snap.cameraX,
+                          cameraY: snap.cameraY,
+                          groundY: snap.groundY,
+                        },
+                      }
+                    : {}),
+                });
+              }
               battleCtx.restore();
             }
             battleHud.update(snap, false, {
@@ -1084,6 +1115,8 @@ function bootstrap(): void {
                 screenX: p1.x - snap.cameraX,
                 screenY: p1.y - snap.cameraY + p1.height * 0.4,
                 facing: p1.facing,
+                cameraX: snap.cameraX,
+                cameraY: snap.cameraY,
               }
             : undefined;
           const sampled = input.sample(aimRef, p2?.facing ?? -1);
@@ -1103,12 +1136,41 @@ function bootstrap(): void {
           }
         }
 
+        const ptrLocal = input.getPointerState();
+        const showCrosshairLocal =
+          currentRoute === 'battle' &&
+          !isLocal2P &&
+          !session.isPaused() &&
+          !session.isFinished() &&
+          ptrLocal.active &&
+          !document.querySelector('dialog[open]');
+        battleStage.classList.toggle('is-aiming', showCrosshairLocal);
+
         if (battleCtx) {
           const scaleX = battleCanvas.width / LOGICAL_WIDTH;
           const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
           battleCtx.save();
           battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
           renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
+          if (showCrosshairLocal) {
+            const p1 = snap.entities.find((e) => e.team === 'player');
+            drawAimCrosshair(battleCtx, ptrLocal.logicalX, ptrLocal.logicalY, nowMs * 0.001, {
+              firingPrimary: ptrLocal.firingPrimary,
+              firingSecondary: ptrLocal.firingSecondary,
+              shielding: ptrLocal.shielding,
+              ...(p1 && p1.alive && p1.blueprint.primaryId === 'primary_mortar'
+                ? {
+                    mortarPreview: {
+                      originX: p1.x,
+                      originY: p1.y + p1.height * 0.4,
+                      cameraX: snap.cameraX,
+                      cameraY: snap.cameraY,
+                      groundY: snap.groundY,
+                    },
+                  }
+                : {}),
+            });
+          }
           battleCtx.restore();
         }
         battleHud.update(snap, isLocal2P);

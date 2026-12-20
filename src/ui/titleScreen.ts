@@ -139,9 +139,9 @@ export class TitleScreenView {
 
       <footer class="title-screen__footer">
         <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
-        <span class="hud-keypair"><kbd class="keycap">J</kbd> 主炮</span>
-        <span class="hud-keypair"><kbd class="keycap">K</kbd> 近战</span>
-        <span class="hud-keypair"><kbd class="keycap">M</kbd> 静音</span>
+        <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
+        <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
+        <span class="hud-keypair"><kbd class="keycap">Shift</kbd> 护盾</span>
       </footer>
     `;
 

@@ -17,6 +17,17 @@ export interface PlayerAimReference {
   screenX: number;
   screenY: number;
   facing: 1 | -1;
+  cameraX?: number;
+  cameraY?: number;
+}
+
+export interface PointerAimState {
+  active: boolean;
+  logicalX: number;
+  logicalY: number;
+  firingPrimary: boolean;
+  firingSecondary: boolean;
+  shielding: boolean;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -40,12 +51,13 @@ function isResultDialogOpen(): boolean {
   return Boolean(dlg?.open);
 }
 
-const MOUSE_MOVE_DEADZONE_PX = 6;
+const MOUSE_MOVE_DEADZONE_PX = 3;
 
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly options: InputManagerOptions;
   private battleCanvas: HTMLCanvasElement | null = null;
+  private pointerTarget: HTMLElement | null = null;
   private attached = false;
   private battleActive = false;
   private resultActive = false;
@@ -53,6 +65,7 @@ export class InputManager {
   private gestureListenersActive = false;
 
   private mouseLeftDown = false;
+  private mouseMiddleDown = false;
   private mouseRightDown = false;
   private pointerActive = false;
   private mouseLogicalX = LOGICAL_WIDTH * 0.5;
@@ -79,15 +92,12 @@ export class InputManager {
   private readonly boundPointerUp = (e: PointerEvent) => this.handlePointerUp(e);
   private readonly boundPointerCancel = () => {
     this.mouseLeftDown = false;
+    this.mouseMiddleDown = false;
     this.mouseRightDown = false;
     this.options.onNeutralize?.();
   };
-  private readonly boundPointerLeave = () => {
-    this.mouseLeftDown = false;
-    this.mouseRightDown = false;
-  };
   private readonly boundContextMenu = (e: MouseEvent) => {
-    if (this.battleActive) {
+    if (this.battleActive && !this.local2P && !hasOpenModalDialog()) {
       e.preventDefault();
     }
   };
@@ -158,6 +168,7 @@ export class InputManager {
     this.local2P = opts.local2P;
     if (!opts.battleActive) {
       this.mouseLeftDown = false;
+      this.mouseMiddleDown = false;
       this.mouseRightDown = false;
       this.pointerActive = false;
       this.lastClientX = null;
@@ -165,9 +176,25 @@ export class InputManager {
     }
   }
 
+  getPointerState(): PointerAimState {
+    return {
+      active: this.battleActive && !this.local2P && this.pointerActive,
+      logicalX: this.mouseLogicalX,
+      logicalY: this.mouseLogicalY,
+      firingPrimary: this.mouseLeftDown,
+      firingSecondary: this.mouseRightDown || this.keys.has('KeyF'),
+      shielding:
+        this.mouseMiddleDown ||
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.keys.has('KeyQ'),
+    };
+  }
+
   reset(): void {
     this.keys.clear();
     this.mouseLeftDown = false;
+    this.mouseMiddleDown = false;
     this.mouseRightDown = false;
     this.lastClientX = null;
     this.lastClientY = null;
@@ -231,8 +258,13 @@ export class InputManager {
     p1.down = this.keys.has('KeyS');
     p1.jump = this.keys.has('KeyW') || this.keys.has('Space');
     p1.firePrimary = this.keys.has('KeyJ') || (!this.local2P && this.mouseLeftDown);
-    p1.fireSecondary = this.keys.has('KeyK') || (!this.local2P && this.mouseRightDown);
-    p1.shield = this.keys.has('KeyL') || this.keys.has('ShiftLeft') || (!this.local2P && this.keys.has('ShiftRight'));
+    p1.fireSecondary =
+      this.keys.has('KeyK') || (!this.local2P && (this.mouseRightDown || this.keys.has('KeyF')));
+    p1.shield =
+      this.keys.has('KeyL') ||
+      this.keys.has('ShiftLeft') ||
+      (!this.local2P &&
+        (this.keys.has('ShiftRight') || this.keys.has('KeyQ') || this.mouseMiddleDown));
     p1.interact = this.keys.has('KeyE');
 
     const baseFacing = p1Ref?.facing ?? 1;
@@ -243,8 +275,8 @@ export class InputManager {
       if (dx * dx + dy * dy > 16) {
         p1Aim = Math.atan2(dy, dx);
       }
-      p1.aimX = this.mouseLogicalX;
-      p1.aimY = this.mouseLogicalY;
+      p1.aimX = this.mouseLogicalX + (p1Ref.cameraX ?? 0);
+      p1.aimY = this.mouseLogicalY + (p1Ref.cameraY ?? 0);
     } else if (p1.up && !p1.left && !p1.right) {
       p1Aim = baseFacing >= 0 ? -Math.PI / 3 : (-2 * Math.PI) / 3;
     } else if (p1.up && p1.right) {
@@ -304,40 +336,52 @@ export class InputManager {
   }
 
   private attachCanvas(canvas: HTMLCanvasElement): void {
-    canvas.addEventListener('pointerdown', this.boundPointerDown);
+    this.pointerTarget = canvas.parentElement ?? canvas;
+    this.pointerTarget.addEventListener('pointerdown', this.boundPointerDown);
     window.addEventListener('pointermove', this.boundPointerMove);
     window.addEventListener('pointerup', this.boundPointerUp);
     window.addEventListener('pointercancel', this.boundPointerCancel);
-    canvas.addEventListener('pointerleave', this.boundPointerLeave);
-    canvas.addEventListener('contextmenu', this.boundContextMenu);
+    this.pointerTarget.addEventListener('contextmenu', this.boundContextMenu);
   }
 
   private detachCanvas(): void {
-    if (!this.battleCanvas) return;
-    this.battleCanvas.removeEventListener('pointerdown', this.boundPointerDown);
+    if (!this.pointerTarget && !this.battleCanvas) return;
+    if (this.pointerTarget) {
+      this.pointerTarget.removeEventListener('pointerdown', this.boundPointerDown);
+      this.pointerTarget.removeEventListener('contextmenu', this.boundContextMenu);
+      this.pointerTarget = null;
+    }
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
     window.removeEventListener('pointercancel', this.boundPointerCancel);
-    this.battleCanvas.removeEventListener('pointerleave', this.boundPointerLeave);
-    this.battleCanvas.removeEventListener('contextmenu', this.boundContextMenu);
   }
 
   private updateMouseCoords(e: PointerEvent): void {
     if (!this.battleCanvas) return;
     const rect = this.battleCanvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    this.mouseLogicalX = ((e.clientX - rect.left) / rect.width) * LOGICAL_WIDTH;
-    this.mouseLogicalY = ((e.clientY - rect.top) / rect.height) * LOGICAL_HEIGHT;
+    const rawX = ((e.clientX - rect.left) / rect.width) * LOGICAL_WIDTH;
+    const rawY = ((e.clientY - rect.top) / rect.height) * LOGICAL_HEIGHT;
+    this.mouseLogicalX = Math.max(0, Math.min(LOGICAL_WIDTH, rawX));
+    this.mouseLogicalY = Math.max(0, Math.min(LOGICAL_HEIGHT, rawY));
   }
 
   private handlePointerDown(e: PointerEvent): void {
     if (!this.battleActive || hasOpenModalDialog() || this.local2P) return;
+    if (e.target instanceof Element && e.target.closest('button, dialog, input, select, label, a')) {
+      return;
+    }
+    if (e.button === 1) {
+      e.preventDefault();
+    }
     this.updateMouseCoords(e);
     this.lastClientX = e.clientX;
     this.lastClientY = e.clientY;
     this.pointerActive = true;
     if (e.button === 0) {
       this.mouseLeftDown = true;
+    } else if (e.button === 1) {
+      this.mouseMiddleDown = true;
     } else if (e.button === 2) {
       this.mouseRightDown = true;
     }
@@ -352,7 +396,8 @@ export class InputManager {
       e.clientX <= rect.right &&
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
-    if (!inside) return;
+    const dragging = this.mouseLeftDown || this.mouseMiddleDown || this.mouseRightDown;
+    if (!inside && !dragging) return;
 
     if (this.lastClientX !== null && this.lastClientY !== null) {
       if (Math.hypot(e.clientX - this.lastClientX, e.clientY - this.lastClientY) < MOUSE_MOVE_DEADZONE_PX) {
@@ -367,6 +412,8 @@ export class InputManager {
   private handlePointerUp(e: PointerEvent): void {
     if (e.button === 0) {
       this.mouseLeftDown = false;
+    } else if (e.button === 1) {
+      this.mouseMiddleDown = false;
     } else if (e.button === 2) {
       this.mouseRightDown = false;
     }
@@ -425,6 +472,7 @@ export class InputManager {
 
     if (
       !this.mouseLeftDown &&
+      !this.mouseMiddleDown &&
       !this.mouseRightDown &&
       (code === 'KeyJ' || code === 'KeyK')
     ) {

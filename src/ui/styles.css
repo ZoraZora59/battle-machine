@@ -1337,6 +1337,10 @@ input[type='checkbox'][switch]:checked::after {
   background: #18130f;
 }
 
+.battle-stage.is-aiming .battle-canvas {
+  cursor: none;
+}
+
 .battle-hud-layer {
   overflow: hidden;
 }
@@ -1354,6 +1358,7 @@ input[type='checkbox'][switch]:checked::after {
 
 .battle-hud button {
   pointer-events: auto;
+  cursor: pointer;
 }
 
 .hud-top {
