@@ -543,19 +543,67 @@ export function enforcePvpBlueprintBudget(
   return copy;
 }
 
+export const AI_DIFFICULTIES: readonly AiDifficulty[] = [
+  'rookie',
+  'easy',
+  'normal',
+  'hard',
+  'nightmare',
+];
+
+export function getAiPvpPointBudget(difficulty: AiDifficulty): number {
+  switch (difficulty) {
+    case 'rookie':
+      return 0;
+    case 'easy':
+      return 4;
+    case 'normal':
+      return 7;
+    case 'hard':
+    case 'nightmare':
+      return PVP_UPGRADE_POINT_BUDGET;
+  }
+}
+
 export function buildAiPvpBlueprint(
   bp: VehicleBlueprint,
   difficulty: AiDifficulty,
 ): VehicleBlueprint {
   const copy = cloneBlueprintShallow(bp);
-  const budget = difficulty === 'easy' ? 4 : difficulty === 'normal' ? 7 : PVP_UPGRADE_POINT_BUDGET;
+  const budget = getAiPvpPointBudget(difficulty);
+  if (budget === 0) {
+    const zeros = createZeroUpgrades();
+    copy.upgrades = zeros;
+    copy.pvpUpgrades = { ...zeros };
+    return copy;
+  }
+
   const isMelee =
     bp.secondaryId === 'secondary_chainsaw' ||
     bp.secondaryId === 'secondary_drill' ||
     bp.chassisId === 'chassis_saw_wheel';
+  const isNightmareMelee =
+    isMelee || bp.secondaryId === 'secondary_flipper';
+  const isControlSecondary =
+    bp.secondaryId === 'secondary_hook' ||
+    bp.secondaryId === 'secondary_flipper' ||
+    bp.secondaryId === 'secondary_flamer';
+  const isAgileChassis =
+    bp.chassisId === 'chassis_quad_leg' || bp.chassisId === 'chassis_hover_jet';
 
   let build: VehicleUpgradeLevels;
-  if (budget === 4) {
+  if (difficulty === 'nightmare') {
+    if (isNightmareMelee) {
+      build =
+        bp.chassisId === 'chassis_saw_wheel' || bp.chassisId === 'chassis_quad_leg'
+          ? { hull: 1, chassis: 3, primary: 0, secondary: 6 }
+          : { hull: 1, chassis: 0, primary: 3, secondary: 6 };
+    } else if (isAgileChassis && !isControlSecondary) {
+      build = { hull: 1, chassis: 3, primary: 6, secondary: 0 };
+    } else {
+      build = { hull: 1, chassis: 0, primary: 6, secondary: 3 };
+    }
+  } else if (budget === 4) {
     build = isMelee
       ? { hull: 1, chassis: 0, primary: 0, secondary: 3 }
       : { hull: 1, chassis: 0, primary: 3, secondary: 0 };

@@ -1,4 +1,5 @@
 import {
+  AI_DIFFICULTIES,
   ALL_PARTS,
   PVE_STAGES,
   PVP_ARENAS,
@@ -7,6 +8,7 @@ import {
   cloneBlueprint,
   extractRoomCode,
   formatUpgradeSummary,
+  getAiPvpPointBudget,
   resolvePveBlueprint,
   resolvePvpBlueprint,
   sumUpgradePoints,
@@ -533,13 +535,17 @@ export class ModeSelectView {
       </div>
       ${
         this.opponentType === 'ai'
-          ? `<div style="display:flex;gap:0.3rem;" role="group" aria-label="AI 难度">
-              ${(['easy', 'normal', 'hard'] as const)
-                .map(
-                  (d) =>
-                    `<button type="button" class="bm-btn bm-btn--sm" data-diff="${d}" aria-pressed="${this.save.aiDifficulty === d}">${d === 'easy' ? '简单' : d === 'normal' ? '普通' : '困难'}</button>`,
-                )
-                .join('')}
+          ? `<div style="display:flex;gap:0.28rem;" role="group" aria-label="AI 难度">
+              ${AI_DIFFICULTIES.map((d) => {
+                const labels: Record<AiDifficulty, string> = {
+                  rookie: '新手',
+                  easy: '简单',
+                  normal: '普通',
+                  hard: '困难',
+                  nightmare: '噩梦',
+                };
+                return `<button type="button" class="bm-btn bm-btn--sm${d === 'nightmare' ? ' bm-btn--nightmare' : ''}" data-diff="${d}" aria-pressed="${this.save.aiDifficulty === d}">${labels[d]}</button>`;
+              }).join('')}
             </div>`
           : ''
       }
@@ -1069,10 +1075,12 @@ export class ModeSelectView {
     const p1Resolved = this.getP1Blueprint();
     const p2Resolved = this.getP2Blueprint();
     const p1Chip = `⚡ ${sumUpgradePoints(p1Resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(p1Resolved.upgrades)}`;
-    const aiPts = this.save.aiDifficulty === 'easy' ? 4 : this.save.aiDifficulty === 'normal' ? 7 : 10;
+    const aiPts = getAiPvpPointBudget(this.save.aiDifficulty);
     const p2Chip =
       this.opponentType === 'ai'
-        ? `AI ${aiPts}点`
+        ? this.save.aiDifficulty === 'nightmare'
+          ? `AI ${aiPts}点 ★`
+          : `AI ${aiPts}点`
         : `⚡ ${sumUpgradePoints(p2Resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(p2Resolved.upgrades)}`;
     bar.innerHTML = `
       <div class="fighter-pickers">

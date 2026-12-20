@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   PRESET_BLUEPRINTS,
   PVP_RULES,
+  PVP_UPGRADE_POINT_BUDGET,
+  buildAiPvpBlueprint,
   cloneBlueprint,
   createNeutralInput,
+  sumUpgradePoints,
   type AiDifficulty,
 } from '@shared/index';
 import { FIXED_DT_MS, createGameSession } from '@engine/gameLoop';
-import { createRuntimeEntity } from '@engine/runtime';
+import { computeAiInput } from '@engine/ai';
+import { createRng, createRuntimeEntity, type RuntimeProjectile } from '@engine/runtime';
 import { getEffectiveAmmoRegenMs } from '@engine/weapons';
 
 function stepFrames(
@@ -293,31 +297,34 @@ describe('PVP arena rules & AI opponents', () => {
     expect(audioAll).toContain('victory');
   });
 
-  it('runs all 3 AI difficulties with reaction delay on Easy and active combat across difficulties', () => {
-    // Easy AI must NOT trigger shield on frame 1 when a projectile spawns toward it.
-    {
-      const sEasy = createGameSession();
-      sEasy.start({
+  it('runs all 5 AI difficulties with reaction delay on Rookie/Easy and active combat across difficulties', () => {
+    // Rookie & Easy AI must NOT trigger shield on frame 1 when a projectile spawns toward it.
+    for (const calmDiff of ['rookie', 'easy'] as const) {
+      const sCalm = createGameSession();
+      sCalm.start({
         mode: 'pvp',
         playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
         opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
         pvpArenaId: 'iron_pit',
         pvpOpponentType: 'ai',
-        aiDifficulty: 'easy',
+        aiDifficulty: calmDiff,
         skipCountdown: true,
         seed: 77,
       });
-      stepFrames(sEasy, 2, { ...createNeutralInput(), aimAngle: 0, firePrimary: true });
-      expect(sEasy.getSnapshot().entities[1]!.flags.shielding).toBe(false);
+      stepFrames(sCalm, 2, { ...createNeutralInput(), aimAngle: 0, firePrimary: true });
+      expect(sCalm.getSnapshot().entities[1]!.flags.shielding).toBe(false);
     }
 
-    const difficulties: AiDifficulty[] = ['easy', 'normal', 'hard'];
+    const difficulties: AiDifficulty[] = ['rookie', 'easy', 'normal', 'hard', 'nightmare'];
+    const damageByDiff: Partial<Record<AiDifficulty, number>> = {};
     for (const diff of difficulties) {
       const s = createGameSession();
+      const oppBp = buildAiPvpBlueprint(cloneBlueprint(PRESET_BLUEPRINTS[1]!), diff);
+      expect(sumUpgradePoints(oppBp.upgrades)).toBeLessThanOrEqual(PVP_UPGRADE_POINT_BUDGET);
       s.start({
         mode: 'pvp',
         playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
-        opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
+        opponentBlueprint: oppBp,
         pvpArenaId: 'gear_furnace',
         pvpOpponentType: 'ai',
         aiDifficulty: diff,
@@ -343,14 +350,109 @@ describe('PVP arena rules & AI opponents', () => {
       }
 
       const endSnap = s.getSnapshot();
+      damageByDiff[diff] = endSnap.entities[1]!.damageDealt;
       expect(Number.isFinite(endSnap.entities[1]!.x)).toBe(true);
       expect(Number.isFinite(endSnap.entities[1]!.y)).toBe(true);
       expect(endSnap.entities[1]!.x).not.toBeCloseTo(p2StartX, 0);
       expect(endSnap.crates.length).toBe(0);
       expect(endSnap.pickups.length).toBe(0);
+      expect(endSnap.entities[1]!.maxShieldCharges).toBe(3);
+      expect(endSnap.entities[1]!.reserveAmmo).toBe(0);
       // AI actively engages in combat.
       expect(p2DealtDamage || p2ShieldUsed || endSnap.projectiles.some((p) => p.team === 'p2')).toBe(true);
     }
+
+    // Nightmare applies noticeably higher combat pressure than Rookie under identical fair rules.
+    expect((damageByDiff.nightmare ?? 0)).toBeGreaterThanOrEqual(damageByDiff.rookie ?? 0);
+  });
+
+  it('gives nightmare AI fair tactical dodge-jump, late parry timing, and Lv.6 flipper projectile deflect', () => {
+    const opp = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+      x: 300,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const aiBp = buildAiPvpBlueprint(
+      {
+        ...cloneBlueprint(PRESET_BLUEPRINTS[1]!),
+        secondaryId: 'secondary_flipper',
+        chassisId: 'chassis_twin_tread',
+      },
+      'nightmare',
+    );
+    expect(sumUpgradePoints(aiBp.upgrades)).toBe(10);
+    const ai = createRuntimeEntity({
+      id: 'p2',
+      team: 'p2',
+      isPlayer: false,
+      blueprint: aiBp,
+      x: 700,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const rng = createRng(13);
+
+    // 1. Mid-range incoming shot (~0.25s out): Nightmare saves shield and triggers dodge jump.
+    const midShot: RuntimeProjectile = {
+      id: 'mid',
+      ownerId: 'p1',
+      sourceRefId: 'p1',
+      team: 'player',
+      ownerTeam: 'player',
+      kind: 'shell',
+      x: 500,
+      y: ai.y + ai.height * 0.5,
+      prevX: 485,
+      prevY: ai.y + ai.height * 0.5,
+      vx: 800,
+      vy: 0,
+      radius: 8,
+      angle: 0,
+      damage: 25,
+      blastRadius: 30,
+      color: '#ffaa00',
+      ageMs: 0,
+      maxLifeMs: 2000,
+      piercing: false,
+      gravityScale: 0,
+      trail: [],
+      hitIds: new Set(),
+      armorBypass: 0,
+      knockback: 100,
+      pullForce: 0,
+    };
+    computeAiInput(ai, opp, [], [], 'nightmare', 100, rng); // warm past 32ms initial reaction timer
+    const midDecision = computeAiInput(ai, opp, [midShot], [], 'nightmare', FIXED_DT_MS, rng);
+    expect(midDecision.jump).toBe(true);
+    expect(midDecision.shield).toBe(false);
+
+    // 2. Point-blank incoming shot (<=125px) with Lv.6 flipper ready: Nightmare deflects with secondary!
+    const closeShot: RuntimeProjectile = {
+      ...midShot,
+      id: 'close',
+      x: 615,
+    };
+    const deflectDecision = computeAiInput(ai, opp, [closeShot], [], 'nightmare', FIXED_DT_MS, rng);
+    expect(deflectDecision.fireSecondary).toBe(true);
+
+    // 3. When secondary is on cooldown and shot is inside 145ms parry window: Nightmare pops late parry shield!
+    ai.meleeCooldownMs = 600;
+    ai.aiMemory!.reactionTimerMs = 0;
+    const parryShot: RuntimeProjectile = {
+      ...midShot,
+      id: 'parry',
+      x: 620,
+    };
+    const parryDecision = computeAiInput(ai, opp, [parryShot], [], 'nightmare', FIXED_DT_MS, rng);
+    expect(parryDecision.shield).toBe(true);
   });
 
   it('supports pause, resume, togglePause, and reset accurately', () => {

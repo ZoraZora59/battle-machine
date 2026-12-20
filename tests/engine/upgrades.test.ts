@@ -189,17 +189,29 @@ describe('shared upgrade tracks, storage & budgets', () => {
     expect(maxStats.airJumps).toBe(2);
   });
 
-  it('clamps PVP upgrade budgets to 10 and assigns AI points by difficulty', () => {
+  it('clamps PVP upgrade budgets to 10 and assigns AI points across all 5 difficulties', () => {
     const cheated = clampUpgradeBudget(
       { hull: 6, chassis: 6, primary: 6, secondary: 6 },
       PVP_UPGRADE_POINT_BUDGET,
     );
     expect(sumUpgradePoints(cheated)).toBe(10);
 
-    const base = makeBp('primary_twin_mg', 'secondary_drill', 'chassis_saw_wheel', 'hull_spike');
-    expect(sumUpgradePoints(buildAiPvpBlueprint(base, 'easy').upgrades)).toBe(4);
-    expect(sumUpgradePoints(buildAiPvpBlueprint(base, 'normal').upgrades)).toBe(7);
-    expect(sumUpgradePoints(buildAiPvpBlueprint(base, 'hard').upgrades)).toBe(10);
+    const meleeBase = makeBp('primary_twin_mg', 'secondary_drill', 'chassis_saw_wheel', 'hull_spike');
+    const rangedBase = makeBp('primary_railgun', 'secondary_hook', 'chassis_twin_tread', 'hull_dome');
+    expect(sumUpgradePoints(buildAiPvpBlueprint(meleeBase, 'rookie').upgrades)).toBe(0);
+    expect(sumUpgradePoints(buildAiPvpBlueprint(meleeBase, 'easy').upgrades)).toBe(4);
+    expect(sumUpgradePoints(buildAiPvpBlueprint(meleeBase, 'normal').upgrades)).toBe(7);
+    expect(sumUpgradePoints(buildAiPvpBlueprint(meleeBase, 'hard').upgrades)).toBe(10);
+    expect(sumUpgradePoints(buildAiPvpBlueprint(meleeBase, 'nightmare').upgrades)).toBe(10);
+    expect(sumUpgradePoints(buildAiPvpBlueprint(rangedBase, 'nightmare').upgrades)).toBe(10);
+
+    // Storage persists rookie and nightmare aiDifficulty cleanly
+    const mem = makeMemoryStorage();
+    const storage = createStorageManager(mem);
+    storage.setAiDifficulty('rookie');
+    expect(createStorageManager(mem).load().aiDifficulty).toBe('rookie');
+    storage.setAiDifficulty('nightmare');
+    expect(createStorageManager(mem).load().aiDifficulty).toBe('nightmare');
   });
 
   it('persists PVE part upgrades with incremental costs, locks, cap, and protects presets in PVP DIY', () => {

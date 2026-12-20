@@ -46,7 +46,7 @@ export type PvpArenaId = 'iron_pit' | 'gear_furnace' | 'mech_dock';
 export type BossId = 'iron_jaw' | 'furnace_arbiter' | 'dome_overlord';
 
 export type GameMode = 'pve' | 'pvp';
-export type AiDifficulty = 'easy' | 'normal' | 'hard';
+export type AiDifficulty = 'rookie' | 'easy' | 'normal' | 'hard' | 'nightmare';
 export type TeamSide = 'player' | 'enemy' | 'p2' | 'boss';
 
 export type ScreenRoute =

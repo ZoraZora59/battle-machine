@@ -168,9 +168,11 @@ function createRuntimeProps(
 }
 
 const PVE_DIFFICULTY_SCALE: Readonly<Record<AiDifficulty, { hp: number; dmg: number }>> = {
+  rookie: { hp: 0.75, dmg: 0.7 },
   easy: { hp: 0.85, dmg: 0.8 },
   normal: { hp: 1.0, dmg: 1.0 },
   hard: { hp: 1.32, dmg: 1.28 },
+  nightmare: { hp: 1.5, dmg: 1.45 },
 };
 
 function computePveGrade(stats: MatchStats, maxHp: number): 'S' | 'A' | 'B' | 'C' {

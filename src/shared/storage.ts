@@ -10,6 +10,7 @@ import {
   isPartUnlockedByContext,
 } from './partsCatalog';
 import {
+  AI_DIFFICULTIES,
   PVP_UPGRADE_POINT_BUDGET,
   clampLevel,
   clampUpgradeBudget,
@@ -267,8 +268,8 @@ function mergeWithDefaults(raw: unknown): SaveData {
     typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
 
   const aiDifficulty: AiDifficulty =
-    obj.aiDifficulty === 'easy' || obj.aiDifficulty === 'normal' || obj.aiDifficulty === 'hard'
-      ? obj.aiDifficulty
+    typeof obj.aiDifficulty === 'string' && AI_DIFFICULTIES.includes(obj.aiDifficulty as AiDifficulty)
+      ? (obj.aiDifficulty as AiDifficulty)
       : defaults.aiDifficulty;
 
   return {

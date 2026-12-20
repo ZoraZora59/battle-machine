@@ -3,6 +3,7 @@ import {
   getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
+  hasPartMilestone,
   type AiDifficulty,
   type InputState,
   type PlatformDef,
@@ -32,6 +33,19 @@ interface DifficultyProfile {
 }
 
 const DIFFICULTY_PROFILES: Readonly<Record<AiDifficulty, DifficultyProfile>> = {
+  rookie: {
+    reactionIntervalMs: 620,
+    shieldChance: 0.08,
+    shieldLookaheadSec: 0.14,
+    aimErrorRad: 0.28,
+    leadFactor: 0,
+    fireAggression: 0.28,
+    meleeReactionPx: 88,
+    jumpChance: 0.005,
+    burstHoldMs: [140, 220],
+    burstRestMs: [900, 1350],
+    shootShieldMistake: 0.45,
+  },
   easy: {
     reactionIntervalMs: 380,
     shieldChance: 0.25,
@@ -71,6 +85,19 @@ const DIFFICULTY_PROFILES: Readonly<Record<AiDifficulty, DifficultyProfile>> = {
     burstRestMs: [140, 260],
     shootShieldMistake: 0,
   },
+  nightmare: {
+    reactionIntervalMs: 32,
+    shieldChance: 0.96,
+    shieldLookaheadSec: 0.145,
+    aimErrorRad: 0.008,
+    leadFactor: 0.98,
+    fireAggression: 0.98,
+    meleeReactionPx: 168,
+    jumpChance: 0.05,
+    burstHoldMs: [320, 560],
+    burstRestMs: [65, 135],
+    shootShieldMistake: 0,
+  },
 };
 
 function isMeleePreferred(ent: RuntimeEntity): boolean {
@@ -84,30 +111,48 @@ function isMeleePreferred(ent: RuntimeEntity): boolean {
   );
 }
 
-function detectIncomingThreat(
+interface IncomingProjectileThreat {
+  proj: RuntimeProjectile;
+  dist: number;
+  timeToHit: number;
+  predictedY: number;
+}
+
+function analyzeIncomingProjectile(
   self: RuntimeEntity,
-  opponent: RuntimeEntity,
   projectiles: readonly RuntimeProjectile[],
-  lookaheadSec: number,
-): boolean {
+): IncomingProjectileThreat | null {
   const selfCy = self.y + self.height * 0.5;
+  let best: IncomingProjectileThreat | null = null;
   for (const proj of projectiles) {
     if (proj.team === self.team) continue;
     if (proj.kind === 'flame') continue;
     const dx = self.x - proj.x;
     const dy = selfCy - proj.y;
     const dist = Math.hypot(dx, dy);
-    if (dist > 340) continue;
+    if (dist > 420) continue;
     // Projectile must be moving toward AI.
     if (dx * proj.vx + dy * proj.vy <= 0) continue;
     const speed = Math.hypot(proj.vx, proj.vy);
     const timeToHit = dist / Math.max(120, speed);
-    if (timeToHit <= lookaheadSec) {
-      const predictedY = proj.y + proj.vy * timeToHit;
-      if (Math.abs(predictedY - selfCy) <= self.height * 0.85 || proj.blastRadius >= 40) {
-        return true;
-      }
+    const predictedY = proj.y + proj.vy * timeToHit;
+    if (Math.abs(predictedY - selfCy) > self.height * 0.85 && proj.blastRadius < 40) continue;
+    if (!best || timeToHit < best.timeToHit) {
+      best = { proj, dist, timeToHit, predictedY };
     }
+  }
+  return best;
+}
+
+function detectIncomingThreat(
+  self: RuntimeEntity,
+  opponent: RuntimeEntity,
+  projectiles: readonly RuntimeProjectile[],
+  lookaheadSec: number,
+): boolean {
+  const incoming = analyzeIncomingProjectile(self, projectiles);
+  if (incoming && incoming.timeToHit <= lookaheadSec) {
+    return true;
   }
 
   // Threat of imminent melee rush (especially flipper/drill/chainsaw).
@@ -186,6 +231,16 @@ export function computeAiInput(
   const dy = opponent.y + opponent.height * 0.5 - (self.y + self.height * 0.5);
   const absDx = Math.abs(dx);
   const dirToOpp: 1 | -1 = dx >= 0 ? 1 : -1;
+  const isNightmare = difficulty === 'nightmare';
+  const oppVulnerable =
+    opponent.flags.flipped || opponent.flags.stunnedTimerMs > 0 || opponent.flags.hooked;
+  const hasShieldBreakPrimary =
+    primary.id === 'primary_railgun' || primary.id === 'primary_plasma';
+  const hasShieldBreakSecondary =
+    secondary.id === 'secondary_drill' ||
+    secondary.id === 'secondary_flamer' ||
+    (secondary.id === 'secondary_hook' && hasPartMilestone(self.blueprint, 'secondary', 1));
+  const incomingThreat = isNightmare ? analyzeIncomingProjectile(self, projectiles) : null;
 
   // Determine ideal combat range based on own & opponent loadouts.
   const selfIsMelee = isMeleePreferred(self);
@@ -193,7 +248,11 @@ export function computeAiInput(
   let idealMin = 190;
   let idealMax = 380;
 
-  if (selfIsMelee && self.ammo <= 1) {
+  if (isNightmare && (oppVulnerable || (opponent.flags.shielding && hasShieldBreakSecondary && self.meleeCooldownMs <= 0))) {
+    // Press the advantage for stun/flip punish or shield-crack rush.
+    idealMin = 0;
+    idealMax = secondary.id === 'secondary_hook' ? Math.min(260, secondary.profile.range - 12) : 112;
+  } else if (selfIsMelee && self.ammo <= 1) {
     idealMin = 0;
     idealMax = 88;
   } else if (self.blueprint.secondaryId === 'secondary_hook') {
@@ -318,18 +377,34 @@ export function computeAiInput(
         Math.abs(feetY - getPlatformSurfaceY(p, self.x)) <= 12,
     );
   const hazardAhead = detectHazardAhead(self, moveDir, hazards);
+  const canShieldNow =
+    self.shieldCharges > 0 && !self.flags.shielding && self.shieldCooldownMs <= 0;
+  const dodgeJumpThreat =
+    isNightmare &&
+    incomingThreat !== null &&
+    incomingThreat.timeToHit >= 0.12 &&
+    incomingThreat.timeToHit <= 0.34 &&
+    Math.abs(incomingThreat.predictedY - selfCy) <= self.height * 0.65 &&
+    (!canShieldNow || incomingThreat.timeToHit > profile.shieldLookaheadSec);
 
-  if (onOneWay && dy > 85 && absDx < 240 && !hazardAhead && rng() < 0.08) {
+  if (onOneWay && dy > 85 && absDx < 240 && !hazardAhead && !dodgeJumpThreat && rng() < 0.08) {
     input.down = true;
     input.jump = true;
     mem.jumpHoldMs = 0;
   } else if (
     mem.wantJump ||
     hazardAhead ||
+    dodgeJumpThreat ||
     (dy < -85 && self.flags.grounded) ||
     (rng() < profile.jumpChance && self.flags.grounded)
   ) {
-    mem.jumpHoldMs = 240;
+    if (dodgeJumpThreat && !self.flags.grounded && self.airJumpsLeft > 0 && self.vy > -40) {
+      // Edge-triggered mid-air dodge jump pulse.
+      input.jump = !self.jumpInputPrev;
+      mem.jumpHoldMs = input.jump ? 120 : 0;
+    } else {
+      mem.jumpHoldMs = 240;
+    }
     mem.wantJump = false;
   }
   if (!input.down && mem.jumpHoldMs > 0) {
@@ -338,7 +413,30 @@ export function computeAiInput(
 
   // Secondary / melee decision (respect aim direction so AI never whiffs behind itself).
   const secondaryRange = secondary.profile.range;
-  if (secondary.id === 'secondary_hook') {
+  const nightmareFlipperDeflect =
+    isNightmare &&
+    secondary.id === 'secondary_flipper' &&
+    hasPartMilestone(self.blueprint, 'secondary', 2) &&
+    self.meleeCooldownMs <= 0 &&
+    incomingThreat !== null &&
+    incomingThreat.dist <= 125 &&
+    Math.abs(incomingThreat.predictedY - selfCy) <= self.height * 0.72 &&
+    Math.sign(incomingThreat.proj.x - self.x) === Math.sign(dx || self.facing);
+
+  if (nightmareFlipperDeflect) {
+    input.fireSecondary = true;
+  } else if (isNightmare && oppVulnerable && absDx <= Math.max(profile.meleeReactionPx, secondaryRange + 16) && Math.abs(dy) < 100 && self.meleeCooldownMs <= 0) {
+    input.fireSecondary = true;
+  } else if (
+    isNightmare &&
+    opponent.flags.shielding &&
+    hasShieldBreakSecondary &&
+    absDx <= (secondary.id === 'secondary_hook' ? secondaryRange : Math.max(profile.meleeReactionPx, secondaryRange + 16)) &&
+    Math.abs(dy) < 92 &&
+    self.meleeCooldownMs <= 0
+  ) {
+    input.fireSecondary = true;
+  } else if (secondary.id === 'secondary_hook') {
     if (absDx >= 150 && absDx <= secondaryRange && self.meleeCooldownMs <= 0) {
       input.fireSecondary = rng() < profile.fireAggression;
     }
@@ -348,10 +446,20 @@ export function computeAiInput(
 
   // Real burst cadence (burstHoldMs / burstRestMs) + stop wasting primary ammo into active shields!
   const targetShielded = opponent.flags.shielding;
+  const nightmareBreakShieldShot =
+    isNightmare &&
+    targetShielded &&
+    (opponent.flags.shieldTimerMs <= 260 ||
+      (hasShieldBreakPrimary && opponent.shieldElapsedMs >= 200));
   const holdForShield =
     targetShielded &&
+    !nightmareBreakShieldShot &&
     secondary.id !== 'secondary_drill' &&
     rng() >= profile.shootShieldMistake;
+
+  if (isNightmare && oppVulnerable) {
+    mem.burstRestMs = 0;
+  }
 
   if (self.ammo > 0 && !holdForShield) {
     if (mem.burstHoldMs > 0) {
@@ -363,10 +471,10 @@ export function computeAiInput(
     } else if (mem.burstRestMs <= 0 && self.fireCooldownMs <= 0) {
       const ammoRatio = self.ammo / Math.max(1, self.maxAmmo);
       const wantsFire =
-        difficulty === 'hard'
+        difficulty === 'hard' || isNightmare
           ? absDx < 760
           : ammoRatio > 0.18 || rng() < profile.fireAggression;
-      if (wantsFire && rng() < profile.fireAggression) {
+      if ((wantsFire && rng() < profile.fireAggression) || (isNightmare && (oppVulnerable || nightmareBreakShieldShot))) {
         const [hMin, hMax] = profile.burstHoldMs;
         const holdScale = primary.id === 'primary_twin_mg' ? 1.35 : 0.85;
         mem.burstHoldMs = (hMin + rng() * (hMax - hMin)) * holdScale;
@@ -377,13 +485,15 @@ export function computeAiInput(
     mem.burstHoldMs = 0;
   }
 
-  // Smart shield timing: delayed by reactionTimerMs so Easy AI doesn't frame-1 perfect block.
+  // Smart shield timing: delayed by reactionTimerMs so Easy/Rookie AI doesn't frame-1 perfect block;
+  // Nightmare waits for the 145ms window so shields land inside the 180ms Perfect Parry frame.
   if (
     self.shieldCharges > 0 &&
     !self.flags.shielding &&
     !self.flags.flipped &&
     self.shieldCooldownMs <= 0 &&
     mem.reactionTimerMs <= 0 &&
+    !nightmareFlipperDeflect &&
     detectIncomingThreat(self, opponent, projectiles, profile.shieldLookaheadSec)
   ) {
     mem.reactionTimerMs = profile.reactionIntervalMs;
