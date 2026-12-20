@@ -7,15 +7,18 @@ import {
   type InputState,
   type VehicleBlueprint,
 } from '@shared/index';
-import { applyDamageToEntity } from './weapons';
+import { applyDamageToBoss, applyDamageToEntity, BURN_TICK_MS } from './weapons';
 import {
+  BOSS_DEATH_DURATION_MS,
   clamp,
   createRuntimeEntity,
   type CombatContext,
   type EnemyAiMemory,
   type RuntimeBoss,
   type RuntimeEntity,
+  type RuntimeHazard,
   type RuntimeProjectile,
+  type WorldBounds,
 } from './runtime';
 
 interface ArchetypeConfig {
@@ -137,14 +140,28 @@ export function createEnemyEntity(
   groundY: number,
   hpScale = 1,
   damageScale = 1,
-  _blueprintId?: string,
+  blueprintId?: string,
 ): RuntimeEntity {
   const cfg = ARCHETYPE_CONFIGS[archetype];
+  const matchedPreset = blueprintId
+    ? PRESET_BLUEPRINTS.find((b) => b.id === blueprintId)
+    : undefined;
+  const resolvedBp: VehicleBlueprint = matchedPreset
+    ? {
+        ...cloneBlueprint(matchedPreset),
+        id: `enemy_${archetype}_${matchedPreset.id}`,
+        name: cfg.label,
+        isPreset: false,
+      }
+    : cfg.blueprint;
+
   const meta: EnemyAiMemory = {
     actionTimerMs: 0,
     strafeDir: -1,
     jumpCooldownMs: 800,
-    guardTimerMs: 0,
+    jumpHoldMs: 0,
+    guardTimerMs: archetype === 'shield_bruiser' ? 1200 : 0,
+    guardCooldownMs: archetype === 'shield_bruiser' ? 2200 : 0,
     firePauseTimerMs: 500 + (x % 600),
     damageScale: damageScale * 0.52,
     preferredRangeMin: cfg.preferredRangeMin,
@@ -158,7 +175,7 @@ export function createEnemyEntity(
     isPlayer: false,
     name: cfg.label,
     archetype,
-    blueprint: cfg.blueprint,
+    blueprint: resolvedBp,
     x,
     groundY,
     facing: -1,
@@ -169,11 +186,36 @@ export function createEnemyEntity(
   });
 }
 
+function isHazardAhead(
+  x: number,
+  y: number,
+  height: number,
+  moveDir: number,
+  hazards: readonly RuntimeHazard[],
+): boolean {
+  if (moveDir === 0 || hazards.length === 0) return false;
+  const probeX = x + moveDir * 95;
+  const feetY = y + height;
+  for (const h of hazards) {
+    if (!h.active && !h.warning) continue;
+    if (feetY < h.y - 24) continue;
+    if (probeX >= h.x - 18 && probeX <= h.x + h.width + 18) {
+      return true;
+    }
+    if (x >= h.x - 10 && x <= h.x + h.width + 10) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function computeEnemyInput(
   enemy: RuntimeEntity,
   player: RuntimeEntity | undefined,
   dtMs: number,
   rng: () => number,
+  hazards: readonly RuntimeHazard[] = [],
+  bounds?: WorldBounds,
 ): InputState {
   const input = createNeutralInput();
   if (!enemy.alive || !player || !player.alive || !enemy.enemyMeta) {
@@ -183,7 +225,23 @@ export function computeEnemyInput(
   const meta = enemy.enemyMeta;
   meta.actionTimerMs -= dtMs;
   if (meta.jumpCooldownMs > 0) meta.jumpCooldownMs -= dtMs;
+  if (meta.jumpHoldMs > 0) meta.jumpHoldMs = Math.max(0, meta.jumpHoldMs - dtMs);
   if (meta.firePauseTimerMs > 0) meta.firePauseTimerMs -= dtMs;
+
+  // Periodic front armor guard cycle for shield_bruiser.
+  if (enemy.archetype === 'shield_bruiser') {
+    if (meta.guardTimerMs > 0) {
+      meta.guardTimerMs = Math.max(0, meta.guardTimerMs - dtMs);
+      if (meta.guardTimerMs <= 0) {
+        meta.guardCooldownMs = 2100 + rng() * 600;
+      }
+    } else if (meta.guardCooldownMs > 0) {
+      meta.guardCooldownMs = Math.max(0, meta.guardCooldownMs - dtMs);
+      if (meta.guardCooldownMs <= 0) {
+        meta.guardTimerMs = 1400 + rng() * 350;
+      }
+    }
+  }
 
   const dx = player.x - enemy.x;
   const dy = player.y + player.height * 0.5 - (enemy.y + enemy.height * 0.5);
@@ -192,32 +250,53 @@ export function computeEnemyInput(
 
   input.aimAngle = Math.atan2(dy - 6, dx);
 
+  const minWallX = (bounds?.wallInset ?? 36) + 96;
+  const maxWallX = (bounds?.worldWidth ?? 1280) - (bounds?.wallInset ?? 36) - 96;
+  const nearLeftWall = enemy.x <= minWallX;
+  const nearRightWall = enemy.x >= maxWallX;
+
+  let moveDir: -1 | 0 | 1 = 0;
   if (absDx > meta.preferredRangeMax) {
-    if (dirToPlayer === 1) input.right = true;
-    else input.left = true;
+    moveDir = dirToPlayer;
   } else if (absDx < meta.preferredRangeMin) {
     if (enemy.archetype === 'saw_roller' || enemy.archetype === 'flamer_walker') {
       // Rushers keep pressing in.
-      if (dirToPlayer === 1) input.right = true;
-      else input.left = true;
+      moveDir = dirToPlayer;
+    } else if ((dirToPlayer === 1 && nearLeftWall) || (dirToPlayer === -1 && nearRightWall)) {
+      // Anti-stuck: leap past player instead of backing endlessly into a wall.
+      moveDir = dirToPlayer;
+      if (meta.jumpCooldownMs <= 0 && enemy.flags.grounded) {
+        meta.jumpHoldMs = 260;
+        meta.jumpCooldownMs = 1300;
+      }
     } else {
       // Ranged units kite backward.
-      if (dirToPlayer === 1) input.left = true;
-      else input.right = true;
+      moveDir = (dirToPlayer * -1) as 1 | -1;
     }
   } else if (meta.actionTimerMs <= 0) {
-    meta.strafeDir = rng() < 0.5 ? 1 : -1;
+    meta.strafeDir = nearLeftWall ? 1 : nearRightWall ? -1 : rng() < 0.5 ? 1 : -1;
     meta.actionTimerMs = 600 + rng() * 900;
+    moveDir = meta.strafeDir;
   } else {
-    if (meta.strafeDir === 1) input.right = true;
-    else input.left = true;
+    if (nearLeftWall && meta.strafeDir === -1) meta.strafeDir = 1;
+    else if (nearRightWall && meta.strafeDir === 1) meta.strafeDir = -1;
+    moveDir = meta.strafeDir;
   }
 
-  // Hop up to chase player or dodge.
-  if (meta.jumpCooldownMs <= 0 && (dy < -85 || (enemy.archetype === 'plasma_drone' && rng() < 0.04))) {
-    input.jump = true;
-    meta.jumpCooldownMs = enemy.archetype === 'plasma_drone' ? 1400 : 2200;
+  if (moveDir === 1) input.right = true;
+  else if (moveDir === -1) input.left = true;
+
+  // Jump over upcoming active/warning hazards or chase elevated players.
+  if (
+    meta.jumpCooldownMs <= 0 &&
+    enemy.flags.grounded &&
+    enemy.archetype !== 'plasma_drone' &&
+    (dy < -85 || isHazardAhead(enemy.x, enemy.y, enemy.height, moveDir, hazards))
+  ) {
+    meta.jumpHoldMs = 260;
+    meta.jumpCooldownMs = 1450;
   }
+  input.jump = meta.jumpHoldMs > 0;
 
   // Archetype-specific arcade-paced weapon triggers (fair fire cadence with pauses).
   const canShoot = meta.firePauseTimerMs <= 0 && enemy.fireCooldownMs <= 0;
@@ -275,16 +354,47 @@ export function computeEnemyInput(
       break;
   }
 
-  // Ensure facing toward player when attacking at close range.
-  if (input.fireSecondary && absDx < 180) {
+  // Always aim forward toward player when firing melee/secondary (never strike behind while kiting!).
+  if (input.fireSecondary && absDx < 300) {
+    input.aimAngle = Math.atan2(dy - 6, dx);
     enemy.facing = dirToPlayer;
   }
 
   return input;
 }
 
-export function createRuntimeBoss(def: BossDef, worldWidth: number, groundY: number): RuntimeBoss {
+function computeLaserLength(
+  originX: number,
+  originY: number,
+  angle: number,
+  bounds: WorldBounds,
+  maxLen = 840,
+): number {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  let best = maxLen;
+  if (dx < -1e-5) {
+    best = Math.min(best, (bounds.wallInset - originX) / dx);
+  } else if (dx > 1e-5) {
+    best = Math.min(best, (bounds.worldWidth - bounds.wallInset - originX) / dx);
+  }
+  if (dy > 1e-5) {
+    best = Math.min(best, (bounds.groundY - originY) / dy);
+  } else if (dy < -1e-5) {
+    best = Math.min(best, (24 - originY) / dy);
+  }
+  return clamp(best, 80, maxLen);
+}
+
+export function createRuntimeBoss(
+  def: BossDef,
+  worldWidth: number,
+  groundY: number,
+  hpScale = 1,
+  damageScale = 1,
+): RuntimeBoss {
   const firstPhase = def.phases[0]!;
+  const maxHp = Math.max(200, Math.round(def.maxHp * hpScale));
   const startX = Math.max(worldWidth - def.width * 0.9 - 80, worldWidth * 0.72);
   const startY = groundY - def.height;
   return {
@@ -298,8 +408,8 @@ export function createRuntimeBoss(def: BossDef, worldWidth: number, groundY: num
     width: def.width,
     height: def.height,
     facing: -1,
-    hp: def.maxHp,
-    maxHp: def.maxHp,
+    hp: maxHp,
+    maxHp,
     armor: def.armor,
     phase: firstPhase.phase,
     totalPhases: def.phases.length,
@@ -320,7 +430,9 @@ export function createRuntimeBoss(def: BossDef, worldWidth: number, groundY: num
     attackPatternIndex: 0,
     subTimerMs: 0,
     laserAngle: Math.PI,
+    laserLength: 0,
     deathExplosionTimerMs: 0,
+    deathProgress: 0,
     summonedCount: 0,
     phaseTransitionFlashMs: 0,
     chargeDir: -1,
@@ -328,6 +440,12 @@ export function createRuntimeBoss(def: BossDef, worldWidth: number, groundY: num
     invulnTimerMs: 0,
     speedMult: firstPhase.speedMult,
     fireRateMult: firstPhase.fireRateMult,
+    burnTimerMs: 0,
+    burnTickAccumMs: 0,
+    burnDpsActive: 0,
+    burnSourceId: null,
+    burnSourceTeam: null,
+    damageScale,
   };
 }
 
@@ -350,6 +468,7 @@ export function stepBoss(
   if (!boss.alive) {
     if (boss.deathExplosionTimerMs > 0) {
       boss.deathExplosionTimerMs -= dtMs;
+      boss.deathProgress = clamp(1 - Math.max(0, boss.deathExplosionTimerMs) / BOSS_DEATH_DURATION_MS, 0, 1);
       boss.subTimerMs -= dtMs;
       if (boss.subTimerMs <= 0) {
         boss.subTimerMs = 170;
@@ -361,6 +480,7 @@ export function stepBoss(
         ctx.requestCameraShake(9);
       }
       if (boss.deathExplosionTimerMs <= 0) {
+        boss.deathProgress = 1;
         callbacks.onDeathSequenceComplete();
       }
     }
@@ -370,6 +490,41 @@ export function stepBoss(
   if (boss.invulnTimerMs > 0) boss.invulnTimerMs = Math.max(0, boss.invulnTimerMs - dtMs);
   if (boss.phaseTransitionFlashMs > 0) {
     boss.phaseTransitionFlashMs = Math.max(0, boss.phaseTransitionFlashMs - dtMs);
+  }
+
+  // Burn DoT on Boss (attributed back to attacking player).
+  if (boss.burnTimerMs > 0) {
+    boss.burnTimerMs = Math.max(0, boss.burnTimerMs - dtMs);
+    boss.burnTickAccumMs += dtMs;
+    while (boss.burnTickAccumMs >= BURN_TICK_MS && boss.alive) {
+      boss.burnTickAccumMs -= BURN_TICK_MS;
+      const dmg = Math.max(1, boss.burnDpsActive * (BURN_TICK_MS / 1000));
+      const burnSource = boss.burnSourceId
+        ? (ctx.entities.find((e) => e.id === boss.burnSourceId) ?? null)
+        : null;
+      applyDamageToBoss(
+        ctx,
+        boss,
+        dmg,
+        burnSource,
+        boss.x + (ctx.rng() - 0.5) * boss.width * 0.35,
+        boss.y + boss.height * 0.45,
+        0.35,
+        true,
+      );
+      ctx.events.emitVfx('flame', boss.x + (ctx.rng() - 0.5) * boss.width * 0.4, boss.y + boss.height * 0.5, {
+        radius: 26,
+        color: '#ff5f24',
+        durationMs: 220,
+      });
+    }
+    if (boss.burnTimerMs <= 0) {
+      boss.burnDpsActive = 0;
+      boss.burnTickAccumMs = 0;
+      boss.burnSourceId = null;
+      boss.burnSourceTeam = null;
+    }
+    if (!boss.alive) return;
   }
 
   // Check multi-phase transitions based on HP ratio thresholds.
@@ -387,11 +542,23 @@ export function stepBoss(
     boss.fireRateMult = targetPhase.fireRateMult;
     boss.attackPatternIndex = 0;
     boss.attackState = 'stunned';
+    boss.pendingAttack = null;
+    boss.laserLength = 0;
     boss.attackTimerMs = 950;
     boss.stateDurationMs = 950;
+    boss.invulnTimerMs = 900;
     boss.weakPointExposed = true;
     boss.phaseTransitionFlashMs = 950;
     boss.vx = 0;
+
+    // Knockback wave gives player breathing room during Boss phase transition.
+    if (player && player.alive && Math.abs(player.x - boss.x) <= 360) {
+      const pushDir = player.x >= boss.x ? 1 : -1;
+      player.vx = pushDir * 360;
+      player.vy = Math.min(player.vy, -240);
+      player.flags.grounded = false;
+    }
+
     ctx.events.emitVfx('boss_roar', boss.x, boss.y + boss.height * 0.45, {
       radius: 170,
       color: boss.accentColor,
@@ -399,17 +566,19 @@ export function stepBoss(
       durationMs: 700,
     });
     ctx.events.emitVfx('shockwave', boss.x, boss.y + boss.height * 0.65, {
-      radius: 240,
+      radius: 260,
       color: boss.accentColor,
-      intensity: 1.2,
+      intensity: 1.25,
       durationMs: 420,
     });
     ctx.events.emitAudio('boss_warning', { volume: 0.9 });
     ctx.requestCameraShake(13);
+    ctx.requestHitstop?.(60);
   }
 
   const activePhaseDef = def.phases.find((p) => p.phase === boss.phase) ?? def.phases[0]!;
-  if (player && player.alive && boss.attackState !== 'charge') {
+  // Lock boss facing during charge AND laser_sweep so telegraph and sweep stay fair.
+  if (player && player.alive && boss.attackState !== 'charge' && boss.attackState !== 'laser_sweep') {
     boss.facing = player.x < boss.x ? -1 : 1;
   }
 
@@ -419,13 +588,15 @@ export function stepBoss(
   switch (boss.attackState) {
     case 'idle': {
       boss.weakPointExposed = false;
-      // Gently patrol toward preferred spacing.
+      boss.laserLength = 0;
       if (player) {
         const dist = player.x - boss.x;
         const desiredDist = Math.abs(dist);
-        if (desiredDist > 460) {
-          boss.vx = Math.sign(dist) * 95 * boss.speedMult;
-        } else if (desiredDist < 220) {
+        const preferred = def.id === 'iron_jaw' ? 200 : def.id === 'furnace_arbiter' ? 260 : 300;
+        const maxRange = def.id === 'iron_jaw' ? 420 : 480;
+        if (desiredDist > maxRange) {
+          boss.vx = Math.sign(dist) * (def.id === 'dome_overlord' ? 125 : 95) * boss.speedMult;
+        } else if (desiredDist < preferred) {
           boss.vx = -Math.sign(dist) * 65 * boss.speedMult;
         } else {
           boss.vx *= 0.9;
@@ -437,11 +608,13 @@ export function stepBoss(
         boss.attackPatternIndex += 1;
         boss.pendingAttack = nextPattern;
         boss.attackState = 'telegraph';
-        boss.stateDurationMs = Math.max(420, Math.round(680 / Math.max(0.8, boss.speedMult * 0.85)));
+        const baseTelegraph = def.id === 'furnace_arbiter' ? 720 : def.id === 'dome_overlord' ? 660 : 690;
+        boss.stateDurationMs = clamp(Math.round(baseTelegraph - (boss.phase - 1) * 40), 600, 720);
         boss.attackTimerMs = boss.stateDurationMs;
         boss.weakPointExposed = true;
         boss.vx = 0;
         boss.chargeDir = player && player.x < boss.x ? -1 : 1;
+        boss.facing = boss.chargeDir;
         ctx.events.emitVfx('spark', boss.weakPointX, boss.weakPointY, {
           radius: 30,
           color: boss.accentColor,
@@ -462,28 +635,38 @@ export function stepBoss(
         boss.weakPointExposed = atk === 'barrage' || atk === 'laser_sweep';
         switch (atk) {
           case 'charge':
-            boss.stateDurationMs = 900;
+            boss.stateDurationMs = def.id === 'iron_jaw' ? 1050 : 880;
             boss.facing = boss.chargeDir;
-            boss.vx = boss.chargeDir * 440 * boss.speedMult;
+            boss.vx = boss.chargeDir * (def.id === 'iron_jaw' ? 470 : 430) * boss.speedMult;
             ctx.events.emitVfx('boss_roar', boss.x, boss.y + boss.height * 0.5, {
               radius: 90,
               color: boss.accentColor,
             });
             break;
           case 'barrage':
-            boss.stateDurationMs = Math.round(1450 / Math.max(1, boss.fireRateMult * 0.75));
+            boss.stateDurationMs = Math.round(
+              (def.id === 'furnace_arbiter' ? 1580 : 1420) / Math.max(1, boss.fireRateMult * 0.75),
+            );
             break;
           case 'slam':
-            boss.stateDurationMs = 820;
-            boss.vy = -520;
+            boss.stateDurationMs = 980;
+            boss.vy = def.id === 'iron_jaw' ? -540 : -510;
             break;
           case 'summon':
             boss.stateDurationMs = 900;
             break;
-          case 'laser_sweep':
-            boss.stateDurationMs = 1300;
+          case 'laser_sweep': {
+            boss.stateDurationMs = def.id === 'furnace_arbiter' ? 1450 : 1320;
             boss.laserAngle = boss.facing === -1 ? Math.PI + 0.55 : -0.55;
+            const originX = boss.x + boss.facing * (boss.width * 0.3);
+            const originY = boss.y + boss.height * 0.52;
+            boss.laserLength = computeLaserLength(originX, originY, boss.laserAngle, ctx.bounds);
+            ctx.events.emitAudio(def.id === 'dome_overlord' ? 'fire_rail' : 'fire_plasma', {
+              volume: 0.85,
+              pitch: 0.78,
+            });
             break;
+          }
         }
         boss.attackTimerMs = boss.stateDurationMs;
       }
@@ -491,7 +674,8 @@ export function stepBoss(
     }
 
     case 'charge': {
-      boss.vx = boss.chargeDir * 430 * boss.speedMult;
+      boss.vx = boss.chargeDir * (def.id === 'iron_jaw' ? 465 : 430) * boss.speedMult;
+      boss.facing = boss.chargeDir;
       if (boss.attackTimerMs <= 0) {
         boss.vx = 0;
         boss.attackState = 'stunned';
@@ -505,18 +689,21 @@ export function stepBoss(
     case 'barrage': {
       boss.vx *= 0.85;
       boss.subTimerMs -= dtMs;
-      const fireInterval = Math.max(240, Math.round(480 / boss.fireRateMult));
+      const baseInterval = def.id === 'dome_overlord' ? 420 : def.id === 'furnace_arbiter' ? 520 : 480;
+      const fireInterval = Math.max(220, Math.round(baseInterval / boss.fireRateMult));
       if (boss.subTimerMs <= 0 && player) {
         boss.subTimerMs = fireInterval;
         const turretX = boss.x + boss.facing * (boss.width * 0.36);
         const turretY = boss.y + boss.height * 0.34;
         const baseAngle = Math.atan2(player.y + player.height * 0.45 - turretY, player.x - turretX);
-        const count = boss.phase >= 3 ? 3 : 2;
+        const count = def.id === 'dome_overlord' ? Math.min(4, 2 + boss.phase - 1) : boss.phase >= 3 ? 3 : 2;
         for (let k = 0; k < count; k++) {
-          const offset = (k - (count - 1) / 2) * 0.16;
+          const spreadStep = def.id === 'furnace_arbiter' ? 0.21 : 0.16;
+          const offset = (k - (count - 1) / 2) * spreadStep;
           const angle = baseAngle + offset;
-          const isMissile = boss.phase >= 2 && k === 1;
+          const isMissile = (def.id === 'furnace_arbiter' || boss.phase >= 2) && k === 1;
           const speed = isMissile ? 520 : 470 + boss.phase * 40;
+          const rawDmg = (isMissile ? 24 : 18 + boss.phase * 2) * boss.damageScale;
           const proj: RuntimeProjectile = {
             id: ctx.nextProjectileId(),
             ownerId: boss.id,
@@ -526,17 +713,19 @@ export function stepBoss(
             kind: isMissile ? 'boss_missile' : 'boss_orb',
             x: turretX,
             y: turretY,
+            prevX: turretX,
+            prevY: turretY,
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed,
             radius: isMissile ? 10 : 12,
             angle,
-            damage: isMissile ? 24 : 18 + boss.phase * 2,
+            damage: rawDmg,
             blastRadius: isMissile ? 58 : 34,
             color: isMissile ? '#ff7034' : boss.accentColor,
             ageMs: 0,
             maxLifeMs: 2800,
             piercing: false,
-            gravityScale: isMissile ? 0.18 : 0.06,
+            gravityScale: isMissile ? 0.22 : 0.06,
             trail: [{ x: turretX, y: turretY }],
             hitIds: new Set<string>(),
             armorBypass: 0.1,
@@ -554,7 +743,7 @@ export function stepBoss(
       }
       if (boss.attackTimerMs <= 0) {
         boss.attackState = 'idle';
-        boss.stateDurationMs = Math.max(700, 1100 - boss.phase * 120);
+        boss.stateDurationMs = Math.max(680, 1080 - boss.phase * 120);
         boss.attackTimerMs = boss.stateDurationMs;
       }
       break;
@@ -603,14 +792,15 @@ export function stepBoss(
       const endAngle = boss.facing === -1 ? Math.PI - 0.35 : 0.35;
       boss.laserAngle = startAngle + (endAngle - startAngle) * boss.attackProgress;
       const originX = boss.x + boss.facing * (boss.width * 0.3);
-      const originY = boss.y + boss.height * 0.38;
-      const beamLen = 780;
+      // Lowered origin so hugging short hulls cannot trivially ignore the sweep.
+      const originY = boss.y + boss.height * 0.52;
+      boss.laserLength = computeLaserLength(originX, originY, boss.laserAngle, ctx.bounds);
 
       boss.subTimerMs -= dtMs;
       if (boss.subTimerMs <= 0) {
         boss.subTimerMs = 95;
-        const endX = originX + Math.cos(boss.laserAngle) * beamLen;
-        const endY = originY + Math.sin(boss.laserAngle) * beamLen;
+        const endX = originX + Math.cos(boss.laserAngle) * boss.laserLength;
+        const endY = originY + Math.sin(boss.laserAngle) * boss.laserLength;
         ctx.events.emitVfx('lightning', originX, originY, {
           dx: endX - originX,
           dy: endY - originY,
@@ -618,6 +808,7 @@ export function stepBoss(
           intensity: 1.2,
           durationMs: 120,
         });
+        ctx.events.emitAudio('fire_plasma', { volume: 0.3, pitch: 1.45 });
 
         if (player && player.alive) {
           const px = player.x;
@@ -627,10 +818,10 @@ export function stepBoss(
           const relX = px - originX;
           const relY = py - originY;
           const proj = relX * dirX + relY * dirY;
-          if (proj > 0 && proj < beamLen) {
+          if (proj > 0 && proj < boss.laserLength) {
             const perpDist = Math.abs(relX * -dirY + relY * dirX);
             if (perpDist <= Math.max(player.width, player.height) * 0.45) {
-              applyDamageToEntity(ctx, player, 10 + boss.phase * 2, null, {
+              applyDamageToEntity(ctx, player, (10 + boss.phase * 2) * boss.damageScale, null, {
                 armorBypass: 0.3,
                 knockX: boss.facing * 90,
                 knockY: -70,
@@ -641,6 +832,7 @@ export function stepBoss(
       }
 
       if (boss.attackTimerMs <= 0) {
+        boss.laserLength = 0;
         boss.attackState = 'stunned';
         boss.stateDurationMs = 600;
         boss.attackTimerMs = 600;
@@ -651,6 +843,7 @@ export function stepBoss(
 
     case 'stunned': {
       boss.vx *= 0.86;
+      boss.laserLength = 0;
       boss.weakPointExposed = true;
       if (boss.attackTimerMs <= 0) {
         boss.attackState = 'idle';
@@ -661,7 +854,7 @@ export function stepBoss(
     }
   }
 
-  // Boss physics & horizontal clamp.
+  // Boss physics & horizontal clamp (charge bounce flips facing synchronously!).
   boss.vy += 1250 * dtSec;
   boss.x += boss.vx * dtSec;
   boss.y += boss.vy * dtSec;
@@ -670,11 +863,27 @@ export function stepBoss(
   const maxX = ctx.bounds.worldWidth - ctx.bounds.wallInset - boss.width * 0.5;
   if (boss.x < minX) {
     boss.x = minX;
-    if (boss.attackState === 'charge') boss.chargeDir = 1;
+    if (boss.attackState === 'charge') {
+      boss.chargeDir = 1;
+      boss.facing = 1;
+      ctx.requestCameraShake(7);
+      ctx.events.emitVfx('spark', minX - boss.width * 0.4, boss.y + boss.height * 0.5, {
+        radius: 36,
+        color: boss.accentColor,
+      });
+    }
     boss.vx = 0;
   } else if (boss.x > maxX) {
     boss.x = maxX;
-    if (boss.attackState === 'charge') boss.chargeDir = -1;
+    if (boss.attackState === 'charge') {
+      boss.chargeDir = -1;
+      boss.facing = -1;
+      ctx.requestCameraShake(7);
+      ctx.events.emitVfx('spark', maxX + boss.width * 0.4, boss.y + boss.height * 0.5, {
+        radius: 36,
+        color: boss.accentColor,
+      });
+    }
     boss.vx = 0;
   }
 
@@ -696,8 +905,15 @@ export function stepBoss(
       });
       ctx.events.emitAudio('explosion_lg', { volume: 0.88 });
       ctx.requestCameraShake(12);
-      if (player && player.alive && player.flags.grounded && Math.abs(player.x - boss.x) <= 320) {
-        applyDamageToEntity(ctx, player, 26 + boss.phase * 4, null, {
+      // Only hit players standing on the arena ground floor (not safely on elevated platforms!).
+      const playerBottom = player ? player.y + player.height : -999;
+      if (
+        player &&
+        player.alive &&
+        Math.abs(playerBottom - ctx.bounds.groundY) < 16 &&
+        Math.abs(player.x - boss.x) <= 320
+      ) {
+        applyDamageToEntity(ctx, player, (26 + boss.phase * 4) * boss.damageScale, null, {
           knockX: (player.x >= boss.x ? 1 : -1) * 280,
           knockY: -360,
           stunMs: 420,

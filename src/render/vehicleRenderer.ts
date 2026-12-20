@@ -50,6 +50,9 @@ export interface VehicleDrawState {
   meleeAngle?: number;
   hpRatio?: number;
   hitFlash?: number;
+  weaponHeat?: number;
+  landingSquash?: number;
+  shieldParryFlash?: number;
   shielding?: boolean;
   shieldTimerMs?: number;
   flipped?: boolean;
@@ -59,6 +62,8 @@ export interface VehicleDrawState {
   rapidFire?: boolean;
   dashing?: boolean;
   grounded?: boolean;
+  groundDist?: number;
+  victory?: boolean;
   vx?: number;
   vy?: number;
   timeSec: number;
@@ -66,6 +71,18 @@ export interface VehicleDrawState {
   highlightSlot?: PartSlot | null;
   archetype?: EnemyArchetype;
   isEnemy?: boolean;
+}
+
+let hitFlashScratch: HTMLCanvasElement | null = null;
+
+function getHitFlashScratch(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!hitFlashScratch) {
+    hitFlashScratch = document.createElement('canvas');
+    hitFlashScratch.width = 200;
+    hitFlashScratch.height = 170;
+  }
+  return hitFlashScratch;
 }
 
 function drawTreadUnit(
@@ -82,16 +99,16 @@ function drawTreadUnit(
   traceRoundRect(ctx, x, y, w, h, r);
   ctx.fillStyle = '#25211d';
   ctx.fill();
-  ctx.strokeStyle = INK;
+  ctx.strokeStyle = paint.trimColor || INK;
   ctx.lineWidth = 2.8;
   ctx.stroke();
 
-  // Animated track cleats around perimeter
+  // Animated track cleats around perimeter (matched velocity wheelAngle * 2.2)
   const cleatCount = Math.max(8, Math.round(w / 10));
-  const phase = ((wheelAngle * 14) % 1 + 1) % 1;
+  const phase = ((wheelAngle * 2.2) % 1 + 1) % 1;
   ctx.save();
   ctx.fillStyle = '#474038';
-  ctx.strokeStyle = INK;
+  ctx.strokeStyle = paint.trimColor || INK;
   ctx.lineWidth = 1.1;
   for (let i = 0; i < cleatCount; i++) {
     const t = ((i + phase) / cleatCount);
@@ -155,6 +172,7 @@ function drawChassis(
   legPhase: number,
   timeSec: number,
   grounded: boolean,
+  groundDist = 0,
 ): number {
   switch (chassisId) {
     case 'chassis_saw_wheel': {
@@ -283,12 +301,15 @@ function drawChassis(
         ctx.fillStyle = flameGrad;
         ctx.fill();
 
-        // Ground shimmer ring
-        ctx.strokeStyle = withAlpha('#73f1ff', 0.48 + Math.sin(timeSec * 16 + px) * 0.2);
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(px, -2, 16 + Math.sin(timeSec * 12) * 3, 3.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
+        // Ground shimmer ring fades away smoothly as craft rises above deck/platform
+        const hoverFade = grounded ? 1 : Math.max(0, 1 - groundDist / 95);
+        if (hoverFade > 0.05) {
+          ctx.strokeStyle = withAlpha('#73f1ff', (0.48 + Math.sin(timeSec * 16 + px) * 0.18) * hoverFade);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(px, -2 + Math.min(28, groundDist * 0.3), (16 + Math.sin(timeSec * 12) * 3) * (0.65 + hoverFade * 0.35), 3.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
 
         // Nacelle housing
@@ -339,7 +360,13 @@ function drawPilot(
     Math.min(5, Math.abs(state.recoilOffset ?? 0) * 0.25);
   const lean = Math.max(-0.22, Math.min(0.22, ((state.vx ?? 0) / 360) * 0.12 * state.facing - (state.recoilOffset ?? 0) * 0.02));
   const firing = (state.muzzleFlash ?? 0) > 0.15 || state.meleeActive;
-  const shocked = Boolean(state.hitFlash && state.hitFlash > 0.25) || Boolean(state.flipped) || Boolean(state.stunned);
+  const shocked =
+    Boolean(state.hitFlash && state.hitFlash > 0.25) ||
+    Boolean(state.flipped) ||
+    Boolean(state.stunned) ||
+    Boolean(state.burning) ||
+    (state.hpRatio ?? 1) < 0.3;
+  const celebrating = Boolean(state.victory);
 
   ctx.save();
   ctx.translate(hx, hy + bob);
@@ -384,8 +411,8 @@ function drawPilot(
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(4, -8);
-  if (firing) {
-    ctx.lineTo(13, -18 + Math.sin(state.timeSec * 24) * 2);
+  if (firing || celebrating) {
+    ctx.lineTo(13, -20 + Math.sin(state.timeSec * 24) * 2.5);
   } else {
     ctx.lineTo(12, -5);
   }
@@ -395,7 +422,7 @@ function drawPilot(
   ctx.stroke();
   // Glove hand
   ctx.beginPath();
-  ctx.arc(firing ? 13 : 12, firing ? -18 : -5, 3.2, 0, Math.PI * 2);
+  ctx.arc(firing || celebrating ? 13 : 12, firing || celebrating ? -20 : -5, 3.2, 0, Math.PI * 2);
   ctx.fillStyle = pilot.accentColor;
   ctx.fill();
   ctx.strokeStyle = INK;
@@ -494,9 +521,26 @@ function drawPilot(
     ctx.fillStyle = INK;
     if (shocked) {
       ctx.beginPath();
-      ctx.arc(4.2, -17.8, 2.1, 0, Math.PI * 2);
+      ctx.arc(4.2, -17.8, 2.2, 0, Math.PI * 2);
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.5;
+      ctx.stroke();
+      // Comic sweat drop on brow when low HP / burning / hit!
+      ctx.fillStyle = '#73eeff';
+      ctx.beginPath();
+      ctx.moveTo(-1.5, -24.5);
+      ctx.quadraticCurveTo(1.5, -19.5, -1.5, -18.5);
+      ctx.quadraticCurveTo(-4.5, -19.5, -1.5, -24.5);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    } else if (celebrating) {
+      // Happy curved eye arc
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(4.4, -17.2, 2.2, Math.PI * 1.1, Math.PI * 1.9);
       ctx.stroke();
     } else {
       // Determined anime eye
@@ -507,6 +551,15 @@ function drawPilot(
       ctx.beginPath();
       ctx.arc(5, -19, 0.75, 0, Math.PI * 2);
       ctx.fill();
+      // Fierce angled angry brow when firing / attacking
+      if (firing) {
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(1.6, -21.8);
+        ctx.lineTo(6.8, -19.8);
+        ctx.stroke();
+      }
     }
   }
 
@@ -517,6 +570,12 @@ function drawPilot(
   if (firing) {
     ctx.fillStyle = '#e0674c';
     ctx.arc(5.5, -13.2, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (celebrating) {
+    ctx.fillStyle = '#ff8b70';
+    ctx.arc(4.9, -14.2, 2.8, 0, Math.PI);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
   } else if (shocked) {
@@ -545,7 +604,8 @@ function drawHull(
   switch (hullId) {
     case 'hull_scout': {
       // Exhaust pipe
-      drawSteelPlate(ctx, -38, baseY - 36, 9, 20, '#443e38', '#231f1b', 3, 2.2, 0.16);
+      const trim = paint.trimColor || INK;
+      drawSteelPlate(ctx, -38, baseY - 36, 9, 20, '#443e38', '#231f1b', 3, 2.2, 0.16, trim);
       // Sloped compact chassis body
       ctx.save();
       tracePolygon(ctx, [
@@ -564,9 +624,11 @@ function drawHull(
       ctx.fill();
       ctx.clip();
       drawWearOverlay(ctx, -38, baseY - 38, 76, 38, paint.wearLevel, seed);
-      // Accent racing stripe
+      // Accent racing stripe + decal trim
       ctx.fillStyle = paint.accentColor;
       ctx.fillRect(-14, baseY - 18, 54, 5);
+      ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.26);
+      ctx.fillRect(-26, baseY - 28, 54, 3);
       ctx.restore();
       tracePolygon(ctx, [
         [-36, baseY - 4],
@@ -576,12 +638,12 @@ function drawHull(
         [38, baseY - 12],
         [34, baseY - 2],
       ]);
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 3;
       ctx.lineJoin = 'round';
       ctx.stroke();
 
-      drawRivetRow(ctx, -28, baseY - 10, 26, baseY - 10, 5, 1.9);
+      drawRivetRow(ctx, -28, baseY - 10, 26, baseY - 10, 5, 1.9, paint.decalTint || '#b3aca0');
       return {
         turretX: 4,
         turretY: baseY - 27,
@@ -596,23 +658,31 @@ function drawHull(
     }
 
     case 'hull_bastion': {
+      const trim = paint.trimColor || INK;
       // Twin smokestacks on back
-      drawSteelPlate(ctx, -45, baseY - 48, 9, 26, '#48413a', '#24201c', 3, 2.2, 0.16);
+      drawSteelPlate(ctx, -45, baseY - 48, 9, 26, '#48413a', '#24201c', 3, 2.2, 0.16, trim);
       // Rear boxy cargo plate
-      drawSteelPlate(ctx, -44, baseY - 34, 22, 24, paint.secondaryColor, shadeColor(paint.secondaryColor, -0.3), 4, 2.6, 0.16);
-      // Main chunky armored fortress hull
-      drawSteelPlate(ctx, -40, baseY - 38, 84, 38, paint.primaryColor, paint.secondaryColor, 10, 3.2, 0.3);
+      drawSteelPlate(ctx, -44, baseY - 34, 22, 24, paint.secondaryColor, shadeColor(paint.secondaryColor, -0.3), 4, 2.6, 0.16, trim);
+      // Main chunky armored fortress hull with clipped wear overlay
+      drawSteelPlate(ctx, -40, baseY - 38, 84, 38, paint.primaryColor, paint.secondaryColor, 10, 3.2, 0.3, trim);
+      ctx.save();
+      traceRoundRect(ctx, -39, baseY - 37, 82, 36, 9);
+      ctx.clip();
       drawWearOverlay(ctx, -40, baseY - 38, 84, 38, paint.wearLevel, seed);
+      // Decal accent stencil stripe
+      ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.28);
+      ctx.fillRect(-38, baseY - 29, 78, 4);
+      ctx.restore();
       // Upper rounded heavy turret dome
-      drawSteelPlate(ctx, -28, baseY - 52, 56, 24, shadeColor(paint.primaryColor, 0.08), paint.secondaryColor, 11, 3, 0.34);
+      drawSteelPlate(ctx, -28, baseY - 52, 56, 24, shadeColor(paint.primaryColor, 0.08), paint.secondaryColor, 11, 3, 0.34, trim);
       // Front hazard bumper band
-      drawHazardStripes(ctx, 26, baseY - 15, 16, 11, 5, paint.accentColor, '#1f1a15');
-      ctx.strokeStyle = INK;
+      drawHazardStripes(ctx, 26, baseY - 15, 16, 11, 5, paint.accentColor, trim);
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 2;
       ctx.strokeRect(26, baseY - 15, 16, 11);
       // Heavy bolts
-      drawRivetRow(ctx, -32, baseY - 30, 32, baseY - 30, 6, 2.1);
-      drawRivetRow(ctx, -32, baseY - 8, 22, baseY - 8, 4, 2.1);
+      drawRivetRow(ctx, -32, baseY - 30, 32, baseY - 30, 6, 2.1, paint.decalTint || '#b3aca0');
+      drawRivetRow(ctx, -32, baseY - 8, 22, baseY - 8, 4, 2.1, paint.decalTint || '#b3aca0');
       return {
         turretX: 12,
         turretY: baseY - 38,
@@ -627,13 +697,20 @@ function drawHull(
     }
 
     case 'hull_spike': {
+      const trim = paint.trimColor || INK;
       // Rear exhaust horn
-      drawSteelPlate(ctx, -42, baseY - 40, 10, 22, '#3d3731', '#1e1b18', 3, 2.2, 0.16);
-      // Aggressive curved armored carapace
-      drawSteelPlate(ctx, -38, baseY - 40, 78, 38, paint.primaryColor, paint.secondaryColor, 14, 3.2, 0.28);
+      drawSteelPlate(ctx, -42, baseY - 40, 10, 22, '#3d3731', '#1e1b18', 3, 2.2, 0.16, trim);
+      // Aggressive curved armored carapace with clipped wear overlay
+      drawSteelPlate(ctx, -38, baseY - 40, 78, 38, paint.primaryColor, paint.secondaryColor, 14, 3.2, 0.28, trim);
+      ctx.save();
+      traceRoundRect(ctx, -37, baseY - 39, 76, 36, 13);
+      ctx.clip();
       drawWearOverlay(ctx, -38, baseY - 40, 78, 38, paint.wearLevel, seed);
+      ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.22);
+      ctx.fillRect(-34, baseY - 31, 68, 4);
+      ctx.restore();
 
-      // Spiked steel dorsal crest (iconic from reference art!)
+      // Spiked steel dorsal crest
       const spikePts: Array<[number, number, number]> = [
         [-28, baseY - 38, -0.35],
         [-14, baseY - 41, -0.15],
@@ -651,7 +728,7 @@ function drawHull(
         ]);
         ctx.fillStyle = '#c8c4b8';
         ctx.fill();
-        ctx.strokeStyle = INK;
+        ctx.strokeStyle = trim;
         ctx.lineWidth = 2.4;
         ctx.lineJoin = 'round';
         ctx.stroke();
@@ -662,10 +739,10 @@ function drawHull(
       ctx.arc(-18, baseY - 18, 11, 0, Math.PI * 2);
       ctx.fillStyle = shadeColor(paint.secondaryColor, -0.15);
       ctx.fill();
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 2.2;
       ctx.stroke();
-      drawRivetRow(ctx, -30, baseY - 9, 24, baseY - 9, 5, 1.9);
+      drawRivetRow(ctx, -30, baseY - 9, 24, baseY - 9, 5, 1.9, paint.decalTint || '#b3aca0');
       return {
         turretX: 12,
         turretY: baseY - 30,
@@ -680,9 +757,10 @@ function drawHull(
     }
 
     case 'hull_dome': {
+      const trim = paint.trimColor || INK;
       // Twin antenna masts on rear
       ctx.save();
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 2.6;
       ctx.beginPath();
       ctx.moveTo(-26, baseY - 36);
@@ -698,7 +776,7 @@ function drawHull(
       ctx.restore();
 
       // Lower armored base skirt
-      drawSteelPlate(ctx, -40, baseY - 22, 82, 22, paint.secondaryColor, shadeColor(paint.secondaryColor, -0.32), 7, 3, 0.2);
+      drawSteelPlate(ctx, -40, baseY - 22, 82, 22, paint.secondaryColor, shadeColor(paint.secondaryColor, -0.32), 7, 3, 0.2, trim);
 
       // Rounded armored dome command shell
       ctx.save();
@@ -720,19 +798,20 @@ function drawHull(
       ctx.beginPath();
       ctx.arc(0, baseY - 20, 34, Math.PI, 0, false);
       ctx.closePath();
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 3.2;
       ctx.stroke();
 
-      drawRivetRow(ctx, -30, baseY - 12, 30, baseY - 12, 6, 2);
+      drawRivetRow(ctx, -30, baseY - 12, 30, baseY - 12, 6, 2, paint.decalTint || '#b3aca0');
       return {
         turretX: 16,
         turretY: baseY - 30,
         hatchX: -6,
         hatchY: baseY - 52,
-        emblemX: 2,
-        emblemY: baseY - 12,
-        emblemSize: p.emblemSize + 2,
+        // Placed cleanly on the upper dome flank instead of clipping the lower skirt edge
+        emblemX: -8,
+        emblemY: baseY - 34,
+        emblemSize: p.emblemSize,
         secondaryX: 36,
         secondaryY: baseY - 12,
       };
@@ -797,56 +876,95 @@ function drawPrimaryWeapon(
   recoil: number,
   muzzleFlash: number,
   paint: PaintScheme,
+  weaponHeat = 0,
+  timeSec = 0,
 ): void {
   const def = getPrimaryById(weaponId);
   const clampedAngle = Math.max(-1.05, Math.min(0.6, localAimAngle));
+  const heat = Math.max(0, Math.min(1, weaponHeat));
+  const trim = paint.trimColor || INK;
+  // Blend heat glow tint over barrels as weaponHeat climbs
+  const drawHeatTint = (x: number, y: number, w: number, h: number) => {
+    if (heat <= 0.18) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.72, (heat - 0.18) * 0.88);
+    ctx.fillStyle = heat > 0.72 ? '#ff3c1f' : '#ff8a24';
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  };
 
   ctx.save();
   ctx.translate(tx, ty);
   ctx.rotate(clampedAngle);
-  ctx.translate(-recoil, 0);
+  // Keep turret breech anchored on pivot; only barrels recoil backward!
 
   switch (weaponId) {
     case 'primary_howitzer': {
-      // Heavy bulbous riveted cannon barrel
-      drawSteelPlate(ctx, -10, -10, 26, 20, paint.secondaryColor, '#2b251f', 5, 2.8, 0.25);
-      drawSteelPlate(ctx, 12, -8, 28, 16, '#6f6c66', '#3d3a35', 3, 2.8, 0.34);
-      // Heavy flared muzzle brake ring
-      drawSteelPlate(ctx, 36, -11, 10, 22, '#56524b', '#2b2824', 3, 2.8, 0.35);
+      drawSteelPlate(ctx, -10, -10, 26, 20, paint.secondaryColor, '#2b251f', 5, 2.8, 0.25, trim);
+      ctx.save();
+      ctx.translate(-recoil, 0);
+      drawSteelPlate(ctx, 12, -8, 28, 16, '#6f6c66', '#3d3a35', 3, 2.8, 0.34, trim);
+      drawHeatTint(14, -7, 24, 14);
+      drawSteelPlate(ctx, 36, -11, 10, 22, '#56524b', '#2b2824', 3, 2.8, 0.35, trim);
+      drawHeatTint(37, -10, 8, 20);
       drawRivet(ctx, 18, 0, 1.8, '#e3ba5a');
       if (muzzleFlash > 0.05) {
         drawMuzzleFlash(ctx, 48, 0, 0.8 + muzzleFlash * 0.55, '#ff8e24');
       }
+      ctx.restore();
       break;
     }
     case 'primary_twin_mg': {
-      // Ammo drum box
-      drawSteelPlate(ctx, -10, -9, 20, 18, '#5b564e', '#302c27', 4, 2.5, 0.25);
+      const topFiring = Math.floor(timeSec * 22) % 2 === 0;
+      const topKick = muzzleFlash > 0.05 && topFiring ? recoil : recoil * 0.35;
+      const botKick = muzzleFlash > 0.05 && !topFiring ? recoil : recoil * 0.35;
+      // Anchored ammo drum box
+      drawSteelPlate(ctx, -10, -9, 20, 18, '#5b564e', '#302c27', 4, 2.5, 0.25, trim);
       drawHazardStripes(ctx, -6, 2, 12, 5, 3, paint.accentColor, '#1f1914');
-      // Twin stacked rapid barrels
-      drawSteelPlate(ctx, 8, -7.5, 38, 6.5, '#7e7d78', '#41403c', 2, 2.2, 0.32);
-      drawSteelPlate(ctx, 8, 1, 38, 6.5, '#72716d', '#383733', 2, 2.2, 0.28);
-      // Perforated barrel shroud
-      drawSteelPlate(ctx, 12, -9, 14, 18, '#4a4741', '#272420', 2, 2.2, 0.2);
-      if (muzzleFlash > 0.05) {
-        drawMuzzleFlash(ctx, 47, -4, 0.55 + muzzleFlash * 0.38, '#ffd447');
-        drawMuzzleFlash(ctx, 47, 4, 0.5 + muzzleFlash * 0.34, '#ffae30');
+      // Upper barrel (alternating recoil + flash)
+      ctx.save();
+      ctx.translate(-topKick, 0);
+      drawSteelPlate(ctx, 8, -7.5, 38, 6.5, '#7e7d78', '#41403c', 2, 2.2, 0.32, trim);
+      drawHeatTint(16, -6.8, 28, 5.2);
+      if (muzzleFlash > 0.05 && topFiring) {
+        drawMuzzleFlash(ctx, 47, -4, 0.62 + muzzleFlash * 0.42, '#ffd447');
       }
+      ctx.restore();
+      // Lower barrel
+      ctx.save();
+      ctx.translate(-botKick, 0);
+      drawSteelPlate(ctx, 8, 1, 38, 6.5, '#72716d', '#383733', 2, 2.2, 0.28, trim);
+      drawHeatTint(16, 1.8, 28, 5.2);
+      if (muzzleFlash > 0.05 && !topFiring) {
+        drawMuzzleFlash(ctx, 47, 4, 0.6 + muzzleFlash * 0.4, '#ffae30');
+      }
+      ctx.restore();
+      // Anchored perforated barrel shroud
+      drawSteelPlate(ctx, 12, -9, 14, 18, '#4a4741', '#272420', 2, 2.2, 0.2, trim);
       break;
     }
     case 'primary_railgun': {
-      // Capacitor breech
-      drawSteelPlate(ctx, -12, -11, 24, 22, '#3d4c59', '#212b33', 4, 2.8, 0.28);
-      // Dual long rail prongs
-      drawSteelPlate(ctx, 10, -8.5, 48, 6, '#90a3b0', '#485661', 2, 2.4, 0.4);
-      drawSteelPlate(ctx, 10, 2.5, 48, 6, '#90a3b0', '#485661', 2, 2.4, 0.32);
-      // Glowing cyan magnetic coil core
-      ctx.fillStyle = '#5ee8ff';
+      // Anchored capacitor breech
+      drawSteelPlate(ctx, -12, -11, 24, 22, '#3d4c59', '#212b33', 4, 2.8, 0.28, trim);
+      // Charge aura pulse around coil chamber
+      const pulse = 0.55 + Math.sin(timeSec * 12) * 0.35;
+      ctx.save();
+      ctx.strokeStyle = withAlpha('#6be7ff', 0.35 + pulse * 0.4);
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(30, 0, 12 + pulse * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      // Recoiling dual long rail prongs
+      ctx.save();
+      ctx.translate(-recoil, 0);
+      drawSteelPlate(ctx, 10, -8.5, 48, 6, '#90a3b0', '#485661', 2, 2.4, 0.4, trim);
+      drawSteelPlate(ctx, 10, 2.5, 48, 6, '#90a3b0', '#485661', 2, 2.4, 0.32, trim);
+      ctx.fillStyle = heat > 0.6 ? '#ff9f4d' : '#5ee8ff';
       ctx.fillRect(10, -2.5, 42, 5);
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 1;
       ctx.strokeRect(10, -2.5, 42, 5);
-      // Coil ribs
       for (const rx of [18, 28, 38, 48]) {
         ctx.fillStyle = '#25313b';
         ctx.fillRect(rx, -9, 3, 18);
@@ -854,16 +972,18 @@ function drawPrimaryWeapon(
       if (muzzleFlash > 0.05) {
         drawMuzzleFlash(ctx, 60, 0, 0.9 + muzzleFlash * 0.6, '#58eaff');
       }
+      ctx.restore();
       break;
     }
     case 'primary_mortar': {
-      // Thick upward-canted siege mortar tube
+      // Removed extra -0.28 double elevation; aims strictly along localAim!
+      drawSteelPlate(ctx, -10, -12, 22, 24, paint.secondaryColor, '#26201a', 5, 2.8, 0.22, trim);
       ctx.save();
-      ctx.rotate(-0.28);
-      drawSteelPlate(ctx, -10, -12, 22, 24, paint.secondaryColor, '#26201a', 5, 2.8, 0.22);
-      drawSteelPlate(ctx, 8, -13, 28, 26, '#696054', '#38322b', 4, 3, 0.3);
+      ctx.translate(-recoil, 0);
+      drawSteelPlate(ctx, 8, -13, 28, 26, '#696054', '#38322b', 4, 3, 0.3, trim);
+      drawHeatTint(10, -11, 22, 22);
       drawHazardStripes(ctx, 14, -12, 10, 24, 4, '#f2a43b', '#1c1712');
-      drawSteelPlate(ctx, 30, -15, 8, 30, '#4d463e', '#26211c', 3, 2.8, 0.35);
+      drawSteelPlate(ctx, 30, -15, 8, 30, '#4d463e', '#26211c', 3, 2.8, 0.35, trim);
       if (muzzleFlash > 0.05) {
         drawMuzzleFlash(ctx, 40, 0, 0.95 + muzzleFlash * 0.5, '#ff7726');
       }
@@ -871,24 +991,33 @@ function drawPrimaryWeapon(
       break;
     }
     case 'primary_plasma': {
-      // Rounded energy core housing
-      drawSteelPlate(ctx, -10, -11, 24, 22, '#3c5264', '#1f2e3b', 8, 2.8, 0.3);
-      drawSteelPlate(ctx, 12, -9, 26, 18, '#668196', '#334654', 5, 2.6, 0.34);
-      // Glowing plasma chamber window
+      // Anchored rounded energy core housing
+      drawSteelPlate(ctx, -10, -11, 24, 22, '#3c5264', '#1f2e3b', 8, 2.8, 0.3, trim);
+      const pulse = 0.5 + Math.sin(timeSec * 16) * 0.5;
+      ctx.save();
+      ctx.strokeStyle = withAlpha('#5cf5ff', 0.3 + pulse * 0.45);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(4, 0, 8.5 + pulse * 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(-recoil, 0);
+      drawSteelPlate(ctx, 12, -9, 26, 18, '#668196', '#334654', 5, 2.6, 0.34, trim);
       ctx.beginPath();
       ctx.arc(4, 0, 6.2, 0, Math.PI * 2);
-      ctx.fillStyle = '#6df7ff';
+      ctx.fillStyle = heat > 0.7 ? '#ff8b4a' : '#6df7ff';
       ctx.fill();
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = trim;
       ctx.lineWidth = 2;
       ctx.stroke();
-      // Emitter ring prongs
-      drawSteelPlate(ctx, 34, -12, 9, 24, '#304352', '#1a252e', 3, 2.6, 0.35);
+      drawSteelPlate(ctx, 34, -12, 9, 24, '#304352', '#1a252e', 3, 2.6, 0.35, trim);
       ctx.fillStyle = '#8efaff';
       ctx.fillRect(36, -6, 5, 12);
       if (muzzleFlash > 0.05) {
         drawMuzzleFlash(ctx, 46, 0, 0.78 + muzzleFlash * 0.45, '#53f3ff');
       }
+      ctx.restore();
       break;
     }
   }
@@ -898,7 +1027,7 @@ function drawPrimaryWeapon(
   ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
   ctx.fillStyle = paint.accentColor;
   ctx.fill();
-  ctx.strokeStyle = INK;
+  ctx.strokeStyle = trim;
   ctx.lineWidth = 2.4;
   ctx.stroke();
   drawRivet(ctx, 0, 0, 2.2, '#f5e8cc');
@@ -1085,45 +1214,39 @@ function drawSecondaryWeapon(
     }
 
     case 'secondary_hook': {
+      // Compact electromagnetic winch housing (real flying claw & tether cable drawn from live hook projectile!)
       drawSteelPlate(ctx, -10, -8, 22, 16, '#395c70', '#1f3542', 4, 2.4, 0.3);
-      const extend = active ? 92 + Math.sin(t * 24) * 10 : 18;
-      if (active) {
-        // Crackling energy cable
-        ctx.strokeStyle = '#73eeff';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(10, 0);
-        ctx.lineTo(extend, 0);
-        ctx.stroke();
+      ctx.fillStyle = active ? '#73eeff' : '#4fa6bd';
+      ctx.fillRect(4, -3, 6, 6);
+      // Stowed claw tip when idle
+      if (!active) {
+        ctx.save();
+        ctx.translate(16, 0);
+        tracePolygon(ctx, [
+          [-4, -6],
+          [8, -11],
+          [14, -5],
+          [6, -1.5],
+          [6, 1.5],
+          [14, 5],
+          [8, 11],
+          [-4, 6],
+        ]);
+        ctx.fillStyle = '#85a2b2';
+        ctx.fill();
         ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(10, 0);
-        ctx.lineTo(extend, 0);
+        ctx.lineWidth = 2.2;
+        ctx.lineJoin = 'round';
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.restore();
+      } else {
+        // Muzzle discharge halo while tether is deployed
+        ctx.strokeStyle = withAlpha('#73eeff', 0.65 + Math.sin(t * 28) * 0.25);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(13, 0, 7 + Math.sin(t * 24) * 2, -1.2, 1.2);
+        ctx.stroke();
       }
-      // Forged electromagnetic claw
-      ctx.save();
-      ctx.translate(extend, 0);
-      tracePolygon(ctx, [
-        [-4, -6],
-        [10, -14],
-        [18, -6],
-        [8, -2],
-        [8, 2],
-        [18, 6],
-        [10, 14],
-        [-4, 6],
-      ]);
-      ctx.fillStyle = active ? '#73eeff' : '#85a2b2';
-      ctx.fill();
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 2.4;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-      ctx.restore();
       break;
     }
   }
@@ -1138,6 +1261,7 @@ function drawShieldDome(
   ry: number,
   timeSec: number,
   shieldTimerMs = 0,
+  parryFlash = 0,
 ): void {
   const pulse = 0.72 + Math.sin(timeSec * 14) * 0.14;
   ctx.save();
@@ -1150,6 +1274,15 @@ function drawShieldDome(
     ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.ellipse(0, 0, rx + k * 28, ry + k * 24, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Perfect Parry dazzling golden-white flare ring
+  if (parryFlash > 0.05) {
+    ctx.strokeStyle = withAlpha('#fff28c', Math.min(1, parryFlash * 1.1));
+    ctx.lineWidth = 6 + parryFlash * 6;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx + (1 - parryFlash) * 26, ry + (1 - parryFlash) * 22, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -1196,16 +1329,26 @@ function drawShieldDome(
   ctx.restore();
 }
 
+function drawArchetypeForeground(
+  ctx: CanvasRenderingContext2D,
+  archetype: EnemyArchetype,
+): void {
+  if (archetype === 'shield_bruiser') {
+    // Anchored heavy bolted front riot shield slab rendered cleanly in foreground covering fender & wheels
+    drawSteelPlate(ctx, 26, -40, 14, 10, '#44464a', '#242629', 2, 2.2, 0.2);
+    drawSteelPlate(ctx, 37, -64, 15, 58, '#7d8186', '#35383c', 4, 3, 0.38);
+    drawHazardStripes(ctx, 39, -52, 11, 34, 4, '#ff7d2e', '#1e1915');
+    drawRivet(ctx, 44.5, -58, 1.8, '#e3ba5a');
+    drawRivet(ctx, 44.5, -12, 1.8, '#e3ba5a');
+  }
+}
+
 function drawArchetypeBadge(
   ctx: CanvasRenderingContext2D,
   archetype: EnemyArchetype,
   paint: PaintScheme,
 ): void {
-  if (archetype === 'shield_bruiser') {
-    // Heavy bolted front riot shield slab
-    drawSteelPlate(ctx, 36, -60, 14, 48, '#73767a', '#35383c', 4, 2.8, 0.35);
-    drawHazardStripes(ctx, 38, -50, 10, 28, 4, '#ff7d2e', '#1e1915');
-  } else if (archetype === 'saw_roller') {
+  if (archetype === 'saw_roller') {
     drawHazardStripes(ctx, 22, -24, 18, 8, 3, '#ff6830', '#1d1612');
   } else if (archetype === 'plasma_drone') {
     ctx.save();
@@ -1219,63 +1362,24 @@ function drawArchetypeBadge(
   void paint;
 }
 
-export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawState): void {
-  const paint = getPaintById(state.blueprint.paintId);
-  const pilot = getPilotById(state.blueprint.pilotId);
-  const scale = state.scale ?? 1;
-  const hpRatio = Math.max(0, Math.min(1, state.hpRatio ?? 1));
-  const seed = state.blueprint.id.length * 13 + state.blueprint.name.length * 7;
-
-  ctx.save();
-  ctx.translate(state.cx, state.bottomY);
-  ctx.scale(scale, scale);
-
-  // Overcharge golden aura behind vehicle
-  if (state.overcharge) {
-    ctx.save();
-    ctx.globalAlpha = 0.28 + Math.sin(state.timeSec * 16) * 0.1;
-    ctx.fillStyle = '#ffbf3b';
-    ctx.beginPath();
-    ctx.ellipse(0, -40, 62, 46, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Flip/tilt around vehicle center
-  const tilt = (state.tiltAngle ?? 0) + (state.flipped ? Math.PI * 0.88 * state.facing : 0);
-  if (Math.abs(tilt) > 0.005) {
-    ctx.translate(0, -34);
-    ctx.rotate(tilt);
-    ctx.translate(0, 34);
-  }
-
-  // Mirror horizontally for facing === -1
-  ctx.save();
-  ctx.scale(state.facing, 1);
-
-  // Subtle dash speed lines
-  if (state.dashing) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 224, 130, 0.75)';
-    ctx.lineWidth = 2.8;
-    for (const ly of [-52, -34, -18]) {
-      ctx.beginPath();
-      ctx.moveTo(-52, ly);
-      ctx.lineTo(-82 - Math.sin(state.timeSec * 30 + ly) * 10, ly);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // 1) Dynamic Chassis / Wheels / Treads / Legs / Jets
+function renderVehicleRig(
+  ctx: CanvasRenderingContext2D,
+  state: VehicleDrawState,
+  paint: PaintScheme,
+  pilot: PilotDef,
+  seed: number,
+  hpRatio: number,
+): void {
+  // 1) Dynamic Chassis / Wheels / Treads / Legs / Jets (wheelAngle * facing aligns world rolling!)
   const chassisTopY = drawChassis(
     ctx,
     state.blueprint.chassisId,
     paint,
-    state.wheelAngle ?? 0,
+    (state.wheelAngle ?? 0) * state.facing,
     state.legPhase ?? 0,
     state.timeSec,
     state.grounded ?? true,
+    state.groundDist ?? 0,
   );
 
   // 2) Armor Hull
@@ -1293,7 +1397,7 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     );
   }
 
-  // 4) Enemy archetype visual tag
+  // 4) Enemy archetype background tag
   if (state.archetype) {
     drawArchetypeBadge(ctx, state.archetype, paint);
   }
@@ -1306,8 +1410,8 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
   if (state.facing === -1) {
     localAim = Math.PI - localAim;
   }
-  while (localAim > Math.PI) localAim -= Math.PI * 2;
-  while (localAim < -Math.PI) localAim += Math.PI * 2;
+  // O(1) angle normalization
+  localAim = Math.atan2(Math.sin(localAim), Math.cos(localAim));
 
   drawPrimaryWeapon(
     ctx,
@@ -1318,6 +1422,8 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     state.recoilOffset ?? 0,
     state.muzzleFlash ?? 0,
     paint,
+    state.weaponHeat ?? 0,
+    state.timeSec,
   );
 
   // 7) Secondary close-combat weapon
@@ -1329,9 +1435,14 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     state,
   );
 
-  // 8) Progressive HP damage cracks & burning flames
+  // 8) Foreground enemy attachments (shield_bruiser riot shield in front!)
+  if (state.archetype) {
+    drawArchetypeForeground(ctx, state.archetype);
+  }
+
+  // 9) Progressive HP damage cracks & burning flames
   if (hpRatio < 0.72) {
-    drawDamageCracks(ctx, -10, chassisTopY - 22, 16, 1 - hpRatio, seed);
+    drawDamageCracks(ctx, -10, chassisTopY - 22, 16, 1 - hpRatio, seed, true);
   }
   if (hpRatio < 0.45 || state.burning) {
     const fH = 14 + Math.sin(state.timeSec * 24) * 5;
@@ -1347,17 +1458,6 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.moveTo(-21, chassisTopY - 30);
     ctx.quadraticCurveTo(-18, chassisTopY - 30 - fH * 0.55, -15, chassisTopY - 30);
     ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 9) Hit flash bright cream-white pulse
-  if ((state.hitFlash ?? 0) > 0.08) {
-    ctx.save();
-    ctx.globalAlpha = Math.min(0.65, (state.hitFlash ?? 0) * 0.75);
-    ctx.fillStyle = '#fff7df';
-    ctx.beginPath();
-    ctx.ellipse(0, chassisTopY - 12, 48, 36, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1383,12 +1483,99 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.setLineDash([]);
     ctx.restore();
   }
+}
+
+export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawState): void {
+  const paint = getPaintById(state.blueprint.paintId);
+  const pilot = getPilotById(state.blueprint.pilotId);
+  const scale = state.scale ?? 1;
+  const hpRatio = Math.max(0, Math.min(1, state.hpRatio ?? 1));
+  const seed = state.blueprint.id.length * 13 + state.blueprint.name.length * 7;
+  const squash = Math.max(0, Math.min(1, state.landingSquash ?? 0));
+
+  ctx.save();
+  ctx.translate(state.cx, state.bottomY);
+  ctx.scale(scale, scale);
+
+  // Overcharge golden aura behind vehicle (never upside-down!)
+  if (state.overcharge) {
+    ctx.save();
+    ctx.globalAlpha = 0.28 + Math.sin(state.timeSec * 16) * 0.1;
+    ctx.fillStyle = '#ffbf3b';
+    ctx.beginPath();
+    ctx.ellipse(0, -40, 62, 46, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Independent save/restore isolates body tiltAngle & landingSquash so HUD/stars/shield stay upright!
+  ctx.save();
+  if (squash > 0.01) {
+    ctx.scale(1 + squash * 0.14, 1 - squash * 0.16);
+  }
+  const tilt = state.tiltAngle ?? 0;
+  if (Math.abs(tilt) > 0.005) {
+    ctx.translate(0, -34);
+    ctx.rotate(tilt);
+    ctx.translate(0, 34);
+  }
+
+  // Mirror horizontally for facing === -1
+  ctx.save();
+  ctx.scale(state.facing, 1);
+
+  // Subtle dash speed lines
+  if (state.dashing) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 224, 130, 0.75)';
+    ctx.lineWidth = 2.8;
+    for (const ly of [-52, -34, -18]) {
+      ctx.beginPath();
+      ctx.moveTo(-52, ly);
+      ctx.lineTo(-82 - Math.sin(state.timeSec * 30 + ly) * 10, ly);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  renderVehicleRig(ctx, state, paint, pilot, seed, hpRatio);
+
+  // Contour-hugging pure white hit flash using offscreen silhouette mask (browser-safe, skips gracefully in Node)
+  if ((state.hitFlash ?? 0) > 0.08) {
+    const scratch = getHitFlashScratch();
+    if (scratch) {
+      const sctx = scratch.getContext('2d');
+      if (sctx) {
+        sctx.clearRect(0, 0, scratch.width, scratch.height);
+        sctx.save();
+        sctx.translate(92, 132);
+        // Preserve state.facing so aimAngle, wheelAngle & emblem counter-flip match the real rig!
+        renderVehicleRig(sctx, { ...state, hitFlash: 0, highlightSlot: null }, paint, pilot, seed, hpRatio);
+        sctx.globalCompositeOperation = 'source-in';
+        sctx.fillStyle = '#fffef2';
+        sctx.fillRect(-92, -132, scratch.width, scratch.height);
+        sctx.restore();
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.86, (state.hitFlash ?? 0) * 0.9);
+        ctx.drawImage(scratch, -92, -132);
+        ctx.restore();
+      }
+    } else {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.65, (state.hitFlash ?? 0) * 0.75);
+      ctx.fillStyle = '#fffef2';
+      traceRoundRect(ctx, -40, -58, 84, 52, 12);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
 
   ctx.restore(); // unmirror
+  ctx.restore(); // untilt/unsquash
 
-  // Rapid-fire chevron badge indicator
+  // Rapid-fire chevron badge indicator (always upright above vehicle)
   if (state.rapidFire) {
-    const ry = -84 + Math.sin(state.timeSec * 12) * 3;
+    const ry = -96 + Math.sin(state.timeSec * 12) * 3;
     ctx.save();
     ctx.strokeStyle = '#5ee8ff';
     ctx.lineWidth = 2.8;
@@ -1402,27 +1589,36 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.restore();
   }
 
-  // Dizzy stun stars when flipped or stunned
+  // Dizzy stun stars when flipped or stunned (always upright!)
   if (state.flipped || state.stunned) {
     ctx.save();
     for (let i = 0; i < 3; i++) {
       const a = state.timeSec * 6 + (i * Math.PI * 2) / 3;
-      const sx = Math.cos(a) * 24;
-      const sy = -78 + Math.sin(a) * 6;
+      const sx = Math.cos(a) * 26;
+      const sy = -94 + Math.sin(a) * 6;
       ctx.fillStyle = '#ffe052';
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(sx, sy, 4.2, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 4.4, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  // Energy shield hexagonal dome (drawn un-mirrored around center)
-  if (state.shielding) {
-    drawShieldDome(ctx, 0, -38, 66, 54, state.timeSec, state.shieldTimerMs);
+  // Energy shield hexagonal dome (always upright & centered!)
+  if (state.shielding || (state.shieldParryFlash ?? 0) > 0.05) {
+    drawShieldDome(
+      ctx,
+      0,
+      -42,
+      68,
+      56,
+      state.timeSec,
+      state.shieldTimerMs,
+      state.shieldParryFlash ?? 0,
+    );
   }
 
   ctx.restore();
@@ -1432,6 +1628,8 @@ export function drawEntityVehicle(
   ctx: CanvasRenderingContext2D,
   entity: EntitySnapshot,
   timeSec: number,
+  groundDist = 0,
+  victory = false,
 ): void {
   if (!entity.alive) return;
   const cx = entity.x;
@@ -1452,6 +1650,9 @@ export function drawEntityVehicle(
     meleeAngle: entity.meleeAngle,
     hpRatio: entity.maxHp > 0 ? entity.hp / entity.maxHp : 0,
     hitFlash: entity.hitFlash,
+    weaponHeat: entity.weaponHeat ?? 0,
+    landingSquash: entity.landingSquash ?? 0,
+    shieldParryFlash: entity.shieldParryFlash ?? 0,
     shielding: entity.flags.shielding,
     shieldTimerMs: entity.flags.shieldTimerMs,
     flipped: entity.flags.flipped,
@@ -1461,6 +1662,8 @@ export function drawEntityVehicle(
     rapidFire: entity.flags.rapidFireTimerMs > 0,
     dashing: entity.flags.dashing,
     grounded: entity.flags.grounded,
+    groundDist,
+    victory,
     vx: entity.vx,
     vy: entity.vy,
     timeSec,
@@ -1503,12 +1706,111 @@ function drawWeakPointReticle(
   ctx.restore();
 }
 
+function getBossLaserSpec(boss: BossSnapshot): {
+  originX: number;
+  originY: number;
+  angle: number;
+  length: number;
+} {
+  const originX = boss.x + boss.facing * (boss.width * 0.3);
+  const originY = boss.y + boss.height * 0.38;
+  const startAngle = boss.facing === -1 ? Math.PI + 0.55 : -0.55;
+  const endAngle = boss.facing === -1 ? Math.PI - 0.35 : 0.35;
+  const angle =
+    boss.laserAngle !== undefined
+      ? boss.laserAngle
+      : startAngle + (endAngle - startAngle) * boss.attackProgress;
+  const length = boss.laserLength !== undefined ? boss.laserLength : 780;
+  return { originX, originY, angle, length };
+}
+
+/**
+ * Foreground boss laser sweep beam (drawn AFTER combatants so beam sweeps crisply in front!).
+ */
+export function drawBossLaserOverlay(
+  ctx: CanvasRenderingContext2D,
+  boss: BossSnapshot,
+  groundY: number,
+  timeSec: number,
+): void {
+  if (!boss.alive || boss.attackState !== 'laser_sweep') return;
+  const { originX, originY, angle, length } = getBossLaserSpec(boss);
+  const beamColor = boss.id === 'dome_overlord' ? '#5ef2ff' : '#ff7726';
+  const thickness = 20 + Math.sin(timeSec * 42) * 5;
+
+  // Clip ray visually at ground line if pointing downward into deck
+  let effLen = length;
+  const sinA = Math.sin(angle);
+  if (sinA > 0.02) {
+    const hitT = (groundY - originY) / sinA;
+    if (hitT > 0 && hitT < effLen) {
+      effLen = hitT;
+    }
+  }
+  const endX = originX + Math.cos(angle) * effLen;
+  const endY = originY + Math.sin(angle) * effLen;
+
+  ctx.save();
+  ctx.translate(originX, originY);
+  ctx.rotate(angle);
+
+  const grad = ctx.createLinearGradient(0, -thickness, 0, thickness);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.26, beamColor);
+  grad.addColorStop(0.5, '#fffde6');
+  grad.addColorStop(0.74, beamColor);
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, -thickness, effLen, thickness * 2);
+
+  // Hot white plasma core stripe
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, -thickness * 0.24, effLen, thickness * 0.48);
+
+  // Source charging flare orb
+  ctx.beginPath();
+  ctx.arc(0, 0, thickness * 0.92, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff9d1';
+  ctx.fill();
+  ctx.strokeStyle = beamColor;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.restore();
+
+  // Scorching ground/endpoint impact sparks
+  ctx.save();
+  ctx.translate(endX, endY);
+  ctx.fillStyle = beamColor;
+  ctx.beginPath();
+  ctx.arc(0, 0, 18 + Math.sin(timeSec * 36) * 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fffdf0';
+  ctx.beginPath();
+  ctx.arc(0, 0, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffe97d';
+  ctx.lineWidth = 2.6;
+  for (let i = 0; i < 6; i++) {
+    const a = timeSec * 18 + (i * Math.PI * 2) / 6;
+    const len = 18 + ((i * 11) % 16);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 6, Math.sin(a) * 6);
+    ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawBoss(
   ctx: CanvasRenderingContext2D,
   boss: BossSnapshot,
   timeSec: number,
+  groundY = 604,
 ): void {
-  if (!boss.alive) return;
+  const deathProgress = Math.max(0, Math.min(1, boss.deathProgress ?? 0));
+  if (!boss.alive && deathProgress <= 0) return;
+  const dying = !boss.alive || deathProgress > 0;
+
   const cx = boss.x;
   const bottomY = boss.y + boss.height;
   const hw = boss.width * 0.5;
@@ -1516,43 +1818,133 @@ export function drawBoss(
   const hpRatio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
   const isOverdrive = boss.phase >= 3 || hpRatio < 0.35;
   const telegraphGlow =
-    boss.attackState === 'telegraph' || boss.attackState === 'laser_sweep'
+    !dying && (boss.attackState === 'telegraph' || boss.attackState === 'laser_sweep')
       ? 0.65 + Math.sin(timeSec * 28) * 0.35
       : 0;
+  const hoverOffset = boss.id === 'dome_overlord' ? (dying ? Math.sin(timeSec * 22) * 3 : Math.sin(timeSec * 4.5) * 8) : 0;
+  const bodyMotion =
+    boss.id === 'dome_overlord'
+      ? hoverOffset
+      : boss.attackState === 'charge'
+        ? Math.sin(timeSec * 36) * 4
+        : Math.sin(timeSec * 3.5) * 3;
 
   ctx.save();
-  ctx.translate(cx, bottomY);
+  const deathShakeX = dying ? Math.sin(timeSec * 65) * (5 + deathProgress * 7) : 0;
+  const deathShakeY = dying ? Math.cos(timeSec * 58) * (3 + deathProgress * 4) + deathProgress * 18 : 0;
+  ctx.translate(cx + deathShakeX, bottomY + deathShakeY);
 
   // Ground menacing shadow
   ctx.fillStyle = 'rgba(10, 8, 6, 0.45)';
   ctx.beginPath();
-  ctx.ellipse(0, 2, hw * 1.05, 14, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 2 - deathShakeY, hw * 1.05, 14, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Boss laser sweep beam visual (in world direction before mirror!)
-  if (boss.attackState === 'laser_sweep') {
+  // 5 Distinct attack telegraphs in world space!
+  if (!dying && boss.attackState === 'telegraph' && boss.pendingAttack) {
+    const pulse = 0.55 + Math.sin(timeSec * 26) * 0.4;
     ctx.save();
-    const beamY = -h * 0.58;
-    const beamLen = 960;
-    const dir = boss.facing;
-    const thickness = 26 + Math.sin(timeSec * 40) * 6;
-    const grad = ctx.createLinearGradient(0, beamY - thickness, 0, beamY + thickness);
-    const beamColor = boss.id === 'dome_overlord' ? '#5ef2ff' : '#ff7726';
-    grad.addColorStop(0, 'rgba(255,255,255,0)');
-    grad.addColorStop(0.28, beamColor);
-    grad.addColorStop(0.5, '#fffbe0');
-    grad.addColorStop(0.72, beamColor);
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(dir === 1 ? hw * 0.35 : -hw * 0.35 - beamLen, beamY - thickness, beamLen, thickness * 2);
+    switch (boss.pendingAttack) {
+      case 'charge': {
+        // Bold crimson ground arrow runway across charge path
+        const dir = boss.facing;
+        const len = 360;
+        ctx.fillStyle = withAlpha('#ff3b24', 0.22 + pulse * 0.16);
+        ctx.fillRect(dir === 1 ? hw * 0.4 : -hw * 0.4 - len, -22, len, 22);
+        ctx.strokeStyle = withAlpha('#ffdf5e', 0.85 * pulse);
+        ctx.lineWidth = 4;
+        for (let i = 0; i < 4; i++) {
+          const ax = dir * (hw * 0.55 + i * 74 + ((timeSec * 160) % 74));
+          ctx.beginPath();
+          ctx.moveTo(ax - dir * 16, -19);
+          ctx.lineTo(ax + dir * 12, -11);
+          ctx.lineTo(ax - dir * 16, -3);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'laser_sweep': {
+        // Thin crimson targeting sightline + glowing charging core orb
+        const spec = getBossLaserSpec(boss);
+        const startAngle = boss.facing === -1 ? Math.PI + 0.55 : -0.55;
+        const ox = spec.originX - cx;
+        const oy = spec.originY - bottomY;
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(startAngle);
+        ctx.strokeStyle = withAlpha('#ff3824', 0.65 + pulse * 0.35);
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(spec.length, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12 + pulse * 10, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(boss.accentColor, 0.85);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 6 + pulse * 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+      }
+      case 'slam': {
+        // Expanding crimson danger impact zone on ground
+        ctx.fillStyle = withAlpha('#ff3b24', 0.25 + pulse * 0.2);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, hw * 1.65, 20, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha('#ffdf5e', 0.9 * pulse);
+        ctx.lineWidth = 4;
+        ctx.setLineDash([10, 8]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        break;
+      }
+      case 'barrage': {
+        // Pulsing red lock flash on boss cannon muzzle
+        const mx = boss.facing * hw * 0.42;
+        const my = -h * 0.66 + bodyMotion;
+        ctx.strokeStyle = withAlpha('#ff3824', pulse);
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 20 + pulse * 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffdf5e';
+        ctx.beginPath();
+        ctx.arc(mx, my, 7 + pulse * 4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'summon': {
+        // Vertical orbital drop beacon pillars on spawn coordinates
+        for (const offset of [140, 230]) {
+          const sx = boss.facing * offset;
+          const beam = ctx.createLinearGradient(sx, 0, sx, -420);
+          beam.addColorStop(0, withAlpha(boss.accentColor, 0.48 * pulse));
+          beam.addColorStop(1, withAlpha(boss.accentColor, 0));
+          ctx.fillStyle = beam;
+          ctx.fillRect(sx - 28, -420, 56, 420);
+          ctx.strokeStyle = withAlpha('#fff2a6', 0.75 * pulse);
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.ellipse(sx, 0, 28, 8, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        break;
+      }
+    }
     ctx.restore();
-  } else if (boss.attackState === 'slam') {
+  } else if (!dying && boss.attackState === 'slam') {
     const pulse = 0.5 + 0.5 * Math.sin(timeSec * 28);
     ctx.save();
     ctx.strokeStyle = withAlpha('#ffae38', 0.65 * pulse);
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.ellipse(0, 0, hw * (1.0 + boss.attackProgress * 0.9), 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, Math.max(0, groundY - bottomY), hw * (1.0 + boss.attackProgress * 0.9), 18, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -1560,11 +1952,12 @@ export function drawBoss(
   ctx.save();
   ctx.scale(boss.facing, 1);
 
-  const bob =
-    boss.attackState === 'charge'
-      ? Math.sin(timeSec * 36) * 4
-      : Math.sin(timeSec * 3.5) * 3;
-  const wheelSpin = timeSec * (boss.attackState === 'charge' ? 8 : 2.5);
+  if (dying) {
+    ctx.rotate(-0.08 * deathProgress);
+  }
+
+  const bob = bodyMotion;
+  const wheelSpin = dying ? 0 : timeSec * (boss.attackState === 'charge' ? 8 : 2.5);
 
   if (boss.id === 'iron_jaw') {
     // Giant rear tread + massive front crushing saw roller
@@ -1715,8 +2108,8 @@ export function drawBoss(
     ctx.fillStyle = isOverdrive ? '#ff461e' : '#ffdf6b';
     ctx.fillRect(6, -h + 12 + bob, 22, 7);
   } else {
-    // dome_overlord: hovering storm fortress citadel!
-    const hover = Math.sin(timeSec * 4.5) * 8;
+    // dome_overlord: hovering storm fortress citadel (synced hoverOffset!)
+    const hover = hoverOffset;
     // Vectored turbine hover plumes underneath
     for (const tx of [-hw * 0.56, 0, hw * 0.56]) {
       const fh = 26 + Math.sin(timeSec * 26 + tx) * 9;
@@ -1790,16 +2183,34 @@ export function drawBoss(
     drawRivetRow(ctx, -hw * 0.75, -h * 0.32 + hover, hw * 0.2, -h * 0.32 + hover, 6, 2.8);
   }
 
-  // Phase 2/3 damage cracks & glowing seam fractures
-  if (boss.phase >= 2 || hpRatio < 0.65) {
-    drawDamageCracks(ctx, -18, -h * 0.52 + bob, 36, Math.min(1, 1 - hpRatio + 0.2), boss.phase * 17);
+  // Phase 2/3 damage cracks & glowing seam fractures (synced with bodyMotion/hover!)
+  if (dying || boss.phase >= 2 || hpRatio < 0.65) {
+    drawDamageCracks(ctx, -18, -h * 0.52 + bodyMotion, dying ? 48 : 36, dying ? 1 : Math.min(1, 1 - hpRatio + 0.2), boss.phase * 17, true);
   }
-  if (isOverdrive) {
+  if (isOverdrive && !dying) {
     ctx.save();
     ctx.strokeStyle = withAlpha(boss.accentColor, 0.55 + Math.sin(timeSec * 24) * 0.3);
     ctx.lineWidth = 5;
-    traceRoundRect(ctx, -hw * 0.88, -h + 10 + bob, hw * 1.76, h - 14, 18);
+    traceRoundRect(ctx, -hw * 0.88, -h + 10 + bodyMotion, hw * 1.76, h - 14, 18);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Dying chain-explosion internal flare cores across wreckage during 1.5s deathProgress!
+  if (dying) {
+    ctx.save();
+    const coreCount = 3 + Math.floor(deathProgress * 3);
+    for (let i = 0; i < coreCount; i++) {
+      const flick = Math.sin(timeSec * 28 + i * 2.7);
+      if (flick < -0.25) continue;
+      const fx = Math.sin(i * 4.3 + Math.floor(timeSec * 8)) * hw * 0.55;
+      const fy = -h * (0.28 + (i % 3) * 0.22) + bodyMotion;
+      const fr = 16 + flick * 12 + deathProgress * 10;
+      ctx.fillStyle = i % 2 === 0 ? '#ff6d1f' : '#fff59c';
+      ctx.beginPath();
+      ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -1810,7 +2221,7 @@ export function drawBoss(
     ctx.strokeStyle = '#ffdf4d';
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.ellipse(0, -h * 0.5, hw * 1.08, h * 0.56, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -h * 0.5 + bodyMotion, hw * 1.08, h * 0.56, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -1818,18 +2229,26 @@ export function drawBoss(
   // Hit flash bright overlay
   if (boss.hitFlash > 0.08) {
     ctx.save();
-    ctx.globalAlpha = Math.min(0.6, boss.hitFlash * 0.7);
-    ctx.fillStyle = '#fff5dc';
+    ctx.globalAlpha = Math.min(0.65, boss.hitFlash * 0.72);
+    ctx.fillStyle = '#fffef2';
     ctx.beginPath();
-    ctx.ellipse(0, -h * 0.5, hw * 0.96, h * 0.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -h * 0.5 + bodyMotion, hw * 0.96, h * 0.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
   ctx.restore(); // unmirror
 
-  // Glowing weak point reticle (using snapshot absolute coordinates!)
-  drawWeakPointReticle(ctx, boss.weakPointX - cx, boss.weakPointY - bottomY, boss.weakPointExposed, timeSec);
+  // Glowing weak point reticle (synced with dome_overlord hoverOffset!)
+  if (!dying) {
+    drawWeakPointReticle(
+      ctx,
+      boss.weakPointX - cx,
+      boss.weakPointY - bottomY + hoverOffset,
+      boss.weakPointExposed,
+      timeSec,
+    );
+  }
 
   ctx.restore();
 }

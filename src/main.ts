@@ -10,9 +10,10 @@ import {
   PVE_STAGES,
   cloneBlueprint,
   defaultStorage,
+  extractRoomCode,
   isPartUnlockedByContext,
-  normalizeRoomCode,
   type AiDifficulty,
+  type AudioEventType,
   type BgmTrackId,
   type EmblemConfig,
   type GameConfig,
@@ -30,7 +31,6 @@ import {
 import { BattleHudView } from '@ui/battleHud';
 import { EmblemEditorView } from '@ui/emblemEditor';
 import { GarageView } from '@ui/garageView';
-import { UI_ICONS } from '@ui/icons';
 import { InputManager } from '@ui/input';
 import { ModeSelectView } from '@ui/modeSelectView';
 import '@ui/styles.css';
@@ -42,6 +42,8 @@ const ART_PRELOAD_URLS = [
   '/assets/art/bg-foundry.png',
   '/assets/art/bg-fortress.png',
   '/assets/art/bg-arena.png',
+  '/assets/art/bg-arena-furnace.png',
+  '/assets/art/bg-arena-dock.png',
 ];
 
 const ROUTE_TITLES: Record<ScreenRoute, string> = {
@@ -80,37 +82,6 @@ function clearRoomQueryParam(): void {
   }
 }
 
-function createModeHub(
-  onPve: () => void,
-  onPvp: () => void,
-  onBack: () => void,
-): HTMLElement {
-  const el = document.createElement('div');
-  el.className = 'screen-layer screen-shell';
-  el.innerHTML = `
-    <header class="top-bar">
-      <button type="button" class="bm-btn bm-btn--sm" data-back>${UI_ICONS.back()}<span>返回</span></button>
-      <h1 class="top-bar__title">选择模式</h1>
-    </header>
-    <main class="mode-hub">
-      <div class="mode-hub__grid">
-        <button type="button" class="steel-panel mode-hub__card" data-pve>
-          ${UI_ICONS.swords()}
-          <span class="dialog-title">PVE 闯关</span>
-        </button>
-        <button type="button" class="steel-panel mode-hub__card" data-pvp>
-          ${UI_ICONS.arena()}
-          <span class="dialog-title">PVP 擂台</span>
-        </button>
-      </div>
-    </main>
-  `;
-  el.querySelector('[data-back]')!.addEventListener('click', onBack);
-  el.querySelector('[data-pve]')!.addEventListener('click', onPve);
-  el.querySelector('[data-pvp]')!.addEventListener('click', onPvp);
-  return el;
-}
-
 function bootstrap(): void {
   const root = document.getElementById('app');
   if (!root) return;
@@ -142,11 +113,14 @@ function bootstrap(): void {
   renderer.init(battleCanvas);
 
   let currentRoute: ScreenRoute = 'title';
+  let garageReturnRoute: ScreenRoute = 'title';
   let emblemReturnRoute: ScreenRoute = 'garage';
+  let pendingEmblemTarget: VehicleBlueprint | null = null;
   let lastBgmTrack: BgmTrackId | null = null;
   let activeConfig: GameConfig | null = null;
   let isLocal2P = false;
   let isOnlineMatch = false;
+  let rematchRequested = false;
   let onlineSeat: OnlineSeat | null = null;
   let onlineMenuOpen = false;
   let onlinePingMs: number | null = null;
@@ -155,9 +129,10 @@ function bootstrap(): void {
   let bossBgmActivated = false;
   let uiEventSeq = 1;
 
-  const playUiSfx = (type: 'ui_click' | 'ui_equip' | 'ui_unlock') => {
+  const playSfx = (type: AudioEventType) => {
     audio.play({ id: uiEventSeq++, type });
   };
+  const playUiSfx = (type: 'ui_click' | 'ui_equip' | 'ui_unlock') => playSfx(type);
 
   const setBgm = (track: BgmTrackId) => {
     if (lastBgmTrack === track) return;
@@ -169,17 +144,38 @@ function bootstrap(): void {
     const nextMuted = audio.toggleMute();
     save = defaultStorage.setMuted(nextMuted);
     titleView.updateState({ muted: nextMuted });
-    garageView?.updateSave(save, nextMuted);
+    garageView?.updateMute(nextMuted);
     emblemView?.updateMute(nextMuted);
-    stageSelectView?.updateSave(save, nextMuted);
-    arenaSelectView?.updateSave(save, nextMuted);
+    stageSelectView?.updateMute(nextMuted);
+    arenaSelectView?.updateMute(nextMuted);
     battleHud.setMuted(nextMuted);
+  };
+
+  const updateVolumes = (bgmVolume: number, sfxVolume: number) => {
+    audio.setVolumes(bgmVolume, sfxVolume);
+    save = defaultStorage.setVolumes(bgmVolume, sfxVolume);
+    titleView.updateState({ bgmVolume: save.bgmVolume, sfxVolume: save.sfxVolume });
+    battleHud.setVolumes(save.bgmVolume, save.sfxVolume);
   };
 
   const syncSandbox = (enabled: boolean): SaveData => {
     save = defaultStorage.setSandboxAllUnlocked(enabled);
     titleView.updateState({ sandboxAllUnlocked: enabled });
     return save;
+  };
+
+  const syncTitleProgress = () => {
+    titleView.updateState({
+      scrap: save.scrap,
+      muted: audio.isMuted(),
+      sandboxAllUnlocked: save.sandboxAllUnlocked,
+      bgmVolume: save.bgmVolume,
+      sfxVolume: save.sfxVolume,
+      clearedStageCount: save.clearedStageIds.length,
+      pvpRecord: save.pvpRecord,
+      leftBlueprint: defaultStorage.getActiveBlueprint(),
+      rightBlueprint: defaultStorage.getP2Blueprint(),
+    });
   };
 
   const onlineClient = new OnlineClient({
@@ -192,8 +188,35 @@ function bootstrap(): void {
         arenaSelectView?.setOnlineState({ connecting: false });
       }
     },
-    onError: (_code, message) => {
+    onError: (code, message) => {
+      if (code === 'ROOM_NOT_FOUND' || code === 'ROOM_FULL' || code === 'INVALID_CODE' || code === 'CONNECT_FAILED') {
+        clearRoomQueryParam();
+      }
       arenaSelectView?.setOnlineState({ connecting: false, statusText: message, isError: true });
+    },
+    onRoomClosed: (_reason, message) => {
+      clearRoomQueryParam();
+      lastRoom = null;
+      rematchRequested = false;
+      if (currentRoute === 'result') {
+        battleHud.updateOnlineRematchState(null, onlineSeat);
+        return;
+      }
+      if (isOnlineMatch) {
+        battleHud.closePause();
+        battleHud.closeResult();
+        isOnlineMatch = false;
+        onlineMenuOpen = false;
+        navigate('arena_select');
+        arenaSelectView?.enterOnlineMode();
+      }
+      arenaSelectView?.setOnlineState({
+        room: null,
+        seat: null,
+        connecting: false,
+        statusText: message || '房间已关闭',
+        isError: true,
+      });
     },
     onPingUpdate: (ms) => {
       onlinePingMs = ms;
@@ -219,15 +242,49 @@ function bootstrap(): void {
         isError: false,
       });
 
-      // Returning to lobby via rematch or opponent leaving after match end.
-      if (room && room.status === 'lobby' && (isOnlineMatch || currentRoute === 'result')) {
-        if (currentRoute === 'result') {
-          battleHud.closeResult();
-          battleHud.closePause();
+      // On result screen: NEVER auto-close result dialog or kick back to lobby unless BOTH players agreed to rematch.
+      if (currentRoute === 'result') {
+        const bothAgreedToLobby =
+          Boolean(room) &&
+          room!.status === 'lobby' &&
+          rematchRequested &&
+          (room!.rematchReadySeats?.length ?? 0) === 0;
+        if (bothAgreedToLobby) {
+          rematchRequested = false;
           isOnlineMatch = false;
           onlineMenuOpen = false;
+          battleHud.closeResult();
+          battleHud.closePause();
           navigate('arena_select');
+          arenaSelectView?.setOnlineState({
+            room,
+            seat,
+            connecting: false,
+            statusText: '',
+            isError: false,
+          });
+        } else {
+          battleHud.updateOnlineRematchState(room, seat);
         }
+        return;
+      }
+
+      // Unexpected return to lobby during an active online match.
+      if (room && room.status === 'lobby' && isOnlineMatch && currentRoute === 'battle') {
+        battleHud.closePause();
+        battleHud.closeResult();
+        isOnlineMatch = false;
+        onlineMenuOpen = false;
+        rematchRequested = false;
+        navigate('arena_select');
+        arenaSelectView?.setOnlineState({
+          room,
+          seat,
+          connecting: false,
+          statusText: '',
+          isError: false,
+        });
+        return;
       }
 
       // Connection dropped during an active online match.
@@ -236,6 +293,7 @@ function bootstrap(): void {
         battleHud.closeResult();
         isOnlineMatch = false;
         onlineMenuOpen = false;
+        rematchRequested = false;
         navigate('arena_select');
         arenaSelectView?.enterOnlineMode();
         arenaSelectView?.setOnlineState({
@@ -251,11 +309,16 @@ function bootstrap(): void {
       isOnlineMatch = true;
       isLocal2P = false;
       onlineMenuOpen = false;
+      rematchRequested = false;
       resultRecorded = false;
       bossBgmActivated = false;
       battleHud.closePause();
       battleHud.closeResult();
+      battleHud.reset();
       renderer.clearVfx();
+      if (battleCtx) {
+        battleCtx.clearRect(0, 0, battleCanvas.width, battleCanvas.height);
+      }
       navigate('battle');
       setBgm('pvp');
     },
@@ -270,10 +333,16 @@ function bootstrap(): void {
   });
 
   const input = new InputManager({
-    onFirstGesture: () => {
-      void audio.unlock();
+    onFirstGesture: async () => {
+      await audio.unlock();
       if (lastBgmTrack) {
         audio.playBgm(lastBgmTrack);
+      }
+      return true;
+    },
+    onNeutralize: () => {
+      if (isOnlineMatch && currentRoute === 'battle') {
+        onlineClient.pushNeutralInput?.();
       }
     },
     onTogglePause: () => {
@@ -282,6 +351,7 @@ function bootstrap(): void {
         onlineMenuOpen = !onlineMenuOpen;
         if (onlineMenuOpen) {
           input.reset();
+          onlineClient.pushNeutralInput?.();
           battleHud.openPause(true);
         } else {
           battleHud.closePause();
@@ -316,99 +386,103 @@ function bootstrap(): void {
   let emblemView: EmblemEditorView | null = null;
   let stageSelectView: ModeSelectView | null = null;
   let arenaSelectView: ModeSelectView | null = null;
-  let modeHubView: HTMLElement | null = null;
 
   const leaveOnlineRoomAndReturn = (targetRoute: ScreenRoute) => {
     battleHud.closePause();
     battleHud.closeResult();
     isOnlineMatch = false;
     onlineMenuOpen = false;
+    rematchRequested = false;
+    onlineClient.cancelConnect?.();
     onlineClient.leaveRoom();
     clearRoomQueryParam();
     navigate(targetRoute);
   };
 
-  const battleHud = new BattleHudView(renderer, save.muted, {
-    onResume: () => {
-      if (isOnlineMatch) {
-        onlineMenuOpen = false;
-      } else {
-        session.resume();
-      }
-      input.reset();
-    },
-    onRestart: () => {
-      if (isOnlineMatch) return;
-      if (activeConfig) startBattle(activeConfig);
-    },
-    onRematch: () => {
-      battleHud.closeResult();
-      isOnlineMatch = false;
-      onlineMenuOpen = false;
-      onlineClient.rematch();
-      navigate('arena_select');
-      if (lastRoom) {
-        arenaSelectView?.setOnlineState({ room: lastRoom, seat: onlineSeat });
-      }
-    },
-    onLeaveRoom: () => {
-      if (currentRoute === 'result') {
-        leaveOnlineRoomAndReturn('title');
-      } else {
-        leaveOnlineRoomAndReturn('arena_select');
-        arenaSelectView?.enterOnlineMode();
-      }
-    },
-    onNextStage: () => {
-      const next = getNextStageId(activeConfig?.pveStageId);
-      if (next && activeConfig) {
-        startBattle({
-          ...activeConfig,
-          pveStageId: next,
-        });
-      } else {
-        navigate('stage_select');
-      }
-    },
-    onGoGarage: () => {
-      battleHud.closePause();
-      battleHud.closeResult();
-      session.reset();
-      navigate('garage');
-    },
-    onGoMenu: () => {
-      battleHud.closePause();
-      battleHud.closeResult();
-      if (isOnlineMatch) {
-        leaveOnlineRoomAndReturn('title');
-        return;
-      }
-      session.reset();
-      navigate('title');
-    },
-    onTogglePause: () => {
-      if (currentRoute !== 'battle') return;
-      if (isOnlineMatch) {
-        onlineMenuOpen = !onlineMenuOpen;
-        if (onlineMenuOpen) {
+  const battleHud = new BattleHudView(
+    renderer,
+    save.muted,
+    { bgmVolume: save.bgmVolume, sfxVolume: save.sfxVolume },
+    {
+      onResume: () => {
+        if (isOnlineMatch) {
+          onlineMenuOpen = false;
+        } else {
+          session.resume();
+        }
+        input.reset();
+      },
+      onRestart: () => {
+        if (isOnlineMatch) return;
+        if (activeConfig) startBattle(activeConfig);
+      },
+      onRematch: () => {
+        rematchRequested = true;
+        onlineClient.rematch();
+      },
+      onLeaveRoom: () => {
+        if (currentRoute === 'result') {
+          leaveOnlineRoomAndReturn('arena_select');
+          arenaSelectView?.enterOnlineMode();
+        } else {
+          leaveOnlineRoomAndReturn('arena_select');
+          arenaSelectView?.enterOnlineMode();
+        }
+      },
+      onNextStage: () => {
+        const next = getNextStageId(activeConfig?.pveStageId);
+        if (next && activeConfig) {
+          startBattle({
+            ...activeConfig,
+            pveStageId: next,
+          });
+        } else {
+          navigate('stage_select');
+        }
+      },
+      onGoGarage: () => {
+        battleHud.closePause();
+        battleHud.closeResult();
+        session.reset();
+        garageReturnRoute = activeConfig?.mode === 'pvp' ? 'arena_select' : 'stage_select';
+        navigate('garage');
+      },
+      onGoMenu: () => {
+        battleHud.closePause();
+        battleHud.closeResult();
+        if (isOnlineMatch) {
+          leaveOnlineRoomAndReturn('title');
+          return;
+        }
+        session.reset();
+        navigate('title');
+      },
+      onTogglePause: () => {
+        if (currentRoute !== 'battle') return;
+        if (isOnlineMatch) {
+          onlineMenuOpen = !onlineMenuOpen;
+          if (onlineMenuOpen) {
+            input.reset();
+            onlineClient.pushNeutralInput?.();
+            battleHud.openPause(true);
+          } else {
+            battleHud.closePause();
+          }
+          return;
+        }
+        if (session.isFinished()) return;
+        const nowPaused = session.togglePause();
+        if (nowPaused) {
           input.reset();
-          battleHud.openPause(true);
+          battleHud.openPause(false);
         } else {
           battleHud.closePause();
         }
-        return;
-      }
-      if (session.isFinished()) return;
-      const nowPaused = session.togglePause();
-      if (nowPaused) {
-        input.reset();
-        battleHud.openPause(false);
-      } else {
-        battleHud.closePause();
-      }
+      },
+      onToggleMute: () => toggleMute(),
+      onChangeVolumes: (bgm, sfx) => updateVolumes(bgm, sfx),
     },
-    onToggleMute: () => toggleMute(),
-  });
+  );
 
   const getActiveBlueprintWithEmblem = (): VehicleBlueprint => {
     const bp = defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!;
@@ -426,6 +500,10 @@ function bootstrap(): void {
       scrap: save.scrap,
       muted: save.muted,
       sandboxAllUnlocked: save.sandboxAllUnlocked,
+      bgmVolume: save.bgmVolume,
+      sfxVolume: save.sfxVolume,
+      clearedStageCount: save.clearedStageIds.length,
+      pvpRecord: save.pvpRecord,
       leftBlueprint: defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!,
       rightBlueprint: defaultStorage.getP2Blueprint() ?? PRESET_BLUEPRINTS[1]!,
     },
@@ -440,10 +518,12 @@ function bootstrap(): void {
       },
       onNavigateGarage: () => {
         playUiSfx('ui_click');
+        garageReturnRoute = 'title';
         navigate('garage');
       },
       onNavigateEmblem: () => {
         playUiSfx('ui_click');
+        pendingEmblemTarget = null;
         emblemReturnRoute = 'title';
         navigate('emblem');
       },
@@ -452,22 +532,25 @@ function bootstrap(): void {
         syncSandbox(enabled);
         playUiSfx('ui_click');
       },
+      onChangeVolumes: (bgm, sfx) => updateVolumes(bgm, sfx),
     },
   );
 
   const ensureGarage = (): GarageView => {
     if (!garageView) {
       garageView = new GarageView(renderer, save, {
-        onBack: () => navigate('title'),
+        onBack: () => navigate(garageReturnRoute),
         onOpenEmblem: (bp) => {
+          pendingEmblemTarget = cloneBlueprint(bp);
           emblemReturnRoute = 'garage';
-          emblemView?.updateTargetVehicle(bp, save);
           navigate('emblem');
         },
-        onDeployPve: () => navigate('stage_select'),
+        onDeploy: () => {
+          navigate(garageReturnRoute === 'arena_select' ? 'arena_select' : 'stage_select');
+        },
         onSaveBlueprint: (bp) => {
           save = defaultStorage.saveBlueprint(bp);
-          titleView.updateState({ leftBlueprint: bp });
+          syncTitleProgress();
           return save;
         },
         onDuplicateBlueprint: (id) => {
@@ -478,12 +561,12 @@ function bootstrap(): void {
         onDeleteBlueprint: (id) => {
           const res = defaultStorage.deleteBlueprint(id);
           save = res.save;
-          titleView.updateState({ leftBlueprint: defaultStorage.getActiveBlueprint() });
+          syncTitleProgress();
           return save;
         },
         onSelectBlueprint: (id) => {
           save = defaultStorage.setActiveBlueprint(id);
-          titleView.updateState({ leftBlueprint: defaultStorage.getActiveBlueprint() });
+          syncTitleProgress();
           return save;
         },
         onUnlockPart: (partId) => {
@@ -494,21 +577,28 @@ function bootstrap(): void {
         },
         onToggleSandbox: (enabled) => syncSandbox(enabled),
         onToggleMute: () => toggleMute(),
+        onPlaySfx: (type) => playSfx(type),
         onUiClick: () => playUiSfx('ui_click'),
         onUiEquip: () => playUiSfx('ui_equip'),
         onUiUnlock: () => playUiSfx('ui_unlock'),
       });
     } else {
-      garageView.updateSave(save, audio.isMuted());
+      garageView.updateSave(save, audio.isMuted(), true);
     }
+    garageView.setDeployLabel(garageReturnRoute === 'arena_select' ? '返回擂台' : '出战');
     return garageView;
   };
 
   const ensureEmblem = (): EmblemEditorView => {
-    const vehicle = getActiveBlueprintWithEmblem();
+    const vehicle = pendingEmblemTarget
+      ? cloneBlueprint(pendingEmblemTarget)
+      : getActiveBlueprintWithEmblem();
     if (!emblemView) {
       emblemView = new EmblemEditorView(renderer, save, vehicle, audio.isMuted(), {
-        onBack: () => navigate(emblemReturnRoute),
+        onBack: () => {
+          pendingEmblemTarget = null;
+          navigate(emblemReturnRoute);
+        },
         onSaveEmblem: (em: EmblemConfig) => {
           save = defaultStorage.saveEmblem(em);
           return save;
@@ -520,10 +610,14 @@ function bootstrap(): void {
         },
         onEquipToVehicle: (em: EmblemConfig) => {
           save = defaultStorage.saveEmblem(em);
-          const bp = cloneBlueprint(defaultStorage.getActiveBlueprint());
-          bp.emblem = { ...em, pixelGrid: [...em.pixelGrid] };
-          save = defaultStorage.saveBlueprint(bp);
-          titleView.updateState({ leftBlueprint: bp });
+          const target = pendingEmblemTarget
+            ? cloneBlueprint(pendingEmblemTarget)
+            : cloneBlueprint(defaultStorage.getActiveBlueprint());
+          target.emblem = { ...em, pixelGrid: [...em.pixelGrid] };
+          // storage.saveBlueprint automatically clones preset blueprints instead of mutating them
+          save = defaultStorage.saveBlueprint(target);
+          pendingEmblemTarget = cloneBlueprint(defaultStorage.getActiveBlueprint());
+          syncTitleProgress();
           return save;
         },
         onToggleMute: () => toggleMute(),
@@ -531,28 +625,32 @@ function bootstrap(): void {
         onUiEquip: () => playUiSfx('ui_equip'),
       });
     } else {
-      emblemView.updateTargetVehicle(vehicle, save);
+      emblemView.updateTargetVehicle(vehicle, save, true);
       emblemView.updateMute(audio.isMuted());
     }
     return emblemView;
   };
 
-  const createSelectCallbacks = (backRoute: ScreenRoute) => ({
+  const createSelectCallbacks = (backRoute: ScreenRoute, sourceRoute: ScreenRoute) => ({
     onBack: () => navigate(backRoute),
-    onOpenGarage: () => navigate('garage'),
+    onOpenGarage: () => {
+      garageReturnRoute = sourceRoute;
+      navigate('garage');
+    },
     onOpenEmblem: () => {
-      emblemReturnRoute = currentRoute;
+      pendingEmblemTarget = null;
+      emblemReturnRoute = sourceRoute;
       navigate('emblem');
     },
     onToggleMute: () => toggleMute(),
     onSelectBlueprint: (id: string) => {
       save = defaultStorage.setActiveBlueprint(id);
-      titleView.updateState({ leftBlueprint: defaultStorage.getActiveBlueprint() });
+      syncTitleProgress();
       return save;
     },
     onSelectP2Blueprint: (id: string) => {
       save = defaultStorage.setP2Blueprint(id);
-      titleView.updateState({ rightBlueprint: defaultStorage.getP2Blueprint() });
+      syncTitleProgress();
       return save;
     },
     onSelectEmblem: (id: string) => {
@@ -563,10 +661,11 @@ function bootstrap(): void {
       save = defaultStorage.setAiDifficulty(diff);
       return save;
     },
-    onStartPve: (stageId: PveStageId, bp: VehicleBlueprint) => {
+    onStartPve: (stageId: PveStageId, bp: VehicleBlueprint, pveDifficulty: AiDifficulty) => {
       startBattle({
         mode: 'pve',
         pveStageId: stageId,
+        pveDifficulty,
         playerBlueprint: bp,
         sandboxMode: save.sandboxAllUnlocked,
       });
@@ -575,6 +674,7 @@ function bootstrap(): void {
       arenaId: PvpArenaId;
       opponentType: 'ai' | 'local2p';
       aiDifficulty: AiDifficulty;
+      bestOf: 1 | 3;
       p1Blueprint: VehicleBlueprint;
       p2Blueprint: VehicleBlueprint;
     }) => {
@@ -583,6 +683,7 @@ function bootstrap(): void {
         pvpArenaId: opts.arenaId,
         pvpOpponentType: opts.opponentType,
         aiDifficulty: opts.aiDifficulty,
+        pvpBestOf: opts.bestOf,
         playerBlueprint: opts.p1Blueprint,
         opponentBlueprint: opts.p2Blueprint,
         sandboxMode: save.sandboxAllUnlocked,
@@ -599,6 +700,7 @@ function bootstrap(): void {
       });
     },
     onOnlineLeaveRoom: () => {
+      onlineClient.cancelConnect?.();
       onlineClient.leaveRoom();
       clearRoomQueryParam();
     },
@@ -621,7 +723,7 @@ function bootstrap(): void {
         renderer,
         save,
         audio.isMuted(),
-        createSelectCallbacks('title'),
+        createSelectCallbacks('title', 'stage_select'),
       );
     } else {
       stageSelectView.updateSave(save, audio.isMuted());
@@ -636,23 +738,12 @@ function bootstrap(): void {
         renderer,
         save,
         audio.isMuted(),
-        createSelectCallbacks('title'),
+        createSelectCallbacks('title', 'arena_select'),
       );
     } else {
       arenaSelectView.updateSave(save, audio.isMuted());
     }
     return arenaSelectView;
-  };
-
-  const ensureModeHub = (): HTMLElement => {
-    if (!modeHubView) {
-      modeHubView = createModeHub(
-        () => navigate('stage_select'),
-        () => navigate('arena_select'),
-        () => navigate('title'),
-      );
-    }
-    return modeHubView;
   };
 
   const hideAllScreens = () => {
@@ -663,12 +754,35 @@ function bootstrap(): void {
     emblemView?.element.remove();
     stageSelectView?.element.remove();
     arenaSelectView?.element.remove();
-    modeHubView?.remove();
   };
 
   const resizeBattleCanvas = () => {
-    renderer.resize(window.innerWidth, window.innerHeight);
+    const stageRect = battleStage.getBoundingClientRect();
+    const availW = Math.max(320, stageRect.width || window.innerWidth);
+    const availH = Math.max(180, stageRect.height || window.innerHeight);
+    const targetAspect = LOGICAL_WIDTH / LOGICAL_HEIGHT;
+    let fitW = availW;
+    let fitH = availW / targetAspect;
+    if (fitH > availH) {
+      fitH = availH;
+      fitW = availH * targetAspect;
+    }
+    const left = (availW - fitW) / 2;
+    const top = (availH - fitH) / 2;
+    battleCanvas.style.width = `${Math.round(fitW)}px`;
+    battleCanvas.style.height = `${Math.round(fitH)}px`;
+    renderer.resize(Math.round(fitW), Math.round(fitH));
+    battleHud.fitToCanvas({ left, top, width: fitW, height: fitH });
   };
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const stageObserver = new ResizeObserver(() => {
+      if (currentRoute === 'battle' || currentRoute === 'result') {
+        resizeBattleCanvas();
+      }
+    });
+    stageObserver.observe(battleStage);
+  }
 
   const navigate = (route: ScreenRoute) => {
     currentRoute = route;
@@ -679,24 +793,16 @@ function bootstrap(): void {
     const activeBattle = route === 'battle' || route === 'result';
     input.setMode({
       battleActive: route === 'battle',
+      resultActive: route === 'result' && !isOnlineMatch,
       local2P: activeBattle && isLocal2P && !isOnlineMatch,
     });
     input.reset();
 
     switch (route) {
       case 'title':
-        titleView.updateState({
-          scrap: save.scrap,
-          muted: audio.isMuted(),
-          sandboxAllUnlocked: save.sandboxAllUnlocked,
-          leftBlueprint: defaultStorage.getActiveBlueprint(),
-          rightBlueprint: defaultStorage.getP2Blueprint(),
-        });
-        root.appendChild(titleView.element);
-        setBgm('title');
-        break;
       case 'mode_select':
-        root.appendChild(ensureModeHub());
+        syncTitleProgress();
+        root.appendChild(titleView.element);
         setBgm('title');
         break;
       case 'garage':
@@ -720,6 +826,7 @@ function bootstrap(): void {
         battleStage.hidden = false;
         root.appendChild(battleHud.element);
         battleHud.setMuted(audio.isMuted());
+        battleHud.setVolumes(save.bgmVolume, save.sfxVolume);
         resizeBattleCanvas();
         break;
     }
@@ -733,10 +840,12 @@ function bootstrap(): void {
     };
     isOnlineMatch = false;
     onlineMenuOpen = false;
+    rematchRequested = false;
     isLocal2P = config.mode === 'pvp' && config.pvpOpponentType === 'local2p';
     resultRecorded = false;
     bossBgmActivated = false;
 
+    battleHud.reset();
     renderer.clearVfx();
     const initialSnap = session.start(activeConfig);
     resizeBattleCanvas();
@@ -762,23 +871,27 @@ function bootstrap(): void {
     battleHud.closePause();
     currentRoute = 'result';
     document.title = ROUTE_TITLES.result;
-    input.setMode({ battleActive: false, local2P: false });
+    input.setMode({ battleActive: false, local2P: false, resultActive: false });
     input.reset();
 
     const mySeat: OnlineSeat = onlineSeat ?? 'p1';
     const myTeam: TeamSide = mySeat === 'p1' ? 'player' : 'p2';
     const outcome = winner === 'draw' ? 'draw' : winner === myTeam ? 'win' : 'loss';
-    const scrapEarned = outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
+    const isValidMatch = snapshot.stats.durationSec >= 1;
+    const scrapEarned = !isValidMatch ? 0 : outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
 
-    const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
-    save = defaultStorage.recordPvpResult(outcome, scrapEarned);
-    const afterUnlocked = getUnlockedPartIdSet(save);
-    const newlyUnlockedNames = ALL_PARTS.filter(
-      (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
-    ).map((p) => p.name);
+    let newlyUnlockedNames: string[] = [];
+    if (isValidMatch) {
+      const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
+      save = defaultStorage.recordPvpResult(outcome, scrapEarned);
+      const afterUnlocked = getUnlockedPartIdSet(save);
+      newlyUnlockedNames = ALL_PARTS.filter(
+        (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
+      ).map((p) => p.name);
+    }
 
     setBgm(outcome === 'loss' ? 'defeat' : 'victory');
-    titleView.updateState({ scrap: save.scrap });
+    syncTitleProgress();
     battleHud.openResult({
       snapshot,
       isLocal2P: false,
@@ -786,6 +899,7 @@ function bootstrap(): void {
       newlyUnlockedNames,
       online: { seat: mySeat, pingMs: onlinePingMs },
       scrapEarnedOverride: scrapEarned,
+      initialRoom: lastRoom,
     });
   };
 
@@ -794,7 +908,7 @@ function bootstrap(): void {
     resultRecorded = true;
     currentRoute = 'result';
     document.title = ROUTE_TITLES.result;
-    input.setMode({ battleActive: false, local2P: false });
+    input.setMode({ battleActive: false, local2P: false, resultActive: true });
     input.reset();
 
     const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
@@ -805,6 +919,8 @@ function bootstrap(): void {
           snapshot.stageId,
           snapshot.stats.durationSec,
           snapshot.stats.scrapEarned,
+          snapshot.stats.grade,
+          snapshot.stats.score,
         );
         setBgm('victory');
       } else {
@@ -813,11 +929,14 @@ function bootstrap(): void {
         }
         setBgm('defeat');
       }
+    } else if (isLocal2P) {
+      // Local 2P never pollutes P1 vs AI record, and either winner gets victory fanfare.
+      setBgm('victory');
     } else {
       const outcome =
         snapshot.winner === 'player' ? 'win' : snapshot.winner === 'draw' ? 'draw' : 'loss';
       save = defaultStorage.recordPvpResult(outcome, snapshot.stats.scrapEarned);
-      setBgm(snapshot.winner === 'draw' ? 'victory' : snapshot.winner === 'player' ? 'victory' : 'defeat');
+      setBgm(outcome === 'loss' ? 'defeat' : 'victory');
     }
 
     const afterUnlocked = getUnlockedPartIdSet(save);
@@ -825,7 +944,7 @@ function bootstrap(): void {
       (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
     ).map((p) => p.name);
 
-    titleView.updateState({ scrap: save.scrap });
+    syncTitleProgress();
     battleHud.openResult({
       snapshot,
       isLocal2P,
@@ -839,13 +958,13 @@ function bootstrap(): void {
 
   // Support direct invite links: https://battle.zorazora.cn/?room=XXXX
   const inviteParam = new URLSearchParams(window.location.search).get('room');
-  const inviteCode = inviteParam ? normalizeRoomCode(inviteParam) : '';
+  const inviteCode = inviteParam ? extractRoomCode(inviteParam) : '';
   if (inviteCode.length === 4) {
     navigate('arena_select');
     const view = ensureArenaSelect();
     view.enterOnlineMode(inviteCode);
     void onlineClient.joinRoom(inviteCode, view.getLocalBlueprint()).catch(() => {
-      // Error callback updates status line inside lobby.
+      clearRoomQueryParam();
     });
   } else {
     navigate('title');
@@ -907,7 +1026,7 @@ function bootstrap(): void {
               const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
               battleCtx.save();
               battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-              renderer.renderBattle(battleCtx, snap, dtSec);
+              renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
               battleCtx.restore();
             }
             battleHud.update(snap, false, {
@@ -951,7 +1070,7 @@ function bootstrap(): void {
           const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
           battleCtx.save();
           battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-          renderer.renderBattle(battleCtx, snap, dtSec);
+          renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
           battleCtx.restore();
         }
         battleHud.update(snap, isLocal2P);

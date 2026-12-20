@@ -1,14 +1,16 @@
 import {
+  ALL_PARTS,
   PVE_STAGES,
   PVP_ARENAS,
   PVP_RULES,
   cloneBlueprint,
-  normalizeRoomCode,
+  extractRoomCode,
   type AiDifficulty,
   type CanvasRendererLike,
   type EmblemConfig,
   type OnlineSeat,
   type PveStageId,
+  type PvpArenaDef,
   type PvpArenaId,
   type RoomStatePayload,
   type SaveData,
@@ -35,11 +37,12 @@ export interface ModeSelectCallbacks {
   onSelectP2Blueprint: (id: string) => SaveData;
   onSelectEmblem: (id: string) => SaveData;
   onSelectAiDifficulty: (diff: AiDifficulty) => SaveData;
-  onStartPve: (stageId: PveStageId, bp: VehicleBlueprint) => void;
+  onStartPve: (stageId: PveStageId, bp: VehicleBlueprint, pveDifficulty: AiDifficulty) => void;
   onStartPvp: (opts: {
     arenaId: PvpArenaId;
     opponentType: 'ai' | 'local2p';
     aiDifficulty: AiDifficulty;
+    bestOf: 1 | 3;
     p1Blueprint: VehicleBlueprint;
     p2Blueprint: VehicleBlueprint;
   }) => void;
@@ -67,6 +70,61 @@ function applyEmblem(bp: VehicleBlueprint, em?: EmblemConfig): VehicleBlueprint 
   return copy;
 }
 
+function renderDifficultyStars(level: number): string {
+  const clamped = Math.max(1, Math.min(3, level));
+  return `<span class="stage-stars" aria-label="难度 ${clamped} 星">${'★'.repeat(clamped)}${'☆'.repeat(3 - clamped)}</span>`;
+}
+
+function renderArenaMiniMap(arena: PvpArenaDef): string {
+  const w = arena.width || 1280;
+  const h = 140;
+  const scaleX = 180 / w;
+  const groundSvgY = 44;
+  const mapY = (y: number) => Math.max(8, groundSvgY - Math.round((arena.groundY - y) * 0.14));
+
+  const plats = arena.platforms
+    .map((p) => {
+      const x = Math.round(p.x * scaleX);
+      const pw = Math.max(10, Math.round(p.width * scaleX));
+      const py = mapY(p.y);
+      return `<rect x="${x}" y="${py}" width="${pw}" height="4" rx="1" fill="${arena.accentColor}" stroke="#0f0b08" stroke-width="1"/>`;
+    })
+    .join('');
+
+  const hazards = arena.hazards
+    .map((hz) => {
+      const x = Math.round(hz.x * scaleX);
+      const hw = Math.max(8, Math.round(hz.width * scaleX));
+      const color = hz.kind === 'saw_pit' ? '#ff5745' : '#80e8ff';
+      const py = hz.kind === 'steam_jet' ? groundSvgY - 12 : groundSvgY - 2;
+      const hh = hz.kind === 'steam_jet' ? 12 : 4;
+      return `<rect x="${x}" y="${py}" width="${hw}" height="${hh}" fill="${color}" opacity="0.9"/>`;
+    })
+    .join('');
+
+  const p1x = Math.round(arena.p1SpawnX * scaleX);
+  const p2x = Math.round(arena.p2SpawnX * scaleX);
+
+  return `
+    <svg class="arena-minimap" viewBox="0 0 180 ${Math.min(54, h)}" aria-hidden="true">
+      <rect x="0" y="0" width="180" height="54" fill="rgba(15,11,8,0.72)"/>
+      <line x1="6" y1="${groundSvgY}" x2="174" y2="${groundSvgY}" stroke="#a99f90" stroke-width="2.5"/>
+      ${plats}
+      ${hazards}
+      <circle cx="${p1x}" cy="${groundSvgY - 5}" r="3.5" fill="#ffd06b" stroke="#0f0b08" stroke-width="1"/>
+      <circle cx="${p2x}" cy="${groundSvgY - 5}" r="3.5" fill="#58e0f7" stroke="#0f0b08" stroke-width="1"/>
+    </svg>
+  `;
+}
+
+function pingBadgeHtml(pingMs: number | undefined): string {
+  if (typeof pingMs !== 'number' || !Number.isFinite(pingMs)) {
+    return '<span class="ping-badge">--ms</span>';
+  }
+  const cls = pingMs >= 160 ? ' ping-badge--bad' : pingMs >= 80 ? ' ping-badge--warn' : '';
+  return `<span class="ping-badge${cls}">${Math.round(pingMs)}ms</span>`;
+}
+
 export class ModeSelectView {
   readonly element: HTMLElement;
   private readonly mode: 'pve' | 'pvp';
@@ -77,6 +135,8 @@ export class ModeSelectView {
   private muted: boolean;
   private selectedStageId: PveStageId = PVE_STAGES[0]!.id;
   private selectedArenaId: PvpArenaId = PVP_ARENAS[0]!.id;
+  private pveDifficulty: AiDifficulty = 'normal';
+  private pvpBestOf: 1 | 3 = 1;
   private opponentType: PvpOpponentType = 'ai';
   private p2EmblemId: string;
   private elapsedSec = 0;
@@ -91,6 +151,8 @@ export class ModeSelectView {
     isError: false,
     connecting: false,
   };
+  private lastBarStructureKey = '';
+  private lastTopRowStructureKey = '';
 
   private p1Canvas: HTMLCanvasElement | null = null;
   private p2Canvas: HTMLCanvasElement | null = null;
@@ -108,7 +170,7 @@ export class ModeSelectView {
     this.save = save;
     this.muted = muted;
     this.callbacks = callbacks;
-    this.p2EmblemId = save.emblems[1]?.id ?? save.emblems[0]?.id ?? '';
+    this.p2EmblemId = this.resolveValidP2EmblemId(save);
 
     const root = document.createElement('div');
     root.className = 'screen-layer screen-shell';
@@ -117,29 +179,74 @@ export class ModeSelectView {
     this.buildDom();
   }
 
+  private resolveValidP2EmblemId(save: SaveData): string {
+    if (this.p2EmblemId && save.emblems.some((e) => e.id === this.p2EmblemId)) {
+      return this.p2EmblemId;
+    }
+    return save.emblems[1]?.id ?? save.emblems[0]?.id ?? '';
+  }
+
+  private clearCopiedTimer(): void {
+    if (this.copyFeedbackTimer) {
+      clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = null;
+    }
+    this.copiedInvite = false;
+  }
+
   enterOnlineMode(prefillCode?: string): void {
     this.opponentType = 'online';
     if (prefillCode) {
-      this.joinCodeDraft = normalizeRoomCode(prefillCode);
+      this.joinCodeDraft = extractRoomCode(prefillCode);
     }
+    this.lastTopRowStructureKey = '';
+    this.lastBarStructureKey = '';
     this.renderTopRow();
     this.renderCards();
     this.renderDeployBar();
   }
 
   setOnlineState(next: Partial<OnlineLobbyUiState>): void {
+    const prevRoom = this.onlineState.room;
     this.onlineState = { ...this.onlineState, ...next };
-    if (this.onlineState.room) {
-      this.opponentType = 'online';
-      this.selectedArenaId = this.onlineState.room.arenaId;
+    const room = this.onlineState.room;
+
+    if (prevRoom && !room) {
+      this.clearCopiedTimer();
     }
-    this.renderTopRow();
-    this.renderCards();
-    this.renderDeployBar();
+    if (room) {
+      this.opponentType = 'online';
+      this.selectedArenaId = room.arenaId;
+    }
+
+    const topKey = this.opponentType === 'online' && room ? `room_${room.code}` : `mode_${this.opponentType}`;
+    const barKey = this.computeDeployBarKey();
+
+    if (topKey === this.lastTopRowStructureKey) {
+      this.patchTopRowOnline();
+    } else {
+      this.renderTopRow();
+    }
+
+    this.patchCardsArenaState();
+
+    if (barKey === this.lastBarStructureKey) {
+      this.patchOnlineDeployBar();
+    } else {
+      this.renderDeployBar();
+    }
   }
 
   getLocalBlueprint(): VehicleBlueprint {
     return this.getP1Blueprint();
+  }
+
+  private computeDeployBarKey(): string {
+    if (this.mode === 'pve') return 'pve';
+    if (this.opponentType !== 'online') return `pvp_${this.opponentType}`;
+    const room = this.onlineState.room;
+    if (!room) return 'online_join';
+    return `online_room_${room.code}_${this.onlineState.seat ?? 'none'}_${room.players.p1 ? 1 : 0}_${room.players.p2 ? 1 : 0}`;
   }
 
   private buildDom(): void {
@@ -173,27 +280,17 @@ export class ModeSelectView {
     `;
 
     this.muteBtn = this.element.querySelector('[data-mute]');
-    this.element.querySelector('[data-back]')!.addEventListener('click', () => {
+    const leaveAndRun = (fn: () => void) => {
       this.callbacks.onUiClick();
-      if (this.onlineState.room) {
+      if (this.onlineState.room || this.onlineState.connecting) {
+        this.clearCopiedTimer();
         this.callbacks.onOnlineLeaveRoom?.();
       }
-      this.callbacks.onBack();
-    });
-    this.element.querySelector('[data-garage]')!.addEventListener('click', () => {
-      this.callbacks.onUiClick();
-      if (this.onlineState.room) {
-        this.callbacks.onOnlineLeaveRoom?.();
-      }
-      this.callbacks.onOpenGarage();
-    });
-    this.element.querySelector('[data-emblem]')!.addEventListener('click', () => {
-      this.callbacks.onUiClick();
-      if (this.onlineState.room) {
-        this.callbacks.onOnlineLeaveRoom?.();
-      }
-      this.callbacks.onOpenEmblem();
-    });
+      fn();
+    };
+    this.element.querySelector('[data-back]')!.addEventListener('click', () => leaveAndRun(this.callbacks.onBack));
+    this.element.querySelector('[data-garage]')!.addEventListener('click', () => leaveAndRun(this.callbacks.onOpenGarage));
+    this.element.querySelector('[data-emblem]')!.addEventListener('click', () => leaveAndRun(this.callbacks.onOpenEmblem));
     this.muteBtn!.addEventListener('click', () => this.callbacks.onToggleMute());
 
     this.renderTopRow();
@@ -201,28 +298,72 @@ export class ModeSelectView {
     this.renderDeployBar();
   }
 
+  private copyInviteUrl(code: string): void {
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${code}`;
+    const markCopied = () => {
+      this.copiedInvite = true;
+      this.patchTopRowOnline();
+      if (this.copyFeedbackTimer) clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = setTimeout(() => {
+        this.copiedInvite = false;
+        if (this.onlineState.room) this.patchTopRowOnline();
+      }, 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(inviteUrl).then(markCopied).catch(() => {
+        window.prompt('复制邀请链接', inviteUrl);
+      });
+    } else {
+      window.prompt('复制邀请链接', inviteUrl);
+    }
+    this.callbacks.onUiClick();
+  }
+
+  private patchTopRowOnline(): void {
+    const row = this.element.querySelector('[data-top-row]');
+    if (!row) return;
+    const copyLabel = row.querySelector('[data-copy-label]');
+    if (copyLabel) {
+      copyLabel.textContent = this.copiedInvite ? '✓ 已复制' : '复制链接';
+    }
+  }
+
   private renderTopRow(): void {
     const row = this.element.querySelector('[data-top-row]')!;
     if (this.mode === 'pve') {
+      this.lastTopRowStructureKey = 'pve';
       row.innerHTML = `
         <span class="bm-badge bm-badge--amber">${UI_ICONS.scrap()} ${this.save.scrap}</span>
         <span class="bm-badge bm-badge--olive">${UI_ICONS.star()} ${this.save.clearedStageIds.length}/${PVE_STAGES.length}</span>
-        <span class="bm-badge">${UI_ICONS.door()} 暗门 · 直通 BOSS</span>
+        <div style="display:flex;gap:0.35rem;" role="group" aria-label="PVE 难度">
+          <button type="button" class="bm-btn bm-btn--sm" data-pve-diff="normal" aria-pressed="${this.pveDifficulty === 'normal'}">普通</button>
+          <button type="button" class="bm-btn bm-btn--sm bm-btn--orange" data-pve-diff="hard" aria-pressed="${this.pveDifficulty === 'hard'}">老兵</button>
+        </div>
+        <div class="top-bar__spacer"></div>
+        <span class="bm-badge">${UI_ICONS.door()} 暗门 · BOSS</span>
       `;
+      row.querySelectorAll<HTMLButtonElement>('[data-pve-diff]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.pveDifficulty = btn.dataset.pveDiff as AiDifficulty;
+          this.callbacks.onUiClick();
+          this.renderTopRow();
+        });
+      });
       return;
     }
 
     const room = this.onlineState.room;
     if (this.opponentType === 'online' && room) {
+      this.lastTopRowStructureKey = `room_${room.code}`;
       row.innerHTML = `
         <div class="online-room-controls">
-          <div class="online-code-pill">
-            <span style="font-size:0.76rem;font-weight:800;color:var(--muted-steel);">房间</span>
+          <button type="button" class="online-code-pill" data-code-copy title="点击复制邀请链接">
+            <span style="font-size:0.74rem;font-weight:800;color:var(--muted-steel);">房间</span>
             <span class="online-code-pill__val" data-room-code>${escapeHtml(room.code)}</span>
-          </div>
+          </button>
           <button type="button" class="bm-btn bm-btn--sm bm-btn--amber" data-copy-invite>
             ${UI_ICONS.copy()}
-            <span>${this.copiedInvite ? '✓ 已复制' : '复制链接'}</span>
+            <span data-copy-label>${this.copiedInvite ? '✓ 已复制' : '复制链接'}</span>
           </button>
           <button type="button" class="bm-btn bm-btn--sm bm-btn--crimson" data-leave-room>
             <span>离开房间</span>
@@ -233,47 +374,35 @@ export class ModeSelectView {
           <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
           <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
           <span class="bm-badge bm-badge--crimson">${UI_ICONS.ban()} 无道具</span>
-          <span class="bm-badge">${UI_ICONS.bolt()} 慢充能</span>
         </div>
       `;
 
-      row.querySelector('[data-copy-invite]')!.addEventListener('click', () => {
-        const inviteUrl = `${window.location.origin}/?room=${room.code}`;
-        const markCopied = () => {
-          this.copiedInvite = true;
-          this.renderTopRow();
-          if (this.copyFeedbackTimer) clearTimeout(this.copyFeedbackTimer);
-          this.copyFeedbackTimer = setTimeout(() => {
-            this.copiedInvite = false;
-            if (this.onlineState.room) this.renderTopRow();
-          }, 1800);
-        };
-        if (navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(inviteUrl).then(markCopied).catch(() => {
-            window.prompt('复制邀请链接', inviteUrl);
-          });
-        } else {
-          window.prompt('复制邀请链接', inviteUrl);
-        }
-        this.callbacks.onUiClick();
-      });
-
+      row.querySelector('[data-code-copy]')!.addEventListener('click', () => this.copyInviteUrl(room.code));
+      row.querySelector('[data-copy-invite]')!.addEventListener('click', () => this.copyInviteUrl(room.code));
       row.querySelector('[data-leave-room]')!.addEventListener('click', () => {
         this.callbacks.onUiClick();
+        this.clearCopiedTimer();
         this.callbacks.onOnlineLeaveRoom?.();
       });
       return;
     }
 
+    this.lastTopRowStructureKey = `mode_${this.opponentType}`;
+    const rec = this.save.pvpRecord;
+    const streakBadge =
+      rec.winStreak >= 2
+        ? `<span class="bm-badge bm-badge--amber">${UI_ICONS.fire()} 连胜 ${rec.winStreak}</span>`
+        : '';
+
     row.innerHTML = `
-      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;" role="group" aria-label="对战类型">
+      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" role="group" aria-label="对战类型">
         <button type="button" class="bm-btn bm-btn--sm" data-opp="ai" aria-pressed="${this.opponentType === 'ai'}">1P vs AI</button>
         <button type="button" class="bm-btn bm-btn--sm" data-opp="local2p" aria-pressed="${this.opponentType === 'local2p'}">2P 同屏</button>
         <button type="button" class="bm-btn bm-btn--sm bm-btn--cyan" data-opp="online" aria-pressed="${this.opponentType === 'online'}">联机对战</button>
       </div>
       ${
         this.opponentType === 'ai'
-          ? `<div style="display:flex;gap:0.35rem;" role="group" aria-label="AI 难度">
+          ? `<div style="display:flex;gap:0.3rem;" role="group" aria-label="AI 难度">
               ${(['easy', 'normal', 'hard'] as const)
                 .map(
                   (d) =>
@@ -283,12 +412,20 @@ export class ModeSelectView {
             </div>`
           : ''
       }
+      ${
+        this.opponentType !== 'online'
+          ? `<div style="display:flex;gap:0.3rem;" role="group" aria-label="赛制">
+              <button type="button" class="bm-btn bm-btn--sm" data-bo="1" aria-pressed="${this.pvpBestOf === 1}">BO1</button>
+              <button type="button" class="bm-btn bm-btn--sm" data-bo="3" aria-pressed="${this.pvpBestOf === 3}">BO3</button>
+            </div>`
+          : ''
+      }
       <div class="top-bar__spacer"></div>
-      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;" aria-label="PVP 规则">
+      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" aria-label="PVP 战绩与规则">
+        <span class="bm-badge bm-badge--olive">${UI_ICONS.trophy()} ${rec.wins}-${rec.losses}</span>
+        ${streakBadge}
         <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
         <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
-        <span class="bm-badge bm-badge--crimson">${UI_ICONS.ban()} 无道具</span>
-        <span class="bm-badge">${UI_ICONS.bolt()} 慢充能</span>
       </div>
     `;
 
@@ -312,6 +449,26 @@ export class ModeSelectView {
         this.renderTopRow();
       });
     });
+
+    row.querySelectorAll<HTMLButtonElement>('[data-bo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.pvpBestOf = Number(btn.dataset.bo) === 3 ? 3 : 1;
+        this.callbacks.onUiClick();
+        this.renderTopRow();
+      });
+    });
+  }
+
+  private patchCardsArenaState(): void {
+    if (this.mode !== 'pvp') return;
+    const room = this.onlineState.room;
+    const isGuestInRoom = Boolean(room && this.onlineState.seat !== room.hostSeat);
+    this.element.querySelectorAll<HTMLButtonElement>('[data-arena-id]').forEach((btn) => {
+      const id = btn.dataset.arenaId as PvpArenaId;
+      btn.setAttribute('aria-pressed', String(this.selectedArenaId === id));
+      btn.disabled = isGuestInRoom;
+      btn.classList.toggle('stage-card--locked', isGuestInRoom);
+    });
   }
 
   private renderCards(): void {
@@ -322,6 +479,11 @@ export class ModeSelectView {
       for (const stage of PVE_STAGES) {
         const cleared = this.save.clearedStageIds.includes(stage.id);
         const bestTime = formatBestTime(this.save.stageBestTimes[stage.id]);
+        const bestGrade = this.save.stageBestGrades?.[stage.id];
+        const unlockCount = ALL_PARTS.filter(
+          (p) => p.unlock.type === 'stage' && p.unlock.stageId === stage.id,
+        ).length;
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'stage-card';
@@ -330,13 +492,21 @@ export class ModeSelectView {
           <div class="stage-card__art" style="background:linear-gradient(150deg, ${stage.skyTint}, #18130f);border-block-end:3px solid var(--ink);">
             <img src="${stage.bgArt}" alt="${escapeHtml(stage.name)}" loading="eager" />
             <span class="bm-badge bm-badge--amber stage-card__order">0${stage.order}</span>
-            ${cleared ? `<span class="bm-badge bm-badge--olive stage-card__clear">${UI_ICONS.star()} ${bestTime}</span>` : ''}
+            ${
+              cleared
+                ? `<span class="bm-badge bm-badge--olive stage-card__clear">${bestGrade ? `<strong class="grade-chip grade-chip--${bestGrade}">${bestGrade}</strong>` : UI_ICONS.star()} ${bestTime}</span>`
+                : ''
+            }
           </div>
           <div class="stage-card__body">
-            <h2 class="stage-card__name">${escapeHtml(stage.name)}</h2>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
+              <h2 class="stage-card__name">${escapeHtml(stage.name)}</h2>
+              ${renderDifficultyStars(stage.recommendedDifficulty)}
+            </div>
             <div class="stage-card__meta">
               <span class="bm-badge bm-badge--crimson">${UI_ICONS.skull()} ${escapeHtml(stage.boss.name)}</span>
               <span class="bm-badge bm-badge--amber">${UI_ICONS.scrap()} +${stage.scrapReward}</span>
+              ${unlockCount > 0 ? `<span class="bm-badge ${cleared ? 'bm-badge--olive' : 'bm-badge--cyan'}">${cleared ? UI_ICONS.unlock() : UI_ICONS.lock()} 部件×${unlockCount}</span>` : ''}
             </div>
           </div>
         `;
@@ -361,6 +531,7 @@ export class ModeSelectView {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `stage-card${isGuestInRoom ? ' stage-card--locked' : ''}`;
+      btn.dataset.arenaId = arena.id;
       btn.setAttribute('aria-pressed', String(this.selectedArenaId === arena.id));
       if (isGuestInRoom) btn.disabled = true;
 
@@ -372,6 +543,7 @@ export class ModeSelectView {
         <div class="stage-card__art" style="background:linear-gradient(150deg, ${arena.skyTint}, #18130f);border-block-end:3px solid var(--ink);">
           <img src="${arena.bgArt}" alt="${escapeHtml(arena.name)}" loading="eager" />
           <span class="bm-badge stage-card__order" style="color:${arena.accentColor};">${escapeHtml(arena.nameEn)}</span>
+          ${renderArenaMiniMap(arena)}
         </div>
         <div class="stage-card__body">
           <h2 class="stage-card__name">${escapeHtml(arena.name)}</h2>
@@ -392,14 +564,79 @@ export class ModeSelectView {
         if (room) {
           this.callbacks.onOnlineSetArena?.(arena.id);
         }
-        this.renderCards();
+        this.patchCardsArenaState();
       });
       container.appendChild(btn);
     }
   }
 
+  private patchOnlineDeployBar(): void {
+    const bar = this.element.querySelector('[data-deploy-bar]');
+    if (!bar) return;
+
+    if (!this.onlineState.room) {
+      const createBtn = bar.querySelector<HTMLButtonElement>('[data-create-room]');
+      const joinBtn = bar.querySelector<HTMLButtonElement>('[data-join-room]');
+      if (createBtn) createBtn.disabled = this.onlineState.connecting;
+      if (joinBtn) joinBtn.disabled = this.onlineState.connecting;
+
+      const statusEl = bar.querySelector<HTMLElement>('[data-online-status]');
+      if (statusEl) {
+        statusEl.textContent = this.onlineState.statusText;
+        statusEl.hidden = !this.onlineState.statusText;
+        statusEl.className = `online-status-msg${this.onlineState.isError ? ' online-status-msg--error' : ''}`;
+      }
+      return;
+    }
+
+    const room = this.onlineState.room;
+    const mySeat = this.onlineState.seat;
+    const p1Info = room.players.p1;
+    const p2Info = room.players.p2;
+    const myInfo = mySeat === 'p1' ? p1Info : p2Info;
+    const myReady = Boolean(myInfo?.ready);
+    const bothPresent = Boolean(p1Info && p2Info);
+    const bothReady = Boolean(p1Info?.ready && p2Info?.ready);
+
+    const readyBtn = bar.querySelector<HTMLButtonElement>('[data-ready-btn]');
+    if (readyBtn) {
+      readyBtn.disabled = !bothPresent || bothReady;
+      readyBtn.className = `bm-btn ${myReady ? 'bm-btn--olive' : 'bm-btn--orange'} deploy-cta`;
+      const span = readyBtn.querySelector('span');
+      if (span) {
+        span.textContent = bothReady ? '开战中' : myReady ? '取消准备' : bothPresent ? '准备' : '等待对手';
+      }
+    }
+
+    const selfBp = bar.querySelector<HTMLSelectElement>('[data-self-bp]');
+    const selfEm = bar.querySelector<HTMLSelectElement>('[data-self-em]');
+    if (selfBp) selfBp.disabled = myReady;
+    if (selfEm) selfEm.disabled = myReady;
+
+    for (const seat of ['p1', 'p2'] as const) {
+      const info = room.players[seat];
+      const readyEl = bar.querySelector(`[data-seat-ready="${seat}"]`);
+      if (readyEl && info) {
+        readyEl.className = `bm-badge ${info.ready ? 'bm-badge--olive' : ''}`;
+        readyEl.textContent = info.ready ? '已准备' : '待命';
+      }
+      const pingSlot = bar.querySelector(`[data-seat-ping="${seat}"]`);
+      if (pingSlot) {
+        pingSlot.innerHTML = pingBadgeHtml(room.seatPingMs?.[seat]);
+      }
+      if (seat !== mySeat && info) {
+        const oppName = bar.querySelector(`[data-seat-name="${seat}"]`);
+        const oppEm = bar.querySelector(`[data-seat-em="${seat}"]`);
+        if (oppName) oppName.textContent = info.blueprint.name;
+        if (oppEm) oppEm.textContent = info.blueprint.emblem.name;
+      }
+    }
+  }
+
   private renderDeployBar(): void {
     const bar = this.element.querySelector('[data-deploy-bar]')!;
+    this.lastBarStructureKey = this.computeDeployBarKey();
+
     const bpOptions = (selectedId: string) =>
       this.save.blueprints
         .map(
@@ -451,7 +688,7 @@ export class ModeSelectView {
       bar.querySelector('[data-start]')!.addEventListener('click', () => {
         const bp = this.getP1Blueprint();
         this.callbacks.onUiClick();
-        this.callbacks.onStartPve(this.selectedStageId, bp);
+        this.callbacks.onStartPve(this.selectedStageId, bp, this.pveDifficulty);
       });
       return;
     }
@@ -485,22 +722,23 @@ export class ModeSelectView {
                 type="text"
                 class="online-code-input"
                 data-join-code
-                maxlength="4"
+                maxlength="200"
                 autocomplete="off"
                 spellcheck="false"
                 placeholder="房间码"
                 value="${escapeHtml(this.joinCodeDraft)}"
-                aria-label="输入 4 位房间码"
+                aria-label="输入 4 位房间码或粘贴邀请链接"
               />
               <button type="button" class="bm-btn bm-btn--orange" data-join-room ${this.onlineState.connecting ? 'disabled' : ''}>
                 <span>加入</span>
               </button>
             </div>
-            ${
-              this.onlineState.statusText
-                ? `<div class="online-status-msg${this.onlineState.isError ? ' online-status-msg--error' : ''}" aria-live="polite">${escapeHtml(this.onlineState.statusText)}</div>`
-                : ''
-            }
+            <div
+              class="online-status-msg${this.onlineState.isError ? ' online-status-msg--error' : ''}"
+              data-online-status
+              aria-live="polite"
+              ${this.onlineState.statusText ? '' : 'hidden'}
+            >${escapeHtml(this.onlineState.statusText)}</div>
           </div>
         `;
 
@@ -516,10 +754,18 @@ export class ModeSelectView {
           this.callbacks.onUiClick();
         });
         const codeInput = bar.querySelector<HTMLInputElement>('[data-join-code]')!;
-        codeInput.addEventListener('input', () => {
-          const clean = normalizeRoomCode(codeInput.value);
+        const syncCode = (raw: string) => {
+          const clean = extractRoomCode(raw);
           this.joinCodeDraft = clean;
           if (codeInput.value !== clean) codeInput.value = clean;
+        };
+        codeInput.addEventListener('input', () => syncCode(codeInput.value));
+        codeInput.addEventListener('paste', (e) => {
+          const pasted = e.clipboardData?.getData('text') ?? '';
+          if (pasted) {
+            e.preventDefault();
+            syncCode(pasted);
+          }
         });
         codeInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' && !e.isComposing) {
@@ -553,9 +799,7 @@ export class ModeSelectView {
         const badgeCls = seat === 'p1' ? 'bm-badge--amber' : 'bm-badge--cyan';
         const label = seat === 'p1' ? 'P1' : 'P2';
         const readyBadge = info
-          ? info.ready
-            ? `<span class="bm-badge bm-badge--olive" style="min-block-size:24px;padding:0 0.45rem;font-size:0.74rem;">已准备</span>`
-            : `<span class="bm-badge" style="min-block-size:24px;padding:0 0.45rem;font-size:0.74rem;">待命</span>`
+          ? `<span data-seat-ready="${seat}" class="bm-badge ${info.ready ? 'bm-badge--olive' : ''}" style="min-block-size:24px;padding:0 0.45rem;font-size:0.74rem;">${info.ready ? '已准备' : '待命'}</span>`
           : '';
         const hostTag =
           info && room.hostSeat === seat
@@ -563,6 +807,9 @@ export class ModeSelectView {
             : '';
         const youTag = isSelf
           ? `<span class="you-tag${seat === 'p2' ? ' you-tag--p2' : ''}">你</span>`
+          : '';
+        const pingTag = info
+          ? `<span data-seat-ping="${seat}">${pingBadgeHtml(room.seatPingMs?.[seat])}</span>`
           : '';
 
         if (!info) {
@@ -589,6 +836,7 @@ export class ModeSelectView {
                   ${youTag}
                   ${hostTag}
                   ${readyBadge}
+                  ${pingTag}
                 </div>
                 <select data-self-bp class="bm-select" aria-label="切换本方战车" ${myReady ? 'disabled' : ''}>${bpOptions(this.save.activeBlueprintId)}</select>
                 <select data-self-em class="bm-select" aria-label="切换本方徽章" ${myReady ? 'disabled' : ''}>${emblemOptions(this.save.activeEmblemId)}</select>
@@ -605,9 +853,10 @@ export class ModeSelectView {
                 <span class="bm-badge ${badgeCls}" style="min-block-size:28px;">${label}</span>
                 ${hostTag}
                 ${readyBadge}
+                ${pingTag}
               </div>
-              <div style="font-weight:900;font-size:0.95rem;">${escapeHtml(info.blueprint.name)}</div>
-              <div style="font-size:0.78rem;color:var(--muted-steel);font-weight:700;">${escapeHtml(info.blueprint.emblem.name)}</div>
+              <div style="font-weight:900;font-size:0.95rem;" data-seat-name="${seat}">${escapeHtml(info.blueprint.name)}</div>
+              <div style="font-size:0.78rem;color:var(--muted-steel);font-weight:700;" data-seat-em="${seat}">${escapeHtml(info.blueprint.emblem.name)}</div>
             </div>
           </div>
         `;
@@ -623,7 +872,7 @@ export class ModeSelectView {
           type="button"
           class="bm-btn ${myReady ? 'bm-btn--olive' : 'bm-btn--orange'} deploy-cta"
           data-ready-btn
-          ${bothReady ? 'disabled' : ''}
+          ${!bothPresent || bothReady ? 'disabled' : ''}
         >
           ${UI_ICONS.swords()}
           <span>${bothReady ? '开战中' : myReady ? '取消准备' : bothPresent ? '准备' : '等待对手'}</span>
@@ -650,12 +899,14 @@ export class ModeSelectView {
         });
       }
       bar.querySelector('[data-ready-btn]')!.addEventListener('click', () => {
+        if (!bothPresent) return;
         this.callbacks.onUiClick();
         this.callbacks.onOnlineSetReady?.(!myReady);
       });
       return;
     }
 
+    this.p2EmblemId = this.resolveValidP2EmblemId(this.save);
     bar.innerHTML = `
       <div class="fighter-pickers">
         <div class="fighter-picker">
@@ -716,6 +967,7 @@ export class ModeSelectView {
         arenaId: this.selectedArenaId,
         opponentType: this.opponentType === 'local2p' ? 'local2p' : 'ai',
         aiDifficulty: this.save.aiDifficulty,
+        bestOf: this.pvpBestOf,
         p1Blueprint: this.getP1Blueprint(),
         p2Blueprint: this.getP2Blueprint(),
       });
@@ -735,17 +987,23 @@ export class ModeSelectView {
       this.save.blueprints.find((b) => b.id === this.save.p2BlueprintId) ??
       this.save.blueprints[1] ??
       this.save.blueprints[0]!;
-    const em = this.save.emblems.find((e) => e.id === this.p2EmblemId);
+    const validId = this.resolveValidP2EmblemId(this.save);
+    const em = this.save.emblems.find((e) => e.id === validId);
     return applyEmblem(bp, em);
   }
 
-  updateSave(save: SaveData, muted: boolean): void {
-    this.save = save;
+  updateMute(muted: boolean): void {
     this.muted = muted;
     if (this.muteBtn) {
       this.muteBtn.setAttribute('aria-pressed', String(muted));
       this.muteBtn.innerHTML = muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn();
     }
+  }
+
+  updateSave(save: SaveData, muted: boolean): void {
+    this.save = save;
+    this.p2EmblemId = this.resolveValidP2EmblemId(save);
+    this.updateMute(muted);
     this.renderTopRow();
     this.renderCards();
     this.renderDeployBar();

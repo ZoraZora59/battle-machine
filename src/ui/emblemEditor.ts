@@ -53,6 +53,46 @@ function cloneEmblem(em: EmblemConfig): EmblemConfig {
   return { ...em, pixelGrid: [...em.pixelGrid] };
 }
 
+function buildUniqueEmblemName(baseName: string, existingNames: Set<string>): string {
+  const trimmed = baseName.trim() || '自定义徽章';
+  const root = trimmed.replace(/\s+#\d+$/, '').trim() || trimmed;
+  let suffix = 2;
+  while (existingNames.has(`${root} #${suffix}`.slice(0, 12))) {
+    suffix += 1;
+  }
+  return `${root} #${suffix}`.slice(0, 12);
+}
+
+function traceLine(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  visit: (x: number, y: number) => void,
+): void {
+  let cx = x0;
+  let cy = y0;
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+
+  for (;;) {
+    visit(cx, cy);
+    if (cx === x1 && cy === y1) break;
+    const e2 = err * 2;
+    if (e2 > -dy) {
+      err -= dy;
+      cx += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      cy += sy;
+    }
+  }
+}
+
 export interface EmblemEditorCallbacks {
   onBack: () => void;
   onSaveEmblem: (emblem: EmblemConfig) => SaveData;
@@ -73,13 +113,19 @@ export class EmblemEditorView {
   private targetVehicle: VehicleBlueprint;
   private draft: EmblemConfig;
   private activeColor = '#f2a43b';
-  private tool: 'brush' | 'eraser' = 'brush';
+  private tool: 'brush' | 'eraser' | 'fill' = 'brush';
   private mirrorX = false;
   private undoStack: string[][] = [];
+  private redoStack: string[][] = [];
   private isPainting = false;
+  private activePaintMode: 'brush' | 'eraser' = 'brush';
+  private lastPaintCell: { x: number; y: number } | null = null;
   private hoverCell: { x: number; y: number } | null = null;
+  private boardDirty = true;
+  private previewDirty = true;
   private elapsedSec = 0;
 
+  private readonly editorColEl: HTMLElement;
   private readonly previewCanvas: HTMLCanvasElement;
   private readonly previewCtx: CanvasRenderingContext2D | null;
   private readonly tankCanvas: HTMLCanvasElement;
@@ -88,13 +134,31 @@ export class EmblemEditorView {
   private readonly pixelCtx: CanvasRenderingContext2D | null;
   private readonly nameInput: HTMLInputElement;
   private readonly codeInput: HTMLInputElement;
+  private readonly undoBtn: HTMLButtonElement;
+  private readonly redoBtn: HTMLButtonElement;
   private readonly deleteBtn: HTMLButtonElement;
   private readonly libListEl: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly equipBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
+  private readonly layerTagPixelEl: HTMLElement;
+  private readonly layerTagVectorEl: HTMLElement;
   private equipFlashTimer: number | null = null;
   private saveFlashTimer: number | null = null;
+
+  private readonly boundKeyDown = (e: KeyboardEvent) => {
+    if (!this.element.isConnected) return;
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.code === 'KeyZ' && !e.shiftKey) {
+      e.preventDefault();
+      this.performUndo();
+    } else if ((e.code === 'KeyZ' && e.shiftKey) || e.code === 'KeyY') {
+      e.preventDefault();
+      this.performRedo();
+    }
+  };
 
   constructor(
     renderer: CanvasRendererLike,
@@ -109,8 +173,8 @@ export class EmblemEditorView {
     this.callbacks = callbacks;
 
     const currentEmblem =
-      save.emblems.find((e) => e.id === save.activeEmblemId) ??
       targetVehicle.emblem ??
+      save.emblems.find((e) => e.id === save.activeEmblemId) ??
       PRESET_EMBLEMS[0]!;
     this.draft = cloneEmblem(currentEmblem);
 
@@ -158,31 +222,35 @@ export class EmblemEditorView {
           </div>
         </section>
 
-        <section class="steel-panel emblem-editor-col" aria-label="双层徽章编辑">
-          <div class="pixel-board-wrap">
+        <section class="steel-panel emblem-editor-col" data-editor-col data-emblem-mode="${this.draft.mode}" aria-label="双层徽章编辑">
+          <div class="pixel-board-wrap" data-pixel-section>
             <div class="pixel-tools" role="toolbar" aria-label="像素工具">
-              <button type="button" class="bm-btn bm-btn--sm" data-tool="brush" aria-pressed="true">
+              <button type="button" class="bm-btn bm-btn--sm" data-tool="brush" aria-pressed="true" aria-label="画笔">
                 ${UI_ICONS.brush()}
-                <span>画笔</span>
               </button>
-              <button type="button" class="bm-btn bm-btn--sm" data-tool="eraser" aria-pressed="false">
+              <button type="button" class="bm-btn bm-btn--sm" data-tool="fill" aria-pressed="false" aria-label="填充">
+                ${UI_ICONS.bucket()}
+              </button>
+              <button type="button" class="bm-btn bm-btn--sm" data-tool="eraser" aria-pressed="false" aria-label="橡皮">
                 ${UI_ICONS.eraser()}
-                <span>橡皮</span>
               </button>
-              <button type="button" class="bm-btn bm-btn--sm" data-mirror aria-pressed="false">
+              <button type="button" class="bm-btn bm-btn--sm" data-mirror aria-pressed="false" aria-label="镜像">
                 ${UI_ICONS.mirror()}
-                <span>镜像</span>
               </button>
-              <button type="button" class="bm-btn bm-btn--sm" data-undo>
+              <button type="button" class="bm-btn bm-btn--sm" data-undo aria-label="撤销" disabled>
                 ${UI_ICONS.undo()}
-                <span>撤销</span>
               </button>
-              <button type="button" class="bm-btn bm-btn--crimson bm-btn--sm" data-clear>
+              <button type="button" class="bm-btn bm-btn--sm" data-redo aria-label="重做" disabled>
+                ${UI_ICONS.redo()}
+              </button>
+              <button type="button" class="bm-btn bm-btn--crimson bm-btn--sm" data-clear aria-label="清空">
                 ${UI_ICONS.trash()}
-                <span>清空</span>
               </button>
             </div>
 
+            <div class="layer-head">
+              <span class="layer-chip" data-layer-pixel>像素层</span>
+            </div>
             <canvas class="pixel-canvas" data-pixel-canvas width="384" height="384" aria-label="16×16 像素画板"></canvas>
 
             <div class="palette-row" aria-label="画笔调色板">
@@ -195,7 +263,10 @@ export class EmblemEditorView {
             </div>
           </div>
 
-          <div class="vector-controls bm-scroll">
+          <div class="vector-controls bm-scroll" data-vector-section>
+            <div class="layer-head">
+              <span class="layer-chip" data-layer-vector>矢量层</span>
+            </div>
             <div>
               <div class="hud-row" style="margin-block-end:0.3rem;"><span>底纹</span></div>
               <div class="ctrl-grid" data-shapes>
@@ -248,6 +319,7 @@ export class EmblemEditorView {
     `;
 
     this.element = root;
+    this.editorColEl = root.querySelector('[data-editor-col]')!;
     this.previewCanvas = root.querySelector('[data-emblem-preview]')!;
     this.previewCtx = this.previewCanvas.getContext('2d');
     this.tankCanvas = root.querySelector('[data-tank-preview]')!;
@@ -256,20 +328,26 @@ export class EmblemEditorView {
     this.pixelCtx = this.pixelCanvas.getContext('2d');
     this.nameInput = root.querySelector('#emblem-name')!;
     this.codeInput = root.querySelector('#em-code')!;
+    this.undoBtn = root.querySelector('[data-undo]')!;
+    this.redoBtn = root.querySelector('[data-redo]')!;
     this.deleteBtn = root.querySelector('[data-del]')!;
     this.libListEl = root.querySelector('[data-lib-list]')!;
     this.muteBtn = root.querySelector('[data-mute]')!;
     this.equipBtn = root.querySelector('[data-equip]')!;
     this.saveBtn = root.querySelector('[data-save]')!;
+    this.layerTagPixelEl = root.querySelector('[data-layer-pixel]')!;
+    this.layerTagVectorEl = root.querySelector('[data-layer-vector]')!;
 
     this.bindEvents();
     this.syncControls();
     this.renderLibrary();
-    this.drawPixelBoard();
+    this.boardDirty = true;
+    this.previewDirty = true;
   }
 
   private bindEvents(): void {
     const root = this.element;
+    window.addEventListener('keydown', this.boundKeyDown);
 
     root.querySelector('[data-back]')!.addEventListener('click', () => {
       this.callbacks.onUiClick();
@@ -277,7 +355,7 @@ export class EmblemEditorView {
     });
     this.muteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
 
-    root.querySelector('[data-save]')!.addEventListener('click', () => this.saveCurrent());
+    this.saveBtn.addEventListener('click', () => this.saveCurrent());
     bindImeSafeEnter(this.nameInput, () => this.saveCurrent());
     this.nameInput.addEventListener('input', () => {
       this.draft.name = this.nameInput.value;
@@ -285,6 +363,7 @@ export class EmblemEditorView {
 
     this.codeInput.addEventListener('input', () => {
       this.draft.code = this.codeInput.value.slice(0, 4).toUpperCase();
+      this.previewDirty = true;
     });
 
     this.equipBtn.addEventListener('click', () => {
@@ -294,19 +373,24 @@ export class EmblemEditorView {
       this.callbacks.onUiEquip();
       this.syncControls();
       this.renderLibrary();
+      this.previewDirty = true;
       this.flashEquipFeedback();
     });
 
     root.querySelector('[data-dup]')!.addEventListener('click', () => {
+      const existingNames = new Set(this.save.emblems.map((e) => e.name));
       this.draft = {
         ...cloneEmblem(this.draft),
         id: `emblem_custom_${Date.now()}`,
-        name: `${this.draft.name} 改`.slice(0, 12),
+        name: buildUniqueEmblemName(this.draft.name, existingNames),
       };
+      this.clearHistory();
       this.save = this.callbacks.onSaveEmblem(cloneEmblem(this.draft));
       this.callbacks.onUiClick();
       this.syncControls();
       this.renderLibrary();
+      this.boardDirty = true;
+      this.previewDirty = true;
     });
 
     this.deleteBtn.addEventListener('click', () => {
@@ -317,10 +401,12 @@ export class EmblemEditorView {
         this.save.emblems[0] ??
         PRESET_EMBLEMS[0]!;
       this.draft = cloneEmblem(next);
+      this.clearHistory();
       this.callbacks.onUiClick();
       this.syncControls();
       this.renderLibrary();
-      this.drawPixelBoard();
+      this.boardDirty = true;
+      this.previewDirty = true;
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
@@ -328,6 +414,7 @@ export class EmblemEditorView {
         this.draft.mode = btn.dataset.mode as EmblemMode;
         this.callbacks.onUiClick();
         this.syncControls();
+        this.previewDirty = true;
       });
     });
 
@@ -336,6 +423,7 @@ export class EmblemEditorView {
         this.draft.shape = btn.dataset.shape as EmblemShape;
         this.callbacks.onUiClick();
         this.syncControls();
+        this.previewDirty = true;
       });
     });
 
@@ -344,6 +432,7 @@ export class EmblemEditorView {
         this.draft.icon = btn.dataset.icon as EmblemIcon;
         this.callbacks.onUiClick();
         this.syncControls();
+        this.previewDirty = true;
       });
     });
 
@@ -351,12 +440,13 @@ export class EmblemEditorView {
       input.addEventListener('input', () => {
         const key = input.dataset.color as 'bgColor' | 'fgColor' | 'accentColor' | 'borderColor';
         this.draft[key] = input.value;
+        this.previewDirty = true;
       });
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.tool = btn.dataset.tool as 'brush' | 'eraser';
+        this.tool = btn.dataset.tool as 'brush' | 'eraser' | 'fill';
         this.callbacks.onUiClick();
         this.syncControls();
       });
@@ -367,20 +457,18 @@ export class EmblemEditorView {
       this.mirrorX = !this.mirrorX;
       mirrorBtn.setAttribute('aria-pressed', String(this.mirrorX));
       this.callbacks.onUiClick();
+      this.boardDirty = true;
+      this.drawPixelBoard();
     });
 
-    root.querySelector('[data-undo]')!.addEventListener('click', () => {
-      const prev = this.undoStack.pop();
-      if (prev) {
-        this.draft.pixelGrid = prev;
-        this.drawPixelBoard();
-      }
-      this.callbacks.onUiClick();
-    });
+    this.undoBtn.addEventListener('click', () => this.performUndo());
+    this.redoBtn.addEventListener('click', () => this.performRedo());
 
     root.querySelector('[data-clear]')!.addEventListener('click', () => {
       this.pushUndo();
       this.draft.pixelGrid = createEmptyPixelGrid();
+      this.boardDirty = true;
+      this.previewDirty = true;
       this.drawPixelBoard();
       this.callbacks.onUiClick();
     });
@@ -390,45 +478,144 @@ export class EmblemEditorView {
       btn.addEventListener('click', () => {
         this.activeColor = btn.dataset.swatch!;
         customPicker.value = this.activeColor;
-        this.tool = 'brush';
+        if (this.tool === 'eraser') this.tool = 'brush';
         this.syncControls();
       });
     });
     customPicker.addEventListener('input', () => {
       this.activeColor = customPicker.value;
-      this.tool = 'brush';
+      if (this.tool === 'eraser') this.tool = 'brush';
       this.syncControls();
     });
 
+    this.pixelCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.pixelCanvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return;
       e.preventDefault();
+      const cell = this.cellFromEvent(e);
+      if (!cell) return;
       this.pixelCanvas.setPointerCapture(e.pointerId);
       this.pushUndo();
-      this.isPainting = true;
-      this.paintAtEvent(e);
-    });
-    this.pixelCanvas.addEventListener('pointermove', (e) => {
-      const cell = this.cellFromEvent(e);
-      this.hoverCell = cell;
-      if (this.isPainting && cell) {
-        this.applyPixel(cell.x, cell.y);
+
+      if (e.button === 2) {
+        this.activePaintMode = 'eraser';
+        this.isPainting = true;
+        this.lastPaintCell = cell;
+        this.applyPixel(cell.x, cell.y, '');
+      } else if (this.tool === 'fill') {
+        this.isPainting = false;
+        this.lastPaintCell = null;
+        this.floodFill(cell.x, cell.y, this.activeColor);
+      } else {
+        this.activePaintMode = this.tool;
+        this.isPainting = true;
+        this.lastPaintCell = cell;
+        this.applyPixel(cell.x, cell.y, this.activePaintMode === 'eraser' ? '' : this.activeColor);
       }
+
+      this.boardDirty = true;
+      this.previewDirty = true;
       this.drawPixelBoard();
     });
+
+    this.pixelCanvas.addEventListener('pointermove', (e) => {
+      const cell = this.cellFromEvent(e);
+      const hoverChanged =
+        cell?.x !== this.hoverCell?.x || cell?.y !== this.hoverCell?.y;
+      this.hoverCell = cell;
+      if (this.isPainting && cell) {
+        const color = this.activePaintMode === 'eraser' ? '' : this.activeColor;
+        const from = this.lastPaintCell ?? cell;
+        traceLine(from.x, from.y, cell.x, cell.y, (px, py) => {
+          this.applyPixel(px, py, color);
+        });
+        this.lastPaintCell = cell;
+        this.boardDirty = true;
+        this.previewDirty = true;
+      } else if (hoverChanged) {
+        this.boardDirty = true;
+      }
+      if (this.boardDirty) this.drawPixelBoard();
+    });
+
     const endPaint = () => {
       this.isPainting = false;
+      this.lastPaintCell = null;
     };
     this.pixelCanvas.addEventListener('pointerup', endPaint);
     this.pixelCanvas.addEventListener('pointercancel', endPaint);
     this.pixelCanvas.addEventListener('pointerleave', () => {
-      this.hoverCell = null;
-      this.drawPixelBoard();
+      if (this.hoverCell !== null) {
+        this.hoverCell = null;
+        this.boardDirty = true;
+        this.drawPixelBoard();
+      }
     });
+  }
+
+  private clearHistory(): void {
+    this.undoStack = [];
+    this.redoStack = [];
+    this.syncHistoryButtons();
+  }
+
+  private syncHistoryButtons(): void {
+    this.undoBtn.disabled = this.undoStack.length === 0;
+    this.redoBtn.disabled = this.redoStack.length === 0;
   }
 
   private pushUndo(): void {
     this.undoStack.push([...this.draft.pixelGrid]);
-    if (this.undoStack.length > 24) this.undoStack.shift();
+    if (this.undoStack.length > 32) this.undoStack.shift();
+    this.redoStack = [];
+    this.syncHistoryButtons();
+  }
+
+  private performUndo(): void {
+    const prev = this.undoStack.pop();
+    if (!prev) return;
+    this.redoStack.push([...this.draft.pixelGrid]);
+    this.draft.pixelGrid = prev;
+    this.boardDirty = true;
+    this.previewDirty = true;
+    this.syncHistoryButtons();
+    this.drawPixelBoard();
+    this.callbacks.onUiClick();
+  }
+
+  private performRedo(): void {
+    const next = this.redoStack.pop();
+    if (!next) return;
+    this.undoStack.push([...this.draft.pixelGrid]);
+    this.draft.pixelGrid = next;
+    this.boardDirty = true;
+    this.previewDirty = true;
+    this.syncHistoryButtons();
+    this.drawPixelBoard();
+    this.callbacks.onUiClick();
+  }
+
+  private floodFill(startX: number, startY: number, fillColor: string): void {
+    const applyOne = (sx: number, sy: number) => {
+      const target = this.draft.pixelGrid[sy * EMBLEM_GRID_SIZE + sx] ?? '';
+      if (target === fillColor) return;
+      const queue: Array<[number, number]> = [[sx, sy]];
+      const visited = new Uint8Array(EMBLEM_GRID_SIZE * EMBLEM_GRID_SIZE);
+      while (queue.length > 0) {
+        const [x, y] = queue.pop()!;
+        if (x < 0 || x >= EMBLEM_GRID_SIZE || y < 0 || y >= EMBLEM_GRID_SIZE) continue;
+        const idx = y * EMBLEM_GRID_SIZE + x;
+        if (visited[idx]) continue;
+        if ((this.draft.pixelGrid[idx] ?? '') !== target) continue;
+        visited[idx] = 1;
+        this.draft.pixelGrid[idx] = fillColor;
+        queue.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+      }
+    };
+    applyOne(startX, startY);
+    if (this.mirrorX) {
+      applyOne(EMBLEM_GRID_SIZE - 1 - startX, startY);
+    }
   }
 
   private ensureCustomIdForSave(): EmblemConfig {
@@ -448,7 +635,7 @@ export class EmblemEditorView {
     if (this.equipFlashTimer !== null) window.clearTimeout(this.equipFlashTimer);
     this.equipBtn.classList.remove('bm-btn--amber');
     this.equipBtn.classList.add('bm-btn--olive');
-    this.equipBtn.innerHTML = `${UI_ICONS.emblem()}<span>✓ 已装备</span>`;
+    this.equipBtn.innerHTML = `${UI_ICONS.check()}<span>已装备</span>`;
     this.equipFlashTimer = window.setTimeout(() => {
       this.equipFlashTimer = null;
       this.equipBtn.classList.remove('bm-btn--olive');
@@ -459,7 +646,7 @@ export class EmblemEditorView {
 
   private flashSaveFeedback(): void {
     if (this.saveFlashTimer !== null) window.clearTimeout(this.saveFlashTimer);
-    this.saveBtn.innerHTML = `${UI_ICONS.save()}<span>✓ 已保存</span>`;
+    this.saveBtn.innerHTML = `${UI_ICONS.check()}<span>已保存</span>`;
     this.saveFlashTimer = window.setTimeout(() => {
       this.saveFlashTimer = null;
       this.saveBtn.innerHTML = `${UI_ICONS.save()}<span>保存</span>`;
@@ -472,6 +659,7 @@ export class EmblemEditorView {
     this.callbacks.onUiEquip();
     this.syncControls();
     this.renderLibrary();
+    this.previewDirty = true;
     this.flashSaveFeedback();
   }
 
@@ -484,15 +672,7 @@ export class EmblemEditorView {
     return { x, y };
   }
 
-  private paintAtEvent(e: PointerEvent): void {
-    const cell = this.cellFromEvent(e);
-    if (!cell) return;
-    this.applyPixel(cell.x, cell.y);
-    this.drawPixelBoard();
-  }
-
-  private applyPixel(x: number, y: number): void {
-    const color = this.tool === 'eraser' ? '' : this.activeColor;
+  private applyPixel(x: number, y: number, color: string): void {
     this.draft.pixelGrid[y * EMBLEM_GRID_SIZE + x] = color;
     if (this.mirrorX) {
       const mx = EMBLEM_GRID_SIZE - 1 - x;
@@ -504,6 +684,14 @@ export class EmblemEditorView {
     this.nameInput.value = this.draft.name;
     this.codeInput.value = this.draft.code;
     this.deleteBtn.disabled = this.presetIds.has(this.draft.id);
+    this.editorColEl.dataset.emblemMode = this.draft.mode;
+    const pixelOn = this.draft.mode === 'pixel' || this.draft.mode === 'hybrid';
+    const vectorOn = this.draft.mode === 'vector' || this.draft.mode === 'hybrid';
+    this.layerTagPixelEl.dataset.active = String(pixelOn);
+    this.layerTagVectorEl.dataset.active = String(vectorOn);
+    this.layerTagPixelEl.textContent = pixelOn ? '像素层 · 启用' : '像素层 · 隐藏';
+    this.layerTagVectorEl.textContent = vectorOn ? '矢量层 · 启用' : '矢量层 · 隐藏';
+    this.syncHistoryButtons();
 
     this.element.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.mode === this.draft.mode));
@@ -520,7 +708,7 @@ export class EmblemEditorView {
     this.element.querySelectorAll<HTMLButtonElement>('[data-swatch]').forEach((btn) => {
       btn.setAttribute(
         'aria-pressed',
-        String(this.tool === 'brush' && btn.dataset.swatch === this.activeColor),
+        String(this.tool !== 'eraser' && btn.dataset.swatch === this.activeColor),
       );
     });
     this.element.querySelectorAll<HTMLInputElement>('[data-color]').forEach((input) => {
@@ -554,10 +742,12 @@ export class EmblemEditorView {
 
       btn.addEventListener('click', () => {
         this.draft = cloneEmblem(em);
-        this.undoStack = [];
+        this.clearHistory();
         this.callbacks.onUiClick();
         this.syncControls();
         this.renderLibrary();
+        this.boardDirty = true;
+        this.previewDirty = true;
         this.drawPixelBoard();
       });
 
@@ -568,7 +758,19 @@ export class EmblemEditorView {
   private drawPixelBoard(): void {
     const ctx = this.pixelCtx;
     if (!ctx) return;
-    const size = this.pixelCanvas.width;
+
+    const rect = this.pixelCanvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssSize = Math.max(220, Math.round(rect.width || 336));
+    const backing = Math.round(cssSize * dpr);
+    if (this.pixelCanvas.width !== backing || this.pixelCanvas.height !== backing) {
+      this.pixelCanvas.width = backing;
+      this.pixelCanvas.height = backing;
+    }
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const size = cssSize;
     const cell = size / EMBLEM_GRID_SIZE;
 
     for (let y = 0; y < EMBLEM_GRID_SIZE; y++) {
@@ -596,24 +798,34 @@ export class EmblemEditorView {
     }
 
     if (this.mirrorX) {
-      ctx.strokeStyle = 'rgba(94, 227, 255, 0.85)';
+      ctx.strokeStyle = 'rgba(94, 227, 255, 0.9)';
       ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.moveTo(size / 2, 0);
       ctx.lineTo(size / 2, size);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     if (this.hoverCell) {
       ctx.strokeStyle = '#ffd06b';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2;
       ctx.strokeRect(
         this.hoverCell.x * cell + 1,
         this.hoverCell.y * cell + 1,
         cell - 2,
         cell - 2,
       );
+      if (this.mirrorX) {
+        const mx = EMBLEM_GRID_SIZE - 1 - this.hoverCell.x;
+        ctx.strokeStyle = 'rgba(94, 227, 255, 0.8)';
+        ctx.strokeRect(mx * cell + 1, this.hoverCell.y * cell + 1, cell - 2, cell - 2);
+      }
     }
+
+    ctx.restore();
+    this.boardDirty = false;
   }
 
   updateMute(muted: boolean): void {
@@ -621,22 +833,53 @@ export class EmblemEditorView {
     this.muteBtn.innerHTML = muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn();
   }
 
-  updateTargetVehicle(vehicle: VehicleBlueprint, save: SaveData): void {
+  updateTargetVehicle(vehicle: VehicleBlueprint, save: SaveData, syncDraft = false): void {
     this.targetVehicle = cloneBlueprint(vehicle);
     this.save = save;
+    if (syncDraft) {
+      const next =
+        vehicle.emblem ??
+        save.emblems.find((e) => e.id === save.activeEmblemId) ??
+        PRESET_EMBLEMS[0]!;
+      this.draft = cloneEmblem(next);
+      this.clearHistory();
+      this.syncControls();
+      this.boardDirty = true;
+    } else {
+      const external = save.emblems.find((e) => e.id === this.draft.id);
+      if (!external) {
+        const fallback =
+          save.emblems.find((e) => e.id === save.activeEmblemId) ?? PRESET_EMBLEMS[0]!;
+        this.draft = cloneEmblem(fallback);
+        this.clearHistory();
+        this.syncControls();
+        this.boardDirty = true;
+      }
+    }
+    this.previewDirty = true;
     this.renderLibrary();
   }
 
   render(dtSec: number): void {
     this.elapsedSec += dtSec;
 
-    if (this.previewCtx) {
-      this.renderer.renderEmblemPreview(
-        this.previewCtx,
-        this.draft,
-        this.previewCanvas.width,
-        this.previewCanvas.height,
-      );
+    if (this.boardDirty) {
+      this.drawPixelBoard();
+    }
+
+    if (this.previewCtx && this.previewDirty) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const css = 168;
+      const backing = Math.round(css * dpr);
+      if (this.previewCanvas.width !== backing || this.previewCanvas.height !== backing) {
+        this.previewCanvas.width = backing;
+        this.previewCanvas.height = backing;
+      }
+      this.previewCtx.save();
+      this.previewCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.renderer.renderEmblemPreview(this.previewCtx, this.draft, css, css);
+      this.previewCtx.restore();
+      this.previewDirty = false;
     }
 
     if (this.tankCtx) {

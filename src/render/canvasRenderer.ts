@@ -11,7 +11,7 @@ import {
 } from '@shared/index';
 import { drawRivet, drawSteelPlate, INK, tracePolygon, withAlpha } from './drawUtils';
 import { clearEmblemCache, renderEmblemToContext } from './emblemRenderer';
-import { drawBoss, drawEntityVehicle, drawVehicle } from './vehicleRenderer';
+import { drawBoss, drawBossLaserOverlay, drawEntityVehicle, drawVehicle } from './vehicleRenderer';
 import { VfxSystem } from './vfx';
 import {
   AssetImageCache,
@@ -25,6 +25,7 @@ import {
   drawProjectile,
   drawScreenOverlays,
   drawSecretDoor,
+  drawZoneGate,
 } from './worldRenderer';
 
 const DEFAULT_PRELOAD_URLS = [
@@ -33,6 +34,8 @@ const DEFAULT_PRELOAD_URLS = [
   '/assets/art/bg-foundry.png',
   '/assets/art/bg-fortress.png',
   '/assets/art/bg-arena.png',
+  '/assets/art/bg-arena-furnace.png',
+  '/assets/art/bg-arena-dock.png',
 ];
 
 function drawHangarBackdrop(
@@ -129,6 +132,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
   let lastTitleExplosionBucket = -1;
   let lastTitleTimeSec: number | null = null;
   let lastSmokeEmitTime = 0;
+  let lastBackingW = 0;
+  let lastBackingH = 0;
+  let lastDpr = 0;
+  let lastStyleW = '';
+  let lastStyleH = '';
+  let lastShakeX = 0;
+  let lastShakeY = 0;
 
   const imageCache = new AssetImageCache();
   const battleVfx = new VfxSystem();
@@ -142,16 +152,90 @@ export function createCanvasRenderer(): CanvasRendererLike {
     const aspect = LOGICAL_WIDTH / LOGICAL_HEIGHT;
     const fitW = width / height > aspect ? Math.round(height * aspect) : Math.round(width);
     const fitH = Math.round(fitW / aspect);
+    const backingW = Math.round(LOGICAL_WIDTH * dpr);
+    const backingH = Math.round(LOGICAL_HEIGHT * dpr);
 
-    target.width = Math.round(LOGICAL_WIDTH * dpr);
-    target.height = Math.round(LOGICAL_HEIGHT * dpr);
-    target.style.width = `${fitW}px`;
-    target.style.height = `${fitH}px`;
-
-    const ctx = target.getContext('2d');
-    if (ctx) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Avoid backing-store reallocation & style layout thrashing when unchanged
+    if (target.width !== backingW || target.height !== backingH || lastBackingW !== backingW || lastBackingH !== backingH || lastDpr !== dpr) {
+      target.width = backingW;
+      target.height = backingH;
+      lastBackingW = backingW;
+      lastBackingH = backingH;
+      lastDpr = dpr;
+      const ctx = target.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
     }
+
+    const nextStyleW = `${fitW}px`;
+    const nextStyleH = `${fitH}px`;
+    if (lastStyleW !== nextStyleW) {
+      target.style.width = nextStyleW;
+      lastStyleW = nextStyleW;
+    }
+    if (lastStyleH !== nextStyleH) {
+      target.style.height = nextStyleH;
+      lastStyleH = nextStyleH;
+    }
+  }
+
+  function findSupportSurfaceY(
+    x: number,
+    feetY: number,
+    platforms: readonly { x: number; y: number; width: number }[],
+    groundY: number,
+  ): number {
+    let bestY = groundY;
+    for (let i = 0; i < platforms.length; i++) {
+      const p = platforms[i]!;
+      if (x >= p.x - 18 && x <= p.x + p.width + 18 && p.y >= feetY - 12 && p.y < bestY) {
+        bestY = p.y;
+      }
+    }
+    return bestY;
+  }
+
+  function drawHookTether(
+    ctx: CanvasRenderingContext2D,
+    ownerX: number,
+    ownerY: number,
+    hookX: number,
+    hookY: number,
+    timeSec: number,
+  ): void {
+    ctx.save();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 6.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ownerX, ownerY);
+    ctx.lineTo(hookX, hookY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#5ee8ff';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(ownerX, ownerY);
+    const segs = 6;
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      const jitter = Math.sin(timeSec * 38 + i * 2.3) * 3.5;
+      ctx.lineTo(ownerX + (hookX - ownerX) * t, ownerY + (hookY - ownerY) * t + jitter);
+    }
+    ctx.lineTo(hookX, hookY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([7, 7]);
+    ctx.lineDashOffset = -timeSec * 120;
+    ctx.beginPath();
+    ctx.moveTo(ownerX, ownerY);
+    ctx.lineTo(hookX, hookY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   return {
@@ -184,8 +268,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
     },
 
     renderBattle(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, dtSec: number): void {
+      const paused = snapshot.phase === 'paused';
       const clampedDt = Math.max(0, Math.min(0.05, dtSec));
-      const vfxDt = snapshot.phase === 'paused' ? 0 : battleVfx.consumeHitstop(clampedDt);
+      const slowScale =
+        snapshot.slowMoScale !== undefined && snapshot.slowMoScale > 0 && snapshot.slowMoScale < 1
+          ? snapshot.slowMoScale
+          : 1;
+      const vfxDt = paused ? 0 : battleVfx.consumeHitstop(clampedDt * slowScale);
       battleTimeSec += vfxDt;
 
       // Consume any VFX events carried inside the snapshot once per tick
@@ -197,15 +286,25 @@ export function createCanvasRenderer(): CanvasRendererLike {
       }
 
       battleVfx.setGroundY(snapshot.groundY);
-      if (snapshot.phase !== 'paused') {
+      if (!paused) {
         battleVfx.update(vfxDt);
 
-        // Emit subtle ambient smoke & sparks from damaged vehicles/bosses
+        // Emit exhaust smoke, damage sparks & wreckage blasts
         if (battleTimeSec - lastSmokeEmitTime > 0.14) {
           lastSmokeEmitTime = battleTimeSec;
           for (const ent of snapshot.entities) {
             if (!ent.alive) continue;
             const hpRatio = ent.maxHp > 0 ? ent.hp / ent.maxHp : 1;
+            // Subtle tailpipe exhaust when driving
+            if (Math.abs(ent.vx) > 40) {
+              battleVfx.spawnAmbientSmoke(
+                ent.x - ent.facing * 38,
+                ent.y + ent.height - 46,
+                5 + Math.random() * 2.5,
+                '#766d63',
+                -24,
+              );
+            }
             if (hpRatio < 0.65 || ent.flags.burningTimerMs > 0) {
               battleVfx.spawnAmbientSmoke(
                 ent.x + (Math.random() - 0.5) * 20,
@@ -214,35 +313,55 @@ export function createCanvasRenderer(): CanvasRendererLike {
                 hpRatio < 0.35 ? '#261f1a' : '#574c42',
                 -48,
               );
+              if (hpRatio < 0.4) {
+                battleVfx.spawnSawSparks(ent.x + (Math.random() - 0.5) * 22, ent.y + ent.height * 0.45, Math.random() < 0.5 ? -1 : 1);
+              }
             }
             if (ent.flags.meleeActive && ent.blueprint.secondaryId === 'secondary_chainsaw') {
               battleVfx.spawnSawSparks(ent.x + ent.facing * 52, ent.y + ent.height * 0.62, ent.facing);
             }
           }
-          if (snapshot.boss && snapshot.boss.alive) {
+          if (snapshot.boss && (snapshot.boss.alive || (snapshot.boss.deathProgress ?? 0) > 0)) {
             const bRatio = snapshot.boss.maxHp > 0 ? snapshot.boss.hp / snapshot.boss.maxHp : 1;
-            if (bRatio < 0.6 || snapshot.boss.phase >= 2) {
+            const dyingBoss = !snapshot.boss.alive || (snapshot.boss.deathProgress ?? 0) > 0;
+            if (dyingBoss || bRatio < 0.6 || snapshot.boss.phase >= 2) {
               battleVfx.spawnAmbientSmoke(
-                snapshot.boss.x + (Math.random() - 0.5) * snapshot.boss.width * 0.5,
-                snapshot.boss.y + 20,
-                14,
-                '#2b221c',
-                -62,
+                snapshot.boss.x + (Math.random() - 0.5) * snapshot.boss.width * 0.6,
+                snapshot.boss.y + 20 + Math.random() * 35,
+                dyingBoss ? 18 : 14,
+                dyingBoss ? '#1f1916' : '#2b221c',
+                dyingBoss ? -78 : -62,
               );
+              if (dyingBoss) {
+                battleVfx.spawnSawSparks(
+                  snapshot.boss.x + (Math.random() - 0.5) * snapshot.boss.width * 0.5,
+                  snapshot.boss.y + snapshot.boss.height * 0.5,
+                  Math.random() < 0.5 ? -1 : 1,
+                );
+              }
             }
           }
         }
       }
 
-      // Compute DPR-independent logical viewport shake offset
+      // Unified Math.max camera shake (eliminates double-stacking) & freezes when paused
       const snapShake = snapshot.cameraShake ?? 0;
-      const shakeOffset = battleVfx.getShakeOffset();
-      const totalShakeX =
-        shakeOffset.x + (snapShake > 0.1 ? (Math.random() - 0.5) * snapShake * 1.4 : 0);
-      const totalShakeY =
-        shakeOffset.y + (snapShake > 0.1 ? (Math.random() - 0.5) * snapShake * 1.2 : 0);
+      const vfxShake = battleVfx.getShakeMagnitude();
+      const fusedShake = Math.max(snapShake * 0.85, vfxShake);
+      if (!paused) {
+        if (fusedShake <= 0.15) {
+          lastShakeX = 0;
+          lastShakeY = 0;
+        } else {
+          // Clamped strictly inside 1.035x background overscan margin (±22px X, ±12px Y)
+          lastShakeX = Math.max(-18, Math.min(18, (Math.random() - 0.5) * 2 * fusedShake));
+          lastShakeY = Math.max(-12, Math.min(12, (Math.random() - 0.5) * 1.4 * fusedShake));
+        }
+      }
+      const totalShakeX = Math.round(lastShakeX);
+      const totalShakeY = Math.round(lastShakeY);
 
-      // 1) Parallax Background (screen space)
+      // 1) Parallax Background (screen space with 1.035x overscan & synced shake)
       ctx.save();
       const hasBgArt = Boolean(imageCache.get(snapshot.bgArt));
       drawBackground(
@@ -256,6 +375,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
         battleTimeSec,
         snapshot.skyTint,
         snapshot.mode === 'pvp' ? 0 : 0.28,
+        totalShakeX,
+        totalShakeY,
       );
 
       // 2) World Space Layer
@@ -274,10 +395,25 @@ export function createCanvasRenderer(): CanvasRendererLike {
         hasBgArt,
       );
 
+      // PVE zone exit steel bulkhead gate (slides open once zone is cleared!)
+      if (snapshot.mode === 'pve') {
+        drawZoneGate(
+          ctx,
+          snapshot.worldWidth,
+          snapshot.groundY,
+          snapshot.zoneCleared,
+          snapshot.isBossZone,
+          battleTimeSec,
+        );
+      }
+
       // One-way elevated platforms
       for (const plat of snapshot.platforms) {
         drawPlatform(ctx, plat);
       }
+
+      // Ground scorch marks underneath entities & props
+      battleVfx.renderBehind(ctx);
 
       // Environmental hazards (saw pits / lava vents / steam jets / electric floors)
       for (const hazard of snapshot.hazards) {
@@ -299,20 +435,24 @@ export function createCanvasRenderer(): CanvasRendererLike {
         drawPickup(ctx, pickup, battleTimeSec);
       }
 
-      // Contact shadows under entities
+      // Contact shadows projected directly onto ground or supporting platform beneath each vehicle!
+      const entityGroundDists = new Map<string, number>();
       for (const ent of snapshot.entities) {
         if (!ent.alive) continue;
-        const distFromGround = Math.max(0, snapshot.groundY - (ent.y + ent.height));
-        const shadowScale = Math.max(0.35, 1 - distFromGround / 320);
-        ctx.fillStyle = `rgba(12, 9, 6, ${(0.4 * shadowScale).toFixed(3)})`;
+        const feetY = ent.y + ent.height;
+        const supportY = findSupportSurfaceY(ent.x, feetY, snapshot.platforms, snapshot.groundY);
+        const distFromSupport = Math.max(0, supportY - feetY);
+        entityGroundDists.set(ent.id, distFromSupport);
+        const shadowScale = Math.max(0.35, 1 - distFromSupport / 280);
+        ctx.fillStyle = `rgba(12, 9, 6, ${(0.42 * shadowScale).toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(ent.x, snapshot.groundY + 2, 42 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+        ctx.ellipse(ent.x, supportY + 2, 42 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Boss behind/aligned with combatants
-      if (snapshot.boss && snapshot.boss.alive) {
-        drawBoss(ctx, snapshot.boss, battleTimeSec);
+      // Boss (kept visible while alive OR during 1.5s death explosion wreckage!)
+      if (snapshot.boss && (snapshot.boss.alive || (snapshot.boss.deathProgress ?? 0) > 0)) {
+        drawBoss(ctx, snapshot.boss, battleTimeSec, snapshot.groundY);
       }
 
       // Entities (enemies first, then P2, then P1 on top for visual clarity)
@@ -320,19 +460,49 @@ export function createCanvasRenderer(): CanvasRendererLike {
         const rank = (e: typeof a) => (e.isPlayer ? 3 : e.team === 'p2' ? 2 : 1);
         return rank(a) - rank(b);
       });
+      const isVictory = snapshot.phase === 'victory';
+      const entityById = new Map<string, typeof ordered[number]>();
       for (const ent of ordered) {
-        drawEntityVehicle(ctx, ent, battleTimeSec);
+        entityById.set(ent.id, ent);
+        drawEntityVehicle(
+          ctx,
+          ent,
+          battleTimeSec,
+          entityGroundDists.get(ent.id) ?? 0,
+          isVictory && ent.isPlayer,
+        );
+      }
+
+      // Live electromagnetic tether cables from firing vehicle to real flying hook projectiles
+      for (const proj of snapshot.projectiles) {
+        if (proj.kind !== 'hook') continue;
+        const owner = entityById.get(proj.ownerId);
+        if (owner && owner.alive) {
+          drawHookTether(
+            ctx,
+            owner.x + owner.facing * 32,
+            owner.y + owner.height - 28,
+            proj.x,
+            proj.y,
+            battleTimeSec,
+          );
+        }
       }
 
       // Projectiles
       for (const proj of snapshot.projectiles) {
-        drawProjectile(ctx, proj, battleTimeSec);
+        drawProjectile(ctx, proj, battleTimeSec, paused);
       }
 
-      // VFX particles / comic explosions / hit text
+      // Foreground Boss laser sweep beam (drawn IN FRONT of combatants!)
+      if (snapshot.boss && snapshot.boss.alive && snapshot.boss.attackState === 'laser_sweep') {
+        drawBossLaserOverlay(ctx, snapshot.boss, snapshot.groundY, battleTimeSec);
+      }
+
+      // VFX particles / comic explosions / starburst bubbles / hit text
       battleVfx.renderFront(ctx);
 
-      // Compact world-space HP & PVP shield pips above combatants
+      // Compact world-space HP & PVP shield pips lifted cleanly above pilot helmet
       for (const ent of ordered) {
         drawEntityWorldHud(ctx, ent, snapshot.mode === 'pvp');
       }
@@ -472,10 +642,14 @@ export function createCanvasRenderer(): CanvasRendererLike {
         ctx.fillRect(0, 0, width * 0.62, height);
       }
 
-      // Live patrolling duel demo silhouettes along the right-lower stage
-      const leftX = width * 0.58 + Math.sin(t * 0.85) * 28;
-      const rightX = width * 0.86 + Math.cos(t * 0.75) * 22;
-      const fireBeat = (t % 2.4);
+      // Live patrolling duel demo positioned on lower-left foreground stage, leaving right hero tank unobstructed!
+      const leftPhase = t * 0.85;
+      const rightPhase = t * 0.72;
+      const leftX = width * 0.14 + Math.sin(leftPhase) * 20;
+      const rightX = width * 0.34 + Math.cos(rightPhase) * 16;
+      const leftVx = Math.cos(leftPhase) * 17;
+      const rightVx = -Math.sin(rightPhase) * 11.5;
+      const fireBeat = t % 2.4;
       const firingLeft = fireBeat > 0.25 && fireBeat < 0.45;
       const firingRight = fireBeat > 1.35 && fireBeat < 1.55;
 
@@ -489,22 +663,22 @@ export function createCanvasRenderer(): CanvasRendererLike {
         if (bucket !== lastTitleExplosionBucket) {
           lastTitleExplosionBucket = bucket;
           showcaseVfx.spawnAmbientExplosion(
-            rightX - 30 + Math.sin(bucket * 3.1) * 44,
-            groundY - 56 - Math.abs(Math.cos(bucket * 1.9)) * 42,
-            66,
-            1.15,
+            (leftX + rightX) * 0.5 + Math.sin(bucket * 3.1) * 32,
+            groundY - 52 - Math.abs(Math.cos(bucket * 1.9)) * 28,
+            52,
+            0.95,
           );
-          showcaseVfx.spawnAmbientSmoke(leftX - 40, groundY - 40, 12, '#3a3028', -46);
+          showcaseVfx.spawnAmbientSmoke(leftX - 36, groundY - 36, 11, '#3a3028', -46);
         }
       }
 
-      const scale = Math.max(0.75, Math.min(1.2, width / 1180));
+      const scale = Math.max(0.62, Math.min(0.92, width / 1420));
 
       // Ground shadows
       ctx.fillStyle = 'rgba(10, 8, 6, 0.48)';
       ctx.beginPath();
-      ctx.ellipse(leftX, groundY + 2, 52 * scale, 10 * scale, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX, groundY + 2, 50 * scale, 9 * scale, 0, 0, Math.PI * 2);
+      ctx.ellipse(leftX, groundY + 2, 50 * scale, 9 * scale, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX, groundY + 2, 48 * scale, 8.5 * scale, 0, 0, Math.PI * 2);
       ctx.fill();
 
       drawVehicle(ctx, {
@@ -513,13 +687,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
         bottomY: groundY,
         scale,
         facing: 1,
-        wheelAngle: t * 2.4,
-        legPhase: t * 4.2,
+        wheelAngle: Math.sin(leftPhase) * 1.8 + t * 0.4,
+        legPhase: t * 3.6,
         aimAngle: -0.05,
         recoilOffset: firingLeft ? 8 : 0,
-        muzzleFlash: firingLeft ? 1.15 : 0,
-        meleeActive: fireBeat > 0.6 && fireBeat < 1.1,
-        vx: 110,
+        muzzleFlash: firingLeft ? 1.1 : 0,
+        meleeActive: fireBeat > 0.6 && fireBeat < 1.05,
+        vx: leftVx * 4,
         grounded: true,
         timeSec: t,
       });
@@ -530,24 +704,26 @@ export function createCanvasRenderer(): CanvasRendererLike {
         bottomY: groundY,
         scale: scale * 0.94,
         facing: -1,
-        wheelAngle: -t * 1.8,
-        legPhase: t * 3.5,
-        aimAngle: Math.PI + 0.08,
+        // World wheel rotation sign matches horizontal travel (- left, + right)
+        wheelAngle: Math.cos(rightPhase) * 1.6 - t * 0.4,
+        legPhase: t * 3.2,
+        aimAngle: Math.PI + 0.06,
         recoilOffset: firingRight ? 7 : 0,
-        muzzleFlash: firingRight ? 1.0 : 0,
-        hpRatio: 0.58,
-        vx: -70,
+        muzzleFlash: firingRight ? 0.95 : 0,
+        hpRatio: 0.64,
+        vx: rightVx * 4,
         grounded: true,
         timeSec: t,
       });
 
-      // Occasional glowing tracer streaking between demo machines
+      // Occasional glowing tracer streaking between left-stage demo machines
       if (firingLeft) {
-        const px = leftX + 68 * scale + (fireBeat - 0.25) * 900;
+        const span = Math.max(20, rightX - leftX - 48 * scale);
+        const px = leftX + 48 * scale + ((fireBeat - 0.25) / 0.2) * span;
         ctx.strokeStyle = '#ffeb75';
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.moveTo(px - 36, groundY - 46 * scale);
+        ctx.moveTo(px - 28, groundY - 46 * scale);
         ctx.lineTo(px, groundY - 46 * scale);
         ctx.stroke();
       }
@@ -574,6 +750,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
       showcaseVfx.clear();
       lastSnapshotTick = -1;
       lastSmokeEmitTime = 0;
+      lastShakeX = 0;
+      lastShakeY = 0;
     },
 
     dispose(): void {
@@ -582,6 +760,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
       clearEmblemCache();
       imageCache.clear();
       canvas = null;
+      lastBackingW = 0;
+      lastBackingH = 0;
+      lastDpr = 0;
+      lastStyleW = '';
+      lastStyleH = '';
+      lastShakeX = 0;
+      lastShakeY = 0;
     },
   };
 }

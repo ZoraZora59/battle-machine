@@ -6,7 +6,7 @@ import {
   type InputState,
   type PlatformDef,
 } from '@shared/index';
-import type { RuntimeEntity, RuntimeProjectile } from './runtime';
+import { GRAVITY, clamp, type RuntimeEntity, type RuntimeHazard, type RuntimeProjectile } from './runtime';
 
 interface DifficultyProfile {
   reactionIntervalMs: number;
@@ -17,38 +17,50 @@ interface DifficultyProfile {
   fireAggression: number;
   meleeReactionPx: number;
   jumpChance: number;
+  burstHoldMs: [number, number];
+  burstRestMs: [number, number];
+  shootShieldMistake: number;
 }
 
 const DIFFICULTY_PROFILES: Readonly<Record<AiDifficulty, DifficultyProfile>> = {
   easy: {
-    reactionIntervalMs: 360,
-    shieldChance: 0.22,
-    shieldLookaheadSec: 0.16,
+    reactionIntervalMs: 380,
+    shieldChance: 0.25,
+    shieldLookaheadSec: 0.18,
     aimErrorRad: 0.18,
     leadFactor: 0,
-    fireAggression: 0.42,
+    fireAggression: 0.48,
     meleeReactionPx: 105,
     jumpChance: 0.012,
+    burstHoldMs: [180, 300],
+    burstRestMs: [560, 880],
+    shootShieldMistake: 0.25,
   },
   normal: {
-    reactionIntervalMs: 180,
-    shieldChance: 0.62,
+    reactionIntervalMs: 185,
+    shieldChance: 0.65,
     shieldLookaheadSec: 0.28,
     aimErrorRad: 0.08,
-    leadFactor: 0.48,
-    fireAggression: 0.72,
+    leadFactor: 0.5,
+    fireAggression: 0.76,
     meleeReactionPx: 130,
-    jumpChance: 0.028,
+    jumpChance: 0.026,
+    burstHoldMs: [240, 420],
+    burstRestMs: [300, 520],
+    shootShieldMistake: 0.08,
   },
   hard: {
-    reactionIntervalMs: 75,
+    reactionIntervalMs: 85,
     shieldChance: 0.9,
     shieldLookaheadSec: 0.36,
     aimErrorRad: 0.025,
     leadFactor: 0.85,
-    fireAggression: 0.92,
+    fireAggression: 0.94,
     meleeReactionPx: 155,
-    jumpChance: 0.045,
+    jumpChance: 0.042,
+    burstHoldMs: [280, 520],
+    burstRestMs: [140, 260],
+    shootShieldMistake: 0,
   },
 };
 
@@ -102,36 +114,62 @@ function detectIncomingThreat(
   return false;
 }
 
+function detectHazardAhead(
+  self: RuntimeEntity,
+  moveDir: number,
+  hazards: readonly RuntimeHazard[],
+): boolean {
+  if (hazards.length === 0) return false;
+  const feetY = self.y + self.height;
+  const probeX = self.x + moveDir * 105;
+  for (const h of hazards) {
+    if (!h.active && !h.warning) continue;
+    if (feetY < h.y - 24) continue;
+    const standingIn = self.x >= h.x - 16 && self.x <= h.x + h.width + 16;
+    const movingInto = moveDir !== 0 && probeX >= h.x - 16 && probeX <= h.x + h.width + 16;
+    if (standingIn || movingInto) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function computeAiInput(
   self: RuntimeEntity,
   opponent: RuntimeEntity,
   projectiles: readonly RuntimeProjectile[],
-  _platforms: readonly PlatformDef[],
+  platforms: readonly PlatformDef[],
   difficulty: AiDifficulty,
   dtMs: number,
   rng: () => number,
+  hazards: readonly RuntimeHazard[] = [],
 ): InputState {
   const input = createNeutralInput();
   if (!self.alive || !opponent.alive) return input;
 
+  const profile = DIFFICULTY_PROFILES[difficulty];
   if (!self.aiMemory) {
+    // Initialize reactionTimerMs > 0 so Easy AI never pops a 0ms frame-1 perfect shield!
     self.aiMemory = {
-      reactionTimerMs: 0,
+      reactionTimerMs: profile.reactionIntervalMs,
       decisionTimerMs: 0,
       strafeDir: self.x > opponent.x ? -1 : 1,
       burstHoldMs: 0,
       burstRestMs: 0,
       wantJump: false,
+      jumpHoldMs: 0,
     };
   }
 
   const mem = self.aiMemory;
-  const profile = DIFFICULTY_PROFILES[difficulty];
   const primary = getPrimaryById(self.blueprint.primaryId);
   const secondary = getSecondaryById(self.blueprint.secondaryId);
 
-  mem.reactionTimerMs -= dtMs;
+  mem.reactionTimerMs = Math.max(0, mem.reactionTimerMs - dtMs);
   mem.decisionTimerMs -= dtMs;
+  if (mem.burstHoldMs > 0) mem.burstHoldMs = Math.max(0, mem.burstHoldMs - dtMs);
+  if (mem.burstRestMs > 0) mem.burstRestMs = Math.max(0, mem.burstRestMs - dtMs);
+  if (mem.jumpHoldMs > 0) mem.jumpHoldMs = Math.max(0, mem.jumpHoldMs - dtMs);
 
   const dx = opponent.x - self.x;
   const dy = opponent.y + opponent.height * 0.5 - (self.y + self.height * 0.5);
@@ -165,48 +203,84 @@ export function computeAiInput(
   }
 
   // Movement strategy.
+  let moveDir: -1 | 0 | 1 = 0;
   if (absDx > idealMax) {
-    if (dirToOpp === 1) input.right = true;
-    else input.left = true;
+    moveDir = dirToOpp;
   } else if (absDx < idealMin) {
     // Avoid backing into arena corners indefinitely; hop over cornering enemy instead.
     if (self.x < 120 || self.x > 1160) {
-      if (dirToOpp === 1) input.right = true;
-      else input.left = true;
+      moveDir = dirToOpp;
       mem.wantJump = true;
-    } else if (dirToOpp === 1) {
-      input.left = true;
     } else {
-      input.right = true;
+      moveDir = (dirToOpp * -1) as 1 | -1;
     }
   } else {
     if (mem.decisionTimerMs <= 0) {
       mem.strafeDir = rng() < 0.5 ? 1 : -1;
       mem.decisionTimerMs = 450 + rng() * 650;
     }
-    if (mem.strafeDir === 1) input.right = true;
-    else input.left = true;
+    moveDir = mem.strafeDir;
   }
+  if (moveDir === 1) input.right = true;
+  else if (moveDir === -1) input.left = true;
 
-  // Predictive aiming.
-  const travelTime = absDx / Math.max(300, primary.profile.projectileSpeed);
+  // Predictive aiming (with mortar ballistic lead & gravity compensation).
+  const originY = self.y + self.height * 0.42;
+  const speed = Math.max(300, primary.profile.projectileSpeed);
+  const travelTime = clamp(absDx / speed, 0.08, 1.35);
   const leadX = opponent.x + opponent.vx * travelTime * profile.leadFactor;
   const leadY = opponent.y + opponent.height * 0.45 + opponent.vy * travelTime * profile.leadFactor * 0.4;
   const aimError = (rng() - 0.5) * 2 * profile.aimErrorRad;
-  let aimAngle = Math.atan2(leadY - (self.y + self.height * 0.42), leadX - self.x) + aimError;
+
+  let aimAngle: number;
   if (primary.id === 'primary_mortar') {
-    const upBias = Math.min(0.65, 0.25 + absDx / 900);
-    aimAngle = dirToOpp === 1 ? -upBias : Math.PI + upBias;
+    const g = GRAVITY * primary.profile.gravityScale;
+    const dxLead = leadX - self.x;
+    const dyBallistic = leadY - originY - 0.5 * g * travelTime * travelTime;
+    const rawMortar = Math.atan2(dyBallistic, Math.abs(dxLead) < 10 ? dirToOpp * 10 : dxLead);
+    // Keep angle in reasonable lob range.
+    const elev = clamp(
+      Math.atan2(Math.sin(rawMortar), Math.abs(Math.cos(rawMortar))),
+      -0.95,
+      -0.08,
+    );
+    aimAngle = (dirToOpp === 1 ? elev : Math.PI - elev) + aimError * 0.75;
+  } else {
+    aimAngle = Math.atan2(leadY - originY, leadX - self.x) + aimError;
   }
   input.aimAngle = Number.isFinite(aimAngle) ? aimAngle : dirToOpp === 1 ? 0 : Math.PI;
 
-  // Platform pursuit / evasion jumps.
-  if (mem.wantJump || (dy < -95 && self.flags.grounded) || rng() < profile.jumpChance) {
+  // Platform navigation: drop through one-way platforms to ambush enemies below.
+  const feetY = self.y + self.height;
+  const onOneWay =
+    self.flags.grounded &&
+    platforms.some(
+      (p) =>
+        p.oneWay !== false &&
+        Math.abs(feetY - p.y) <= 8 &&
+        self.x + self.width * 0.4 > p.x &&
+        self.x - self.width * 0.4 < p.x + p.width,
+    );
+  const hazardAhead = detectHazardAhead(self, moveDir, hazards);
+
+  if (onOneWay && dy > 85 && absDx < 240 && !hazardAhead && rng() < 0.08) {
+    input.down = true;
     input.jump = true;
+    mem.jumpHoldMs = 0;
+  } else if (
+    mem.wantJump ||
+    hazardAhead ||
+    (dy < -85 && self.flags.grounded) ||
+    (rng() < profile.jumpChance && self.flags.grounded)
+  ) {
+    mem.jumpHoldMs = 240;
     mem.wantJump = false;
   }
+  if (!input.down && mem.jumpHoldMs > 0) {
+    input.jump = true;
+  }
 
-  // Secondary / melee decision.
+  // Secondary / melee decision (respect aim direction so AI never whiffs behind itself).
   const secondaryRange = secondary.profile.range;
   if (secondary.id === 'secondary_hook') {
     if (absDx >= 150 && absDx <= secondaryRange && self.meleeCooldownMs <= 0) {
@@ -216,30 +290,49 @@ export function computeAiInput(
     input.fireSecondary = rng() < Math.min(1, profile.fireAggression + 0.15);
   }
 
-  // Primary firing cadence (burst management so AI respects slow PVP ammo regen).
-  if (self.ammo > 0 && self.fireCooldownMs <= 0) {
-    const ammoRatio = self.ammo / Math.max(1, self.maxAmmo);
-    const shouldHoldFire =
-      difficulty === 'hard'
-        ? absDx < 760 && (!opponent.flags.shielding || secondary.id === 'secondary_drill')
-        : ammoRatio > 0.18 || rng() < profile.fireAggression;
-    if (shouldHoldFire && rng() < profile.fireAggression) {
+  // Real burst cadence (burstHoldMs / burstRestMs) + stop wasting primary ammo into active shields!
+  const targetShielded = opponent.flags.shielding;
+  const holdForShield =
+    targetShielded &&
+    secondary.id !== 'secondary_drill' &&
+    rng() >= profile.shootShieldMistake;
+
+  if (self.ammo > 0 && !holdForShield) {
+    if (mem.burstHoldMs > 0) {
       input.firePrimary = true;
+      if (mem.burstHoldMs <= dtMs) {
+        const [rMin, rMax] = profile.burstRestMs;
+        mem.burstRestMs = rMin + rng() * (rMax - rMin);
+      }
+    } else if (mem.burstRestMs <= 0 && self.fireCooldownMs <= 0) {
+      const ammoRatio = self.ammo / Math.max(1, self.maxAmmo);
+      const wantsFire =
+        difficulty === 'hard'
+          ? absDx < 760
+          : ammoRatio > 0.18 || rng() < profile.fireAggression;
+      if (wantsFire && rng() < profile.fireAggression) {
+        const [hMin, hMax] = profile.burstHoldMs;
+        const holdScale = primary.id === 'primary_twin_mg' ? 1.35 : 0.85;
+        mem.burstHoldMs = (hMin + rng() * (hMax - hMin)) * holdScale;
+        input.firePrimary = true;
+      }
     }
+  } else if (holdForShield) {
+    mem.burstHoldMs = 0;
   }
 
-  // Smart shield timing: ONLY when AI has remaining charges and is off cooldown.
+  // Smart shield timing: delayed by reactionTimerMs so Easy AI doesn't frame-1 perfect block.
   if (
     self.shieldCharges > 0 &&
     !self.flags.shielding &&
+    !self.flags.flipped &&
     self.shieldCooldownMs <= 0 &&
+    mem.reactionTimerMs <= 0 &&
     detectIncomingThreat(self, opponent, projectiles, profile.shieldLookaheadSec)
   ) {
-    if (mem.reactionTimerMs <= 0) {
-      mem.reactionTimerMs = profile.reactionIntervalMs;
-      if (rng() < profile.shieldChance) {
-        input.shield = true;
-      }
+    mem.reactionTimerMs = profile.reactionIntervalMs;
+    if (rng() < profile.shieldChance) {
+      input.shield = true;
     }
   }
 

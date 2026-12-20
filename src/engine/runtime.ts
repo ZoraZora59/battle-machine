@@ -29,6 +29,7 @@ export const FIXED_DT_MS = 1000 / 60;
 export const MAX_STEP_DT_MS = 100;
 export const GRAVITY = 1350;
 export const MAX_FALL_SPEED = 920;
+export const BOSS_DEATH_DURATION_MS = 1500;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -100,6 +101,56 @@ export function circleIntersectsRect(
   return dx * dx + dy * dy <= radius * radius;
 }
 
+/**
+ * Slab-based segment vs AABB intersection test. Returns entry parameter t in [0, 1] or null.
+ */
+export function segmentIntersectsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rect: { left: number; right: number; top: number; bottom: number },
+): number | null {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (x1 < rect.left || x1 > rect.right) return null;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (rect.left - x1) * inv;
+    let t2 = (rect.right - x1) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (y1 < rect.top || y1 > rect.bottom) return null;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (rect.top - y1) * inv;
+    let t2 = (rect.bottom - y1) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  return tMin;
+}
+
 export class EventQueue {
   private nextVfxId = 1;
   private nextAudioId = 1;
@@ -166,7 +217,9 @@ export interface EnemyAiMemory {
   actionTimerMs: number;
   strafeDir: 1 | -1;
   jumpCooldownMs: number;
+  jumpHoldMs: number;
   guardTimerMs: number;
+  guardCooldownMs: number;
   firePauseTimerMs: number;
   damageScale: number;
   preferredRangeMin: number;
@@ -178,27 +231,39 @@ export interface RuntimeEntity extends EntitySnapshot {
   stats: CombatStats;
   fireCooldownMs: number;
   ammoRegenTimerMs: number;
+  ammoRegenDelayMs: number;
   emergencyRegenTimerMs: number;
   meleeCooldownMs: number;
   meleeHitIds: Set<string>;
+  meleeHitCooldowns: Map<string, number>;
+  flamerCastHits: Map<string, number>;
   meleeTickAccumMs: number;
   airJumpsLeft: number;
+  coyoteTimerMs: number;
+  jumpBufferTimerMs: number;
   dropThroughTimerMs: number;
   shieldCooldownMs: number;
   shieldActiveTimerMs: number;
+  shieldElapsedMs: number;
   shieldInputPrev: boolean;
   jumpInputPrev: boolean;
   interactInputPrev: boolean;
   hazardInvulnMs: number;
   burnTickAccumMs: number;
   burnDpsActive: number;
+  burnSourceId: string | null;
+  burnSourceTeam: TeamSide | null;
   hookedTimerMs: number;
   hookSourceId: string | null;
   contactSawTickMs: number;
   ramCooldownMs: number;
   flipDurationMs: number;
+  flipElapsedMs: number;
   comboCount: number;
   comboTimerMs: number;
+  weaponHeat: number;
+  landingSquash: number;
+  shieldParryFlash: number;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -207,16 +272,22 @@ export interface RuntimeEntity extends EntitySnapshot {
     burstHoldMs: number;
     burstRestMs: number;
     wantJump: boolean;
+    jumpHoldMs: number;
   };
 }
 
 export interface RuntimeProjectile extends ProjectileSnapshot {
+  prevX: number;
+  prevY: number;
   hitIds: Set<string>;
   ownerTeam: TeamSide;
   armorBypass: number;
   knockback: number;
   pullForce: number;
   sourceRefId: string;
+  burnDps?: number;
+  empShieldDrainMs?: number;
+  parried?: boolean;
 }
 
 export interface RuntimePickup extends PickupSnapshot {
@@ -265,6 +336,8 @@ export interface CombatContext {
   nextEntityId: () => string;
   nextProjectileId: () => string;
   requestCameraShake: (amount: number) => void;
+  requestHitstop?: (ms: number) => void;
+  requestSlowMo?: (scale: number, durationMs: number) => void;
   onCrateBroken?: (crate: RuntimeCrate) => void;
   onSecretDoorBroken?: (door: RuntimeSecretDoor) => void;
   onEntityKilled?: (victim: RuntimeEntity, killerId: string | null) => void;
@@ -278,7 +351,9 @@ export interface RuntimeBoss extends BossSnapshot {
   attackPatternIndex: number;
   subTimerMs: number;
   laserAngle: number;
+  laserLength: number;
   deathExplosionTimerMs: number;
+  deathProgress: number;
   summonedCount: number;
   phaseTransitionFlashMs: number;
   chargeDir: 1 | -1;
@@ -286,6 +361,12 @@ export interface RuntimeBoss extends BossSnapshot {
   invulnTimerMs: number;
   speedMult: number;
   fireRateMult: number;
+  burnTimerMs: number;
+  burnTickAccumMs: number;
+  burnDpsActive: number;
+  burnSourceId: string | null;
+  burnSourceTeam: TeamSide | null;
+  damageScale: number;
 }
 
 export function createEmptyMatchStats(): MatchStats {
@@ -302,6 +383,11 @@ export function createEmptyMatchStats(): MatchStats {
     maxCombo: 0,
     shieldsUsed: 0,
     flippedOpponents: 0,
+    score: 0,
+    p2DamageDealt: 0,
+    p2ShieldsUsed: 0,
+    p2FlippedOpponents: 0,
+    perfectParries: 0,
   };
 }
 
@@ -386,27 +472,39 @@ export function createRuntimeEntity(options: {
     stats,
     fireCooldownMs: 0,
     ammoRegenTimerMs: 0,
+    ammoRegenDelayMs: 0,
     emergencyRegenTimerMs: 0,
     meleeCooldownMs: 0,
     meleeHitIds: new Set<string>(),
+    meleeHitCooldowns: new Map<string, number>(),
+    flamerCastHits: new Map<string, number>(),
     meleeTickAccumMs: 0,
     airJumpsLeft: chassis.profile.airJumps,
+    coyoteTimerMs: 110,
+    jumpBufferTimerMs: 0,
     dropThroughTimerMs: 0,
     shieldCooldownMs: 0,
     shieldActiveTimerMs: 0,
+    shieldElapsedMs: 0,
     shieldInputPrev: false,
     jumpInputPrev: false,
     interactInputPrev: false,
     hazardInvulnMs: 0,
     burnTickAccumMs: 0,
     burnDpsActive: 0,
+    burnSourceId: null,
+    burnSourceTeam: null,
     hookedTimerMs: 0,
     hookSourceId: null,
     contactSawTickMs: 0,
     ramCooldownMs: 0,
     flipDurationMs: 0,
+    flipElapsedMs: 0,
     comboCount: 0,
     comboTimerMs: 0,
+    weaponHeat: 0,
+    landingSquash: 0,
+    shieldParryFlash: 0,
     enemyMeta: options.enemyMeta,
   };
 }
@@ -456,6 +554,10 @@ export function toEntitySnapshot(e: RuntimeEntity): EntitySnapshot {
     score: e.score,
     damageDealt: e.damageDealt,
     kills: e.kills,
+    weaponHeat: e.weaponHeat,
+    landingSquash: e.landingSquash,
+    shieldParryFlash: e.shieldParryFlash,
+    comboCount: e.comboCount,
     flags: { ...e.flags },
   };
 }
@@ -480,6 +582,12 @@ export function toBossSnapshot(b: RuntimeBoss): BossSnapshot {
     phaseName: b.phaseName,
     attackState: b.attackState,
     attackProgress: b.attackProgress,
+    pendingAttack: b.pendingAttack,
+    laserAngle: b.laserAngle,
+    laserLength: b.laserLength,
+    deathProgress: b.alive
+      ? 0
+      : clamp(1 - Math.max(0, b.deathExplosionTimerMs) / BOSS_DEATH_DURATION_MS, 0, 1),
     weakPointX: b.weakPointX,
     weakPointY: b.weakPointY,
     weakPointExposed: b.weakPointExposed,
@@ -557,6 +665,9 @@ export function toSecretDoorSnapshot(d: RuntimeSecretDoor): SecretDoorSnapshot {
     promptVisible: d.promptVisible,
     pulsePhase: d.pulsePhase,
     label: d.label,
+    hp: d.hp,
+    maxHp: d.maxHp,
+    hitFlash: d.hitFlash,
   };
 }
 

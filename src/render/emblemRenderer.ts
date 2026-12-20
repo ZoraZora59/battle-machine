@@ -4,26 +4,38 @@ import {
   type EmblemIcon,
   type EmblemShape,
 } from '@shared/index';
-import { INK, shadeColor, tracePolygon } from './drawUtils';
+import { INK, shadeColor, tracePolygon, traceRoundRect } from './drawUtils';
 
 const CACHE_SIZE = 128;
 const MAX_CACHE_ENTRIES = 64;
 
 const emblemCache = new Map<string, HTMLCanvasElement>();
 
+function hashPixelGrid(grid: readonly string[]): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let nonEmpty = 0;
+  for (let i = 0; i < grid.length; i++) {
+    const cell = grid[i];
+    if (!cell) continue;
+    nonEmpty += 1;
+    h1 ^= i + 1;
+    h1 = Math.imul(h1, 0x01000193);
+    for (let c = 0; c < cell.length; c++) {
+      const code = cell.charCodeAt(c);
+      h1 ^= code;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= code + ((i & 0xff) << 3);
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+  }
+  if (nonEmpty === 0) return '0';
+  return `${nonEmpty}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 function getEmblemCacheKey(emblem: EmblemConfig): string {
-  const grid = emblem.pixelGrid.join(',');
-  return [
-    emblem.mode,
-    emblem.shape,
-    emblem.icon,
-    emblem.bgColor,
-    emblem.fgColor,
-    emblem.accentColor,
-    emblem.borderColor,
-    emblem.code,
-    grid,
-  ].join('|');
+  const gridSig = emblem.mode === 'vector' ? 'v' : hashPixelGrid(emblem.pixelGrid);
+  return `${emblem.mode}|${emblem.shape}|${emblem.icon}|${emblem.bgColor}|${emblem.fgColor}|${emblem.accentColor}|${emblem.borderColor}|${emblem.code}|${gridSig}`;
 }
 
 function createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null {
@@ -221,13 +233,11 @@ function drawVectorIcon(
     }
     case 'fist': {
       ctx.fillStyle = fg;
-      ctx.beginPath();
-      ctx.roundRect(-r * 0.56, -r * 0.48, r * 1.12, r * 0.88, r * 0.18);
+      traceRoundRect(ctx, -r * 0.56, -r * 0.48, r * 1.12, r * 0.88, r * 0.18);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.roundRect(-r * 0.36, r * 0.38, r * 0.72, r * 0.4, r * 0.1);
+      traceRoundRect(ctx, -r * 0.36, r * 0.38, r * 0.72, r * 0.4, r * 0.1);
       ctx.fill();
       ctx.stroke();
       for (const fx of [-0.28, 0, 0.28]) {
@@ -367,12 +377,16 @@ export function renderEmblemToContext(
   ctx: CanvasRenderingContext2D,
   emblem: EmblemConfig,
   size: number,
+  clearFirst = false,
 ): void {
+  if (size <= 0) return;
   const cx = size * 0.5;
   const cy = size * 0.5;
   const r = size * 0.43;
 
-  ctx.clearRect(0, 0, size, size);
+  if (clearFirst) {
+    ctx.clearRect(0, 0, size, size);
+  }
   ctx.save();
 
   // Backing plate shape
@@ -460,17 +474,35 @@ export function renderEmblemToContext(
     }
   }
 
-  // Short stenciled code badge at lower portion
+  // Short stenciled code badge at lower portion, adapted to emblem silhouette
   if (code) {
-    const bandY = cy + r * 0.42;
-    const bandH = size * 0.19;
+    let bandY = cy + r * 0.4;
+    let bandHalfW = r * 0.84;
+    let bandH = size * 0.185;
+    let fontScale = code.length >= 3 ? 0.13 : 0.152;
+    if (emblem.shape === 'banner') {
+      bandY = cy + r * 0.22;
+      bandHalfW = r * 0.76;
+      bandH = size * 0.17;
+      fontScale = code.length >= 3 ? 0.12 : 0.14;
+    } else if (emblem.shape === 'diamond') {
+      bandY = cy + r * 0.24;
+      bandHalfW = r * 0.66;
+      bandH = size * 0.16;
+      fontScale = code.length >= 3 ? 0.11 : 0.13;
+    } else if (emblem.shape === 'chevron') {
+      bandY = cy + r * 0.2;
+      bandHalfW = r * 0.8;
+      bandH = size * 0.17;
+      fontScale = code.length >= 3 ? 0.12 : 0.14;
+    }
     ctx.fillStyle = emblem.borderColor || INK;
-    ctx.fillRect(cx - r * 0.9, bandY - bandH * 0.5, r * 1.8, bandH);
+    ctx.fillRect(cx - bandHalfW, bandY - bandH * 0.5, bandHalfW * 2, bandH);
     ctx.fillStyle = emblem.accentColor || '#fff2cc';
-    ctx.font = `900 ${Math.round(size * (code.length >= 3 ? 0.135 : 0.155))}px "Arial Black", "Impact", monospace`;
+    ctx.font = `900 ${Math.max(6, Math.round(size * fontScale))}px "Arial Black", "Impact", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(code, cx, bandY + size * 0.01);
+    ctx.fillText(code, cx, bandY + size * 0.008);
   }
 
   ctx.restore();
@@ -501,7 +533,7 @@ export function getCachedEmblemCanvas(emblem: EmblemConfig): HTMLCanvasElement |
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  renderEmblemToContext(ctx, emblem, CACHE_SIZE);
+  renderEmblemToContext(ctx, emblem, CACHE_SIZE, true);
 
   if (emblemCache.size >= MAX_CACHE_ENTRIES) {
     const firstKey = emblemCache.keys().next().value;
@@ -532,10 +564,9 @@ export function drawMountedEmblem(
     ctx.scale(-1, 1);
   }
 
-  // Slight dark recess backing so emblem pops off any paint color
-  ctx.beginPath();
-  ctx.arc(0, 0.8, size * 0.52, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 11, 8, 0.45)';
+  // Shape-matched dark recess shadow so emblem pops off any paint color
+  traceEmblemShape(ctx, emblem.shape, 0, 1.0, size * 0.48);
+  ctx.fillStyle = 'rgba(15, 11, 8, 0.46)';
   ctx.fill();
 
   const cached = getCachedEmblemCanvas(emblem);
@@ -543,7 +574,7 @@ export function drawMountedEmblem(
     ctx.drawImage(cached, -size * 0.54, -size * 0.54, size * 1.08, size * 1.08);
   } else {
     ctx.translate(-size * 0.54, -size * 0.54);
-    renderEmblemToContext(ctx, emblem, size * 1.08);
+    renderEmblemToContext(ctx, emblem, size * 1.08, false);
   }
   ctx.restore();
 }

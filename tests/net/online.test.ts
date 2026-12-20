@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { createBattleServer, type BattleServerHandle } from '../../server/index';
 import { RoomManager, type ClientSocketLike } from '../../server/roomManager';
+import { OnlineClient } from '../../src/net/onlineClient';
+import { createGameSession } from '../../src/engine/gameLoop';
 import {
   PRESET_BLUEPRINTS,
+  ROOM_CODE_LENGTH,
   buildSnapshotFromWire,
   cloneBlueprint,
   createNeutralInput,
@@ -15,8 +18,8 @@ import {
   type ClientMessage,
   type GameSnapshot,
   type ServerMessage,
+  type WireFramePayload,
 } from '../../src/shared/index';
-import { createGameSession } from '../../src/engine/gameLoop';
 
 class MockSocket implements ClientSocketLike {
   readyState = 1;
@@ -39,10 +42,120 @@ class MockSocket implements ClientSocketLike {
     }
     return undefined;
   }
+
+  all<T extends ServerMessage['type']>(type: T): Array<Extract<ServerMessage, { type: T }>> {
+    return this.messages.filter((m): m is Extract<ServerMessage, { type: T }> => m.type === type);
+  }
+}
+
+class FakeBrowserWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instances: FakeBrowserWebSocket[] = [];
+
+  readonly url: string;
+  readyState = FakeBrowserWebSocket.CONNECTING;
+  sent: ClientMessage[] = [];
+  closed = false;
+  private listeners = new Map<string, Set<(evt: unknown) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+    FakeBrowserWebSocket.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (evt: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(cb);
+  }
+
+  removeEventListener(type: string, cb: (evt: unknown) => void): void {
+    this.listeners.get(type)?.delete(cb);
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as ClientMessage);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = FakeBrowserWebSocket.CLOSED;
+  }
+
+  emitOpen(): void {
+    this.readyState = FakeBrowserWebSocket.OPEN;
+    this.emit('open', {});
+  }
+
+  emitMessage(payload: unknown): void {
+    const data = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    this.emit('message', { data });
+  }
+
+  emitError(): void {
+    this.emit('error', {});
+  }
+
+  emitClose(): void {
+    this.readyState = FakeBrowserWebSocket.CLOSED;
+    this.emit('close', {});
+  }
+
+  private emit(type: string, evt: unknown): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const cb of [...set]) cb(evt);
+  }
 }
 
 function sendMsg(manager: RoomManager, sock: MockSocket, msg: ClientMessage): void {
   manager.handleMessage(sock, JSON.stringify(msg));
+}
+
+function makeTestRoom(code = 'ABCD', status: 'lobby' | 'countdown' | 'playing' | 'finished' = 'lobby') {
+  return {
+    code,
+    arenaId: 'iron_pit' as const,
+    status,
+    hostSeat: 'p1' as const,
+    players: {
+      p1: { seat: 'p1' as const, ready: false, connected: true, blueprint: PRESET_BLUEPRINTS[0]! },
+      p2: { seat: 'p2' as const, ready: false, connected: true, blueprint: PRESET_BLUEPRINTS[1]! },
+    },
+    rematchReadySeats: [],
+    seatPingMs: { p1: 12, p2: 18 },
+    opponentLeft: false,
+    bestOf: 1 as const,
+  };
+}
+
+function makeWireFrame(tick: number, timeMs: number, overrides: Partial<WireFramePayload> = {}): WireFramePayload {
+  const bp1 = cloneBlueprint(PRESET_BLUEPRINTS[0]!);
+  const bp2 = cloneBlueprint(PRESET_BLUEPRINTS[1]!);
+  const session = createGameSession();
+  const base = session.start({
+    mode: 'pvp',
+    pvpArenaId: 'iron_pit',
+    pvpOpponentType: 'local2p',
+    playerBlueprint: bp1,
+    opponentBlueprint: bp2,
+    skipCountdown: true,
+    seed: 7,
+  });
+  const wf = toWireFrame(base, [], []);
+  return {
+    ...wf,
+    tick,
+    timeMs,
+    phase: 'playing',
+    ...overrides,
+  };
 }
 
 function waitForMessage<T extends ServerMessage['type']>(
@@ -74,9 +187,9 @@ function waitForMessage<T extends ServerMessage['type']>(
   });
 }
 
-function openWs(port: number): Promise<WebSocket> {
+function openWs(port: number, headers?: Record<string, string>): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
@@ -89,6 +202,9 @@ function wsSend(ws: WebSocket, msg: ClientMessage): void {
 let activeServer: BattleServerHandle | null = null;
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  FakeBrowserWebSocket.instances = [];
   if (activeServer) {
     await activeServer.close();
     activeServer = null;
@@ -96,8 +212,9 @@ afterEach(async () => {
 });
 
 describe('online protocol sanitization & interpolation', () => {
-  it('normalizes room codes and sanitizes malformed blueprints/inputs safely', () => {
+  it('normalizes room codes and sanitizes malformed blueprints/inputs safely (incl. 1e308 DoS)', () => {
     expect(normalizeRoomCode(' ab-9k!2 ')).toBe('AB9K');
+    expect(ROOM_CODE_LENGTH).toBe(4);
 
     const badBp = sanitizeBlueprint({
       name: 'X'.repeat(50),
@@ -126,6 +243,11 @@ describe('online protocol sanitization & interpolation', () => {
     expect(badBp.emblem.pixelGrid[1]).toBe('');
     expect(badBp.emblem.pixelGrid[2]).toBe('#112233');
 
+    const start = performance.now();
+    const dosIn = sanitizeInput({ aimAngle: 1e308 });
+    expect(performance.now() - start).toBeLessThan(20);
+    expect(dosIn.aimAngle).toBe(0);
+
     const cleanIn = sanitizeInput({
       left: 1,
       right: 0,
@@ -140,7 +262,7 @@ describe('online protocol sanitization & interpolation', () => {
     expect(cleanIn.aimAngle).toBeCloseTo(-Math.PI / 2, 5);
   });
 
-  it('rebuilds snapshot from wire frame and interpolates entity/projectile positions', () => {
+  it('rebuilds snapshot from wire frame and interpolates entity/projectile angles & trails', () => {
     const bp1 = cloneBlueprint(PRESET_BLUEPRINTS[0]!);
     const bp2 = cloneBlueprint(PRESET_BLUEPRINTS[1]!);
     const session = createGameSession();
@@ -150,24 +272,296 @@ describe('online protocol sanitization & interpolation', () => {
       pvpOpponentType: 'local2p',
       playerBlueprint: bp1,
       opponentBlueprint: bp2,
+      skipCountdown: true,
       seed: 42,
     });
     const wf1 = toWireFrame(s1, [], []);
     const reconstructed1: GameSnapshot = buildSnapshotFromWire('iron_pit', bp1, bp2, wf1);
-    expect(reconstructed1.entities[0]!.blueprint.id).toBe(bp1.id);
-    expect(reconstructed1.entities[1]!.blueprint.id).toBe(bp2.id);
 
-    const moved: GameSnapshot = {
+    const startEntity = reconstructed1.entities[0]!;
+    const frameA: GameSnapshot = {
       ...reconstructed1,
-      entities: reconstructed1.entities.map((e, i) => (i === 0 ? { ...e, x: e.x + 20 } : e)),
+      entities: [
+        { ...startEntity, x: 200, tiltAngle: Math.PI - 0.1, aimAngle: Math.PI - 0.2 },
+        reconstructed1.entities[1]!,
+      ],
+      projectiles: [
+        {
+          id: 'p1',
+          ownerId: 'p1',
+          team: 'player',
+          kind: 'shell',
+          x: 100,
+          y: 300,
+          vx: 600,
+          vy: 0,
+          radius: 8,
+          angle: Math.PI - 0.1,
+          damage: 20,
+          blastRadius: 40,
+          color: '#ffaa00',
+          ageMs: 50,
+          maxLifeMs: 2000,
+          piercing: false,
+          gravityScale: 0.2,
+          trail: [{ x: 80, y: 300 }],
+        },
+      ],
     };
-    const mid = interpolateSnapshots(reconstructed1, moved, 0.5);
-    expect(mid.entities[0]!.x).toBeCloseTo(reconstructed1.entities[0]!.x + 10, 4);
+    const frameB: GameSnapshot = {
+      ...frameA,
+      entities: [
+        { ...startEntity, x: 220, tiltAngle: -Math.PI + 0.1, aimAngle: -Math.PI + 0.2 },
+        reconstructed1.entities[1]!,
+      ],
+      projectiles: [
+        {
+          ...frameA.projectiles[0]!,
+          x: 140,
+          angle: -Math.PI + 0.1,
+          trail: [
+            { x: 100, y: 300 },
+            { x: 140, y: 300 },
+          ],
+        },
+      ],
+    };
+
+    const mid = interpolateSnapshots(frameA, frameB, 0.5);
+    expect(mid.entities[0]!.x).toBeCloseTo(210, 4);
+    expect(Math.abs(mid.entities[0]!.tiltAngle)).toBeCloseTo(Math.PI, 4);
+    expect(Math.abs(mid.entities[0]!.aimAngle)).toBeCloseTo(Math.PI, 4);
+    expect(mid.projectiles[0]!.x).toBeCloseTo(120, 4);
+    expect(Math.abs(mid.projectiles[0]!.angle)).toBeCloseTo(Math.PI, 4);
+    // Trail must never extend ahead of interpolated projectile head (x=120).
+    expect(mid.projectiles[0]!.trail!.every((pt) => pt.x <= 120.5)).toBe(true);
   });
 });
 
-describe('RoomManager lobby state machine', () => {
-  it('enforces create/join/full/invalid/host-arena-reset rules', () => {
+describe('OnlineClient hardening', () => {
+  it('isolates stale sockets, enforces 8s connect timeout, close-before-open error, and cancelConnect', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeBrowserWebSocket);
+
+    const errors: Array<{ code: string; message: string }> = [];
+    const statuses: string[] = [];
+    const client = new OnlineClient(
+      {
+        onError: (code, message) => errors.push({ code, message }),
+        onConnectionChange: (s) => statuses.push(s),
+      },
+      'ws://example.test/ws',
+    );
+
+    // 1. Timeout after 8000ms
+    const timeoutP = client.connect();
+    const ws1 = FakeBrowserWebSocket.instances[0]!;
+    vi.advanceTimersByTime(8000);
+    await expect(timeoutP).rejects.toThrow(/timed out/i);
+    expect(errors.at(-1)?.code).toBe('CONNECT_TIMEOUT');
+    expect(ws1.closed).toBe(true);
+
+    // Stale events from ws1 must be completely ignored.
+    const errCountBefore = errors.length;
+    ws1.emitError();
+    ws1.emitClose();
+    ws1.emitMessage({ type: 'error', code: 'STALE', message: 'should ignore' });
+    expect(errors.length).toBe(errCountBefore);
+
+    // 2. cancelConnect suppresses CONNECT_FAILED error
+    const cancelP = client.connect();
+    const ws2 = FakeBrowserWebSocket.instances[1]!;
+    client.cancelConnect();
+    await expect(cancelP).rejects.toThrow(/cancelled/i);
+    ws2.emitError();
+    ws2.emitClose();
+    expect(errors.length).toBe(errCountBefore);
+    expect(client.getConnectionStatus()).toBe('disconnected');
+
+    // 3. Close before open reports CONNECT_FAILED exactly once
+    const closeP = client.connect();
+    const ws3 = FakeBrowserWebSocket.instances[2]!;
+    ws3.emitClose();
+    await expect(closeP).rejects.toThrow(/closed before open/i);
+    expect(errors.at(-1)?.code).toBe('CONNECT_FAILED');
+    expect(errors.length).toBe(errCountBefore + 1);
+    expect(statuses.at(-1)).toBe('disconnected');
+
+    client.dispose();
+  });
+
+  it('caps input sends to <= 60Hz, throttles idle keepalive to 10Hz, and supports pushNeutralInput', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeBrowserWebSocket);
+
+    const client = new OnlineClient({}, 'ws://example.test/ws');
+    const p = client.connect();
+    const ws = FakeBrowserWebSocket.instances[0]!;
+    ws.emitOpen();
+    await p;
+    ws.emitMessage({ type: 'room_joined', seat: 'p1', room: makeTestRoom() });
+    ws.sent = [];
+
+    // 240Hz varying aim angle over 1000ms (every 4ms) must emit <= 60 packets.
+    for (let t = 0; t < 1000; t += 4) {
+      vi.setSystemTime(t);
+      client.pushInput({ ...createNeutralInput(), aimAngle: t * 0.01 }, t);
+    }
+    const activeInputs = ws.sent.filter((m) => m.type === 'input');
+    expect(activeInputs.length).toBeLessThanOrEqual(60);
+    expect(activeInputs.length).toBeGreaterThanOrEqual(45);
+
+    // Idle unchanged input over 1000ms drops to ~10Hz heartbeat.
+    ws.sent = [];
+    const held = { ...createNeutralInput(), right: true, aimAngle: 0.5 };
+    for (let t = 1000; t < 2000; t += 16) {
+      vi.setSystemTime(t);
+      client.pushInput(held, t);
+    }
+    const idleInputs = ws.sent.filter((m) => m.type === 'input');
+    expect(idleInputs.length).toBeLessThanOrEqual(11);
+    expect(idleInputs.length).toBeGreaterThanOrEqual(9);
+
+    // pushNeutralInput bypasses throttle immediately with all-false input.
+    ws.sent = [];
+    client.pushNeutralInput();
+    expect(ws.sent.length).toBe(1);
+    const neutralMsg = ws.sent[0]!;
+    expect(neutralMsg.type).toBe('input');
+    if (neutralMsg.type === 'input') {
+      expect(neutralMsg.input.right).toBe(false);
+      expect(neutralMsg.input.jump).toBe(false);
+      expect(neutralMsg.input.firePrimary).toBe(false);
+      expect(neutralMsg.input.shield).toBe(false);
+      expect(neutralMsg.input.aimAngle).toBe(0);
+    }
+
+    client.dispose();
+  });
+
+  it('uses a 3-frame jitter buffer, strips duplicated vfxEvents, validates JSON, and handles room_closed', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    vi.stubGlobal('WebSocket', FakeBrowserWebSocket);
+
+    const callOrder: string[] = [];
+    const dispatchedVfx: number[] = [];
+    const pings: Array<number | null> = [];
+    let closedInfo: { reason: string; message: string } | null = null;
+
+    const client = new OnlineClient(
+      {
+        onRoomState: (room) => callOrder.push(room ? 'room_state:open' : 'room_state:null'),
+        onRoomClosed: (reason, message) => {
+          callOrder.push(`room_closed:${reason}`);
+          closedInfo = { reason, message };
+        },
+        onFrameEvents: (vfx) => dispatchedVfx.push(...vfx.map((e) => e.id)),
+        onPingUpdate: (ms) => pings.push(ms),
+      },
+      'ws://example.test/ws',
+    );
+
+    const connectP = client.connect();
+    const ws = FakeBrowserWebSocket.instances[0]!;
+    ws.emitOpen();
+    await connectP;
+
+    // Malformed payloads must be silently ignored without throwing.
+    expect(() => {
+      ws.emitMessage('{not-json');
+      ws.emitMessage('null');
+      ws.emitMessage('[]');
+      ws.emitMessage({ type: 'frame', frame: { bad: true } });
+      ws.emitMessage({ type: 'pong', ts: 'NaN' });
+      ws.emitMessage({ type: 'room_joined', seat: 'p9', room: {} });
+    }).not.toThrow();
+
+    // Join + match start
+    ws.emitMessage({ type: 'room_joined', seat: 'p1', room: makeTestRoom() });
+    ws.emitMessage({ type: 'pong', ts: Date.now() - 25 });
+    expect(pings).toEqual([25]);
+
+    ws.emitMessage({
+      type: 'match_start',
+      match: {
+        roomCode: 'ABCD',
+        arenaId: 'iron_pit',
+        p1Blueprint: PRESET_BLUEPRINTS[0]!,
+        p2Blueprint: PRESET_BLUEPRINTS[1]!,
+        seed: 9,
+      },
+    });
+
+    // Countdown frames (all tick=0) must NOT be dropped.
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(0, 0, { phase: 'countdown', countdownValue: 3 }) });
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(0, 0, { phase: 'countdown', countdownValue: 2 }) });
+    expect(client.getLatestSnapshot()?.countdownValue).toBe(2);
+
+    // 3 playing frames arriving at perfNow = 100, 133, 140 (server timeMs 0, 33.33, 66.67)
+    const f1 = makeWireFrame(2, 0, {
+      vfxEvents: [{ id: 101, type: 'explosion', x: 500, y: 500 }],
+    });
+    f1.entities[0] = { ...f1.entities[0]!, x: 100, tiltAngle: Math.PI - 0.1 };
+    const f2 = makeWireFrame(4, 33.33);
+    f2.entities[0] = { ...f2.entities[0]!, x: 200, tiltAngle: -Math.PI + 0.1 };
+    const f3 = makeWireFrame(6, 66.67);
+    f3.entities[0] = { ...f3.entities[0]!, x: 300, tiltAngle: -Math.PI + 0.3 };
+
+    const tBase = performance.now();
+    vi.advanceTimersByTime(100);
+    ws.emitMessage({ type: 'frame', frame: f1 });
+    vi.advanceTimersByTime(33);
+    ws.emitMessage({ type: 'frame', frame: f2 });
+    // Simulate slight burst arrival for f3 (only 7ms after f2)
+    vi.advanceTimersByTime(7);
+    ws.emitMessage({ type: 'frame', frame: f3 });
+
+    // vfxEvents dispatched once via callback, NOT duplicated in buffered snapshot.
+    expect(dispatchedVfx).toEqual([101]);
+    expect(client.getLatestSnapshot()?.vfxEvents).toEqual([]);
+
+    // Sample buffered playback (~45ms behind): falls smoothly between f1 and f2, never snapping to f3.
+    const interpEarly = client.getInterpolatedSnapshot(tBase + 162);
+    expect(interpEarly).not.toBeNull();
+    expect(interpEarly!.entities[0]!.x).toBeGreaterThan(100);
+    expect(interpEarly!.entities[0]!.x).toBeLessThan(200);
+    expect(Math.abs(interpEarly!.entities[0]!.tiltAngle)).toBeGreaterThan(Math.PI - 0.2);
+
+    // Sample later playback (~33ms later): falls smoothly between f2 and f3.
+    const interpLate = client.getInterpolatedSnapshot(tBase + 195);
+    expect(interpLate).not.toBeNull();
+    expect(interpLate!.entities[0]!.x).toBeGreaterThan(200);
+    expect(interpLate!.entities[0]!.x).toBeLessThan(300);
+
+    // Reject invalid room code length before connecting.
+    await client.joinRoom('AB', PRESET_BLUEPRINTS[0]!);
+
+    // room_closed must clear room/snapshots/ping and invoke onRoomState(null, null) BEFORE onRoomClosed.
+    callOrder.length = 0;
+    ws.emitMessage({ type: 'room_closed', reason: 'IDLE_TIMEOUT', message: '房间已关闭' });
+    expect(callOrder).toEqual(['room_state:null', 'room_closed:IDLE_TIMEOUT']);
+    expect(closedInfo).toEqual({ reason: 'IDLE_TIMEOUT', message: '房间已关闭' });
+    expect(client.getRoom()).toBeNull();
+    expect(client.getSeat()).toBeNull();
+    expect(client.getPingMs()).toBeNull();
+    expect(client.getLatestSnapshot()).toBeNull();
+
+    // Also test disconnect clears snapshots & resets ping.
+    ws.emitMessage({ type: 'room_joined', seat: 'p1', room: makeTestRoom() });
+    ws.emitMessage({ type: 'pong', ts: Date.now() - 10 });
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(8, 100) });
+    ws.emitClose();
+    expect(client.getLatestSnapshot()).toBeNull();
+    expect(client.getPingMs()).toBeNull();
+    expect(client.getRoom()).toBeNull();
+
+    client.dispose();
+  });
+});
+
+describe('RoomManager lobby, combat edge-delivery, rematch & hardening', () => {
+  it('enforces single-player ready block, ready blueprint lock, host migration, arena reset, and aimAngle DoS', () => {
     const manager = new RoomManager();
     const s1 = new MockSocket();
     const s2 = new MockSocket();
@@ -178,96 +572,343 @@ describe('RoomManager lobby state machine', () => {
       arenaId: 'iron_pit',
       blueprint: PRESET_BLUEPRINTS[0]!,
     });
-    const joined1 = s1.last('room_joined');
-    expect(joined1?.seat).toBe('p1');
-    const code = joined1!.room.code;
+    const code = s1.last('room_joined')!.room.code;
     expect(code).toMatch(/^[A-Z0-9]{4}$/);
 
-    // Invalid code rejected
+    // Cannot ready alone.
+    sendMsg(manager, s1, { type: 'set_ready', ready: true });
+    expect(s1.last('error')?.code).toBe('NEED_OPPONENT');
+    expect(s1.last('room_state')?.room.players.p1?.ready).toBe(false);
+
+    // Invalid code rejected.
     sendMsg(manager, s2, { type: 'join_room', code: 'ZZZZ', blueprint: PRESET_BLUEPRINTS[1]! });
     expect(s2.last('error')?.code).toBe('ROOM_NOT_FOUND');
 
-    // Join succeeds
+    // Join succeeds; third player rejected.
     sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });
     expect(s2.last('room_joined')?.seat).toBe('p2');
-
-    // Third player rejected
     sendMsg(manager, s3, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[2]! });
     expect(s3.last('error')?.code).toBe('ROOM_FULL');
 
-    // Ready then host switches arena -> resets ready
+    // Ready player cannot update blueprint.
     sendMsg(manager, s1, { type: 'set_ready', ready: true });
-    expect(s1.last('room_state')?.room.players.p1?.ready).toBe(true);
+    const blockedBp = cloneBlueprint(PRESET_BLUEPRINTS[2]!);
+    blockedBp.name = '不应生效';
+    sendMsg(manager, s1, { type: 'update_blueprint', blueprint: blockedBp });
+    expect(s1.last('error')?.code).toBe('ALREADY_READY');
+    expect(s1.last('room_state')?.room.players.p1?.blueprint.name).not.toBe('不应生效');
+
+    // Host switching arena resets ready.
     sendMsg(manager, s1, { type: 'set_arena', arenaId: 'mech_dock' });
     const afterArena = s2.last('room_state')?.room;
     expect(afterArena?.arenaId).toBe('mech_dock');
     expect(afterArena?.players.p1?.ready).toBe(false);
 
-    // Non-host cannot switch arena
+    // Non-host cannot switch arena.
     sendMsg(manager, s2, { type: 'set_arena', arenaId: 'gear_furnace' });
     expect(s1.last('room_state')?.room.arenaId).toBe('mech_dock');
 
-    // Blueprint update syncs to opponent
+    // Ping update populates seatPingMs.
+    manager.setSeatPing(s1, 24);
+    expect(s2.last('room_state')?.room.seatPingMs?.p1).toBe(24);
+
+    // Unready player can update blueprint.
     const customBp = cloneBlueprint(PRESET_BLUEPRINTS[2]!);
     customBp.name = '联机战狼';
     sendMsg(manager, s2, { type: 'update_blueprint', blueprint: customBp });
     expect(s1.last('room_state')?.room.players.p2?.blueprint.name).toBe('联机战狼');
+
+    // Host leaves -> p2 becomes host.
+    manager.handleDisconnect(s1);
+    expect(s2.last('room_state')?.room.hostSeat).toBe('p2');
+    expect(s2.last('room_state')?.room.players.p1).toBeNull();
+
+    // Per-owner room limit rejects creating beyond maxRoomsPerOwner.
+    const limitedManager = new RoomManager({ maxRoomsPerOwner: 1 });
+    const o1 = new MockSocket();
+    const o2 = new MockSocket();
+    limitedManager.setSocketOwner(o1, '10.0.0.1');
+    limitedManager.setSocketOwner(o2, '10.0.0.1');
+    sendMsg(limitedManager, o1, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
+    sendMsg(limitedManager, o2, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
+    expect(o2.last('error')?.code).toBe('ROOM_LIMIT');
+    limitedManager.dispose();
+
+    manager.dispose();
+  });
+
+  it('clears countdown inputs, preserves coalesced double-jump/shield edges, and keeps finished state on disconnect', () => {
+    vi.useFakeTimers();
+    const manager = new RoomManager();
+    const s1 = new MockSocket();
+    const s2 = new MockSocket();
+
+    sendMsg(manager, s1, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
+    const code = s1.last('room_joined')!.room.code;
+    sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });
+    sendMsg(manager, s1, { type: 'set_ready', ready: true });
+    sendMsg(manager, s2, { type: 'set_ready', ready: true });
+
+    // Spam shield/fire/1e308 aimAngle during countdown -> must NOT trigger shield on frame 1!
+    const t0 = performance.now();
+    sendMsg(manager, s1, {
+      type: 'input',
+      seq: 1,
+      input: { ...createNeutralInput(), shield: true, firePrimary: true, aimAngle: 1e308 },
+    });
+    expect(performance.now() - t0).toBeLessThan(20);
+
+    // Advance past 2.4s countdown into live play.
+    vi.advanceTimersByTime(2500);
+    const playFrame = s1.last('frame')!;
+    expect(playFrame.frame.phase).toBe('playing');
+    expect(playFrame.frame.entities.every((e) => e.shieldCharges === 3)).toBe(true);
+
+    // Hold jump=true on P1 so prevTickJump becomes true.
+    sendMsg(manager, s1, {
+      type: 'input',
+      seq: 2,
+      input: { ...createNeutralInput(), jump: true },
+    });
+    vi.advanceTimersByTime(40);
+    const jumpStartY = s1.last('frame')!.frame.entities.find((e) => e.team === 'player')!.y;
+    expect(jumpStartY).toBeLessThan(520);
+
+    // Coalesce release + re-press within a single tick (jump=false then jump=true).
+    sendMsg(manager, s1, {
+      type: 'input',
+      seq: 3,
+      input: { ...createNeutralInput(), jump: false },
+    });
+    sendMsg(manager, s1, {
+      type: 'input',
+      seq: 4,
+      input: { ...createNeutralInput(), jump: true, shield: true },
+    });
+    vi.advanceTimersByTime(60);
+    const afterCoalesced = s1.last('frame')!.frame.entities.find((e) => e.team === 'player')!;
+    expect(afterCoalesced.shieldCharges).toBe(2);
+    expect(afterCoalesced.y).toBeLessThan(jumpStartY);
+
+    // P1 disconnects mid-match -> P2 wins with real winner='p2', status stays 'finished' with opponentLeft=true!
+    manager.handleDisconnect(s1);
+    const end2 = s2.last('match_end')!;
+    expect(end2.winner).toBe('p2');
+    expect(end2.endReason).toBe('disconnect');
+    expect(end2.frame.stats.p2DamageDealt).toBeTypeOf('number');
+    expect(end2.frame.stats.p2ShieldsUsed).toBeTypeOf('number');
+    expect(end2.frame.stats.p2FlippedOpponents).toBeTypeOf('number');
+    expect(end2.frame.stats.perfectParries).toBeTypeOf('number');
+
+    const roomAfterDc = s2.last('room_state')!.room;
+    expect(roomAfterDc.status).toBe('finished');
+    expect(roomAfterDc.opponentLeft).toBe(true);
+    expect(roomAfterDc.hostSeat).toBe('p2');
+
+    // Survivor confirming rematch resets room to lobby.
+    sendMsg(manager, s2, { type: 'rematch' });
+    const backToLobby = s2.last('room_state')!.room;
+    expect(backToLobby.status).toBe('lobby');
+    expect(backToLobby.opponentLeft).toBe(false);
+    expect(backToLobby.rematchReadySeats).toEqual([]);
+
+    manager.dispose();
+  });
+
+  it('requires both players to confirm rematch and zeroes stats on countdown disconnect', () => {
+    vi.useFakeTimers();
+    const manager = new RoomManager();
+    const s1 = new MockSocket();
+    const s2 = new MockSocket();
+
+    sendMsg(manager, s1, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
+    const code = s1.last('room_joined')!.room.code;
+    sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });
+    sendMsg(manager, s1, { type: 'set_ready', ready: true });
+    sendMsg(manager, s2, { type: 'set_ready', ready: true });
+
+    // Disconnect during countdown -> durationSec === 0 and scrapEarned === 0.
+    vi.advanceTimersByTime(400);
+    manager.handleDisconnect(s2);
+    const cdEnd = s1.last('match_end')!;
+    expect(cdEnd.winner).toBe('player');
+    expect(cdEnd.frame.stats.durationSec).toBe(0);
+    expect(cdEnd.frame.stats.scrapEarned).toBe(0);
+    expect(s1.last('room_state')!.room.status).toBe('finished');
+    expect(s1.last('room_state')!.room.opponentLeft).toBe(true);
+
+    // Join s2 back and play a real rematch handshake on finished status (via internal end transition).
+    sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });
+    sendMsg(manager, s1, { type: 'set_ready', ready: true });
+    sendMsg(manager, s2, { type: 'set_ready', ready: true });
+    vi.advanceTimersByTime(2500);
+
+    // Force match to finish by feeding sustained primary fire until KO or timeout (90s).
+    sendMsg(manager, s1, {
+      type: 'input',
+      seq: 1,
+      input: { ...createNeutralInput(), right: true, firePrimary: true, aimAngle: 0 },
+    });
+    vi.advanceTimersByTime(95_000);
+    expect(s1.last('match_end')).toBeDefined();
+    expect(s1.last('room_state')!.room.status).toBe('finished');
+
+    // Single player rematch keeps finished status and records rematchReadySeats=['p1'].
+    sendMsg(manager, s1, { type: 'rematch' });
+    const halfReady = s2.last('room_state')!.room;
+    expect(halfReady.status).toBe('finished');
+    expect(halfReady.rematchReadySeats).toEqual(['p1']);
+
+    // Second player confirms -> both return to lobby cleanly.
+    sendMsg(manager, s2, { type: 'rematch' });
+    const fullLobby = s1.last('room_state')!.room;
+    expect(fullLobby.status).toBe('lobby');
+    expect(fullLobby.rematchReadySeats).toEqual([]);
+    expect(fullLobby.opponentLeft).toBe(false);
+
+    manager.dispose();
+  });
+
+  it('enforces dual-bucket rate limits and sends room_closed on idle timeout', () => {
+    let fakeWallMs = 1_000_000;
+    let fakePerfMs = 0;
+    const manager = new RoomManager({
+      nowFn: () => fakeWallMs,
+      perfNowFn: () => fakePerfMs,
+      idleTimeoutMs: 60_000,
+    });
+    const s1 = new MockSocket();
+
+    // Control bucket cap: <= 15/s
+    for (let i = 0; i < 20; i++) {
+      sendMsg(manager, s1, { type: 'ping', ts: i });
+    }
+    expect(s1.all('pong').length).toBe(15);
+    expect(s1.last('error')?.code).toBe('RATE_LIMITED');
+
+    // Input bucket cap: <= 90/s
+    fakePerfMs += 2000;
+    const s2 = new MockSocket();
+    for (let i = 0; i < 110; i++) {
+      sendMsg(manager, s2, { type: 'input', seq: i + 1, input: createNeutralInput() });
+    }
+    expect(s2.all('error').some((e) => e.code === 'RATE_LIMITED')).toBe(true);
+
+    // Idle cleanup broadcasts room_closed before destroying room.
+    fakePerfMs += 2000;
+    sendMsg(manager, s1, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
+    fakeWallMs += 65_000;
+    const removed = manager.cleanupIdleRooms();
+    expect(removed).toBe(1);
+    const closedMsg = s1.last('room_closed');
+    expect(closedMsg?.reason).toBe('IDLE_TIMEOUT');
+    expect(manager.getStats().rooms).toBe(0);
 
     manager.dispose();
   });
 });
 
 describe('WebSocket authoritative battle integration', () => {
-  it('runs countdown, 30Hz sync, shield/movement/fire invariants, disconnect win, and rematch', async () => {
-    activeServer = await createBattleServer('127.0.0.1', 0);
+  it('enforces ALLOWED_ORIGINS, /health fields, full battle flow, P2 disconnect win, and re-entrant close', async () => {
+    activeServer = await createBattleServer('127.0.0.1', 0, {
+      allowedOrigins: ['http://allowed.test'],
+      maxConnections: 4,
+      maxConnectionsPerIp: 4,
+      maxRoomsPerIp: 2,
+    });
     const port = activeServer.port;
 
     const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
     expect(healthRes.status).toBe(200);
-    const healthJson = (await healthRes.json()) as { ok: boolean };
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      rooms: number;
+      activeMatches: number;
+      connections: number;
+      maxConnections: number;
+      uptimeSec: number;
+      memory: { rssMb: number; heapUsedMb: number; heapTotalMb: number };
+    };
     expect(healthJson.ok).toBe(true);
+    expect(healthJson.maxConnections).toBe(4);
+    expect(healthJson.connections).toBe(0);
+    expect(healthJson.uptimeSec).toBeGreaterThanOrEqual(0);
+    expect(healthJson.memory.rssMb).toBeGreaterThan(0);
 
-    const c1 = await openWs(port);
-    const c2 = await openWs(port);
+    // Blocked origin must be rejected.
+    await expect(openWs(port, { Origin: 'http://evil.test' })).rejects.toThrow();
+
+    const c1 = await openWs(port, { Origin: 'http://allowed.test' });
+    const c2 = await openWs(port, { Origin: 'http://allowed.test' });
 
     try {
-      const joined1P = waitForMessage(c1, (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined');
+      const joined1P = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
       wsSend(c1, { type: 'create_room', arenaId: 'iron_pit', blueprint: PRESET_BLUEPRINTS[0]! });
       const joined1 = await joined1P;
       const roomCode = joined1.room.code;
 
-      const joined2P = waitForMessage(c2, (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined');
+      const joined2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      const pingStateP = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_state' }> =>
+          m.type === 'room_state' &&
+          typeof m.room.seatPingMs?.p1 === 'number' &&
+          typeof m.room.seatPingMs?.p2 === 'number',
+        3000,
+      );
       wsSend(c2, { type: 'join_room', code: roomCode, blueprint: PRESET_BLUEPRINTS[1]! });
       await joined2P;
+      const pingState = await pingStateP;
+      expect(pingState.room.seatPingMs?.p1).toBeGreaterThanOrEqual(0);
+      expect(pingState.room.seatPingMs?.p2).toBeGreaterThanOrEqual(0);
 
-      const matchStart1P = waitForMessage(c1, (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start');
-      const matchStart2P = waitForMessage(c2, (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start');
+      // Verify per-IP connection limit rejects 5th socket when maxConnectionsPerIp=4.
+      const c3 = await openWs(port, { Origin: 'http://allowed.test' });
+      const c4 = await openWs(port, { Origin: 'http://allowed.test' });
+      try {
+        await expect(openWs(port, { Origin: 'http://allowed.test' })).rejects.toThrow();
+      } finally {
+        c3.close();
+        c4.close();
+      }
+
+      const matchStart1P = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start',
+      );
+      const matchStart2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start',
+      );
       wsSend(c1, { type: 'set_ready', ready: true });
       wsSend(c2, { type: 'set_ready', ready: true });
       const [ms1, ms2] = await Promise.all([matchStart1P, matchStart2P]);
       expect(ms1.match.roomCode).toBe(roomCode);
       expect(ms2.match.seed).toBe(ms1.match.seed);
 
-      // Wait until countdown completes and playing phase starts.
-      const playingFrameP = waitForMessage(
+      const firstPlay = await waitForMessage(
         c1,
         (m): m is Extract<ServerMessage, { type: 'frame' }> =>
           m.type === 'frame' && m.frame.phase === 'playing',
         4500,
       );
-      const firstPlay = await playingFrameP;
       const startP1X = firstPlay.frame.entities.find((e) => e.team === 'player')!.x;
       expect(firstPlay.frame.entities.every((e) => e.reserveAmmo === 0 && e.maxShieldCharges === 3)).toBe(true);
 
-      // P1 moves right and fires; P2 pops shield.
       wsSend(c1, {
         type: 'input',
-        seq: 1,
+        seq: 7,
         input: { ...createNeutralInput(), right: true, firePrimary: true, aimAngle: 0 },
       });
       wsSend(c2, {
         type: 'input',
-        seq: 1,
+        seq: 3,
         input: { ...createNeutralInput(), shield: true, aimAngle: Math.PI },
       });
 
@@ -281,35 +922,32 @@ describe('WebSocket authoritative battle integration', () => {
         },
         3000,
       );
-      const p2AfterShield = actionFrame.frame.entities.find((e) => e.team === 'p2')!;
-      expect(p2AfterShield.shieldCharges).toBe(2);
-      expect(actionFrame.frame.entities.every((e) => e.reserveAmmo === 0)).toBe(true);
+      expect(actionFrame.frame.lastProcessedSeq?.p1).toBe(7);
+      expect(actionFrame.frame.lastProcessedSeq?.p2).toBe(3);
 
-      // Disconnect P2 mid-match -> P1 immediately wins by disconnect.
-      const end1P = waitForMessage(
-        c1,
+      // Disconnect P1 -> P2 wins with real winner='p2' and room stays 'finished' + opponentLeft=true.
+      const end2P = waitForMessage(
+        c2,
         (m): m is Extract<ServerMessage, { type: 'match_end' }> => m.type === 'match_end',
         2500,
       );
-      c2.close();
-      const end1 = await end1P;
-      expect(end1.winner).toBe('player');
-      expect(end1.endReason).toBe('disconnect');
+      const roomFinished2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'room_state' }> =>
+          m.type === 'room_state' && m.room.status === 'finished' && m.room.opponentLeft === true,
+        2500,
+      );
+      c1.close();
+      const [end2, finishedState] = await Promise.all([end2P, roomFinished2P]);
+      expect(end2.winner).toBe('p2');
+      expect(end2.endReason).toBe('disconnect');
+      expect(finishedState.room.hostSeat).toBe('p2');
 
-      // Also verify rematch flow inside a fresh room (c1 + c3).
-      const c3 = await openWs(port);
-      try {
-        const j3P = waitForMessage(c3, (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined');
-        wsSend(c3, { type: 'join_room', code: roomCode, blueprint: PRESET_BLUEPRINTS[2]! });
-        await j3P;
-
-        const msP = waitForMessage(c1, (m): m is Extract<ServerMessage, { type: 'match_start' }> => m.type === 'match_start');
-        wsSend(c1, { type: 'set_ready', ready: true });
-        wsSend(c3, { type: 'set_ready', ready: true });
-        await msP;
-      } finally {
-        c3.close();
-      }
+      // Re-entrant close resolves cleanly.
+      const close1 = activeServer.close();
+      const close2 = activeServer.close();
+      await Promise.all([close1, close2]);
+      activeServer = null;
     } finally {
       c1.close();
       c2.close();

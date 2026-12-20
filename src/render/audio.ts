@@ -2,90 +2,142 @@ import type { AudioControllerLike, AudioEvent, AudioEventType, BgmTrackId } from
 
 interface TrackPattern {
   bpm: number;
-  bass: number[];
-  lead: number[];
+  bassA: number[];
+  bassB: number[];
+  leadA: number[];
+  leadB: number[];
   waveBass: OscillatorType;
   waveLead: OscillatorType;
   drumStyle: 'march' | 'rock' | 'heavy' | 'boss' | 'calm';
+  driveBass: boolean;
+  oneShot?: boolean;
 }
+
+const LOOKAHEAD_INTERVAL_MS = 25;
+const SCHEDULE_AHEAD_SEC = 0.11;
+const MAX_BGM_VOICES = 14;
+const MAX_SFX_VOICES = 20;
 
 // MIDI note -> frequency
 function midiToHz(note: number): number {
   return 440 * Math.pow(2, (note - 69) / 12);
 }
 
+// Heavy industrial metal overdrive curve for WaveShaperNode
+function buildDistortionCurve(amount: number): Float32Array<ArrayBuffer> {
+  const samples = 256;
+  const buf = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buf);
+  const k = Math.max(1, amount);
+  const deg = Math.PI / 180;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
+  }
+  return curve;
+}
+
 const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
   title: {
-    bpm: 126,
-    bass: [38, 0, 38, 41, 43, 0, 41, 38, 36, 0, 36, 38, 41, 43, 45, 0],
-    lead: [62, 0, 65, 67, 69, 0, 67, 65, 62, 0, 60, 62, 65, 0, 64, 0],
+    bpm: 128,
+    bassA: [38, 0, 38, 41, 43, 0, 41, 38, 36, 0, 36, 38, 41, 43, 45, 0],
+    bassB: [38, 38, 41, 43, 45, 0, 43, 41, 36, 36, 40, 43, 45, 43, 41, 40],
+    leadA: [62, 0, 65, 67, 69, 0, 67, 65, 62, 0, 60, 62, 65, 0, 64, 0],
+    leadB: [69, 0, 67, 69, 72, 0, 69, 67, 65, 64, 62, 64, 65, 67, 69, 0],
     waveBass: 'sawtooth',
     waveLead: 'square',
     drumStyle: 'rock',
+    driveBass: true,
   },
   garage: {
     bpm: 102,
-    bass: [40, 0, 0, 40, 43, 0, 45, 0, 38, 0, 0, 38, 40, 0, 43, 0],
-    lead: [64, 0, 67, 0, 69, 67, 64, 0, 62, 0, 64, 67, 64, 0, 0, 0],
+    bassA: [40, 0, 0, 40, 43, 0, 45, 0, 38, 0, 0, 38, 40, 0, 43, 0],
+    bassB: [36, 0, 0, 36, 40, 0, 43, 0, 38, 0, 40, 0, 43, 0, 45, 0],
+    leadA: [64, 0, 67, 69, 71, 69, 67, 64, 62, 0, 64, 67, 64, 0, 0, 0],
+    leadB: [67, 69, 71, 0, 72, 71, 69, 67, 64, 67, 69, 67, 64, 0, 0, 0],
     waveBass: 'triangle',
     waveLead: 'triangle',
     drumStyle: 'calm',
+    driveBass: false,
   },
   ruins: {
     bpm: 132,
-    bass: [40, 40, 43, 40, 45, 40, 43, 40, 38, 38, 41, 38, 43, 41, 40, 38],
-    lead: [64, 0, 67, 69, 71, 69, 67, 0, 62, 0, 65, 69, 67, 0, 64, 0],
+    bassA: [40, 40, 43, 40, 45, 40, 43, 40, 38, 38, 41, 38, 43, 41, 40, 38],
+    bassB: [40, 40, 45, 40, 47, 45, 43, 40, 38, 38, 43, 41, 40, 38, 36, 38],
+    leadA: [64, 0, 67, 69, 71, 69, 67, 0, 62, 0, 65, 69, 67, 0, 64, 0],
+    leadB: [71, 0, 69, 67, 69, 71, 74, 0, 72, 71, 69, 67, 64, 0, 62, 0],
     waveBass: 'sawtooth',
     waveLead: 'square',
     drumStyle: 'march',
+    driveBass: true,
   },
   foundry: {
     bpm: 138,
-    bass: [36, 36, 36, 39, 41, 41, 39, 36, 34, 34, 36, 39, 41, 43, 41, 39],
-    lead: [60, 63, 60, 67, 65, 0, 63, 60, 58, 0, 60, 63, 67, 65, 63, 62],
+    bassA: [36, 36, 36, 39, 41, 41, 39, 36, 34, 34, 36, 39, 41, 43, 41, 39],
+    bassB: [36, 36, 41, 39, 36, 36, 43, 41, 34, 34, 39, 41, 43, 44, 43, 41],
+    leadA: [60, 63, 60, 67, 65, 0, 63, 60, 58, 0, 60, 63, 67, 65, 63, 62],
+    leadB: [67, 0, 65, 63, 65, 67, 70, 0, 68, 67, 65, 63, 60, 62, 63, 0],
     waveBass: 'sawtooth',
     waveLead: 'sawtooth',
     drumStyle: 'heavy',
+    driveBass: true,
   },
   fortress: {
     bpm: 142,
-    bass: [42, 42, 45, 42, 47, 45, 42, 40, 39, 39, 42, 45, 47, 49, 47, 45],
-    lead: [66, 0, 69, 71, 73, 71, 69, 66, 64, 0, 66, 69, 73, 0, 71, 0],
+    bassA: [42, 42, 45, 42, 47, 45, 42, 40, 39, 39, 42, 45, 47, 49, 47, 45],
+    bassB: [42, 42, 47, 45, 49, 47, 45, 42, 40, 40, 44, 47, 49, 51, 49, 47],
+    leadA: [66, 0, 69, 71, 73, 71, 69, 66, 64, 0, 66, 69, 73, 0, 71, 0],
+    leadB: [73, 71, 69, 73, 76, 74, 73, 71, 69, 0, 71, 73, 76, 0, 74, 0],
     waveBass: 'square',
     waveLead: 'sawtooth',
     drumStyle: 'heavy',
+    driveBass: true,
   },
   boss: {
-    bpm: 154,
-    bass: [35, 35, 38, 35, 40, 35, 41, 40, 35, 35, 38, 41, 42, 41, 40, 38],
-    lead: [67, 66, 64, 67, 70, 69, 67, 64, 66, 64, 62, 66, 71, 69, 67, 66],
+    bpm: 156,
+    bassA: [35, 35, 38, 35, 40, 35, 41, 40, 35, 35, 38, 41, 42, 41, 40, 38],
+    bassB: [35, 38, 35, 41, 42, 41, 40, 38, 36, 36, 39, 42, 43, 42, 41, 39],
+    leadA: [67, 66, 64, 67, 70, 69, 67, 64, 66, 64, 62, 66, 71, 69, 67, 66],
+    leadB: [71, 70, 67, 71, 74, 73, 71, 69, 70, 69, 67, 70, 75, 74, 71, 69],
     waveBass: 'sawtooth',
     waveLead: 'sawtooth',
     drumStyle: 'boss',
+    driveBass: true,
   },
   pvp: {
     bpm: 146,
-    bass: [45, 0, 45, 48, 50, 0, 48, 45, 43, 0, 43, 45, 48, 50, 52, 0],
-    lead: [69, 72, 69, 0, 74, 72, 69, 67, 69, 0, 72, 76, 74, 72, 69, 0],
+    bassA: [45, 0, 45, 48, 50, 0, 48, 45, 43, 0, 43, 45, 48, 50, 52, 0],
+    bassB: [45, 45, 48, 50, 52, 0, 50, 48, 43, 43, 47, 50, 52, 50, 48, 47],
+    leadA: [69, 72, 69, 0, 74, 72, 69, 67, 69, 0, 72, 76, 74, 72, 69, 0],
+    leadB: [76, 74, 72, 76, 79, 76, 74, 72, 71, 0, 72, 74, 76, 74, 72, 0],
     waveBass: 'square',
-    waveLead: 'square',
+    waveLead: 'sawtooth',
     drumStyle: 'rock',
+    driveBass: true,
   },
   victory: {
     bpm: 128,
-    bass: [48, 0, 52, 0, 55, 0, 52, 0, 53, 0, 57, 0, 55, 0, 52, 0],
-    lead: [60, 64, 67, 72, 71, 72, 74, 0, 72, 0, 67, 72, 76, 0, 0, 0],
+    bassA: [48, 0, 52, 0, 55, 0, 52, 0, 53, 0, 57, 0, 55, 0, 48, 0],
+    bassB: [],
+    leadA: [60, 64, 67, 72, 71, 72, 74, 0, 72, 67, 72, 76, 79, 0, 0, 0],
+    leadB: [],
     waveBass: 'triangle',
     waveLead: 'square',
     drumStyle: 'calm',
+    driveBass: false,
+    oneShot: true,
   },
   defeat: {
-    bpm: 82,
-    bass: [45, 0, 44, 0, 43, 0, 41, 0, 40, 0, 0, 0, 38, 0, 0, 0],
-    lead: [64, 0, 63, 0, 62, 0, 60, 0, 57, 0, 0, 0, 0, 0, 0, 0],
+    bpm: 86,
+    bassA: [45, 0, 44, 0, 43, 0, 41, 0, 40, 0, 0, 0, 38, 0, 0, 0],
+    bassB: [],
+    leadA: [64, 0, 63, 0, 62, 0, 60, 0, 57, 0, 0, 0, 0, 0, 0, 0],
+    leadB: [],
     waveBass: 'triangle',
     waveLead: 'triangle',
     drumStyle: 'calm',
+    driveBass: false,
+    oneShot: true,
   },
 };
 
@@ -97,14 +149,20 @@ export function createAudioController(): AudioControllerLike {
   let sfxVolume = 0.65;
 
   let masterGain: GainNode | null = null;
+  let compressor: DynamicsCompressorNode | null = null;
   let bgmGain: GainNode | null = null;
+  let bgmDrive: WaveShaperNode | null = null;
   let sfxGain: GainNode | null = null;
+  let sfxDrive: WaveShaperNode | null = null;
 
   let activeTrack: BgmTrackId | null = null;
   let bgmTimer: number | null = null;
   let bgmStep = 0;
-  let activeVoices = 0;
-  const MAX_VOICES = 20;
+  let nextNoteTime = 0;
+  let bgmVoices = 0;
+  let sfxVoices = 0;
+  let unlockBound = false;
+  let unlockHandler: (() => void) | null = null;
   const lastEventTime = new Map<AudioEventType, number>();
 
   const hasAudioApi = (): boolean =>
@@ -113,6 +171,16 @@ export function createAudioController(): AudioControllerLike {
       window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext,
     );
+
+  function buildNoiseBuffer(audioCtx: AudioContext): AudioBuffer {
+    const length = audioCtx.sampleRate;
+    const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
 
   function ensureContext(): AudioContext | null {
     if (!hasAudioApi()) return null;
@@ -125,9 +193,36 @@ export function createAudioController(): AudioControllerLike {
         masterGain = ctx.createGain();
         bgmGain = ctx.createGain();
         sfxGain = ctx.createGain();
+
+        // Anti-clipping master compressor for dense heavy-metal combat mixes
+        if (typeof ctx.createDynamicsCompressor === 'function') {
+          compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.setValueAtTime(-10, ctx.currentTime);
+          compressor.knee.setValueAtTime(16, ctx.currentTime);
+          compressor.ratio.setValueAtTime(8, ctx.currentTime);
+          compressor.attack.setValueAtTime(0.004, ctx.currentTime);
+          compressor.release.setValueAtTime(0.14, ctx.currentTime);
+          masterGain.connect(compressor);
+          compressor.connect(ctx.destination);
+        } else {
+          masterGain.connect(ctx.destination);
+        }
+
+        // Optional WaveShaper heavy overdrive buses
+        if (typeof ctx.createWaveShaper === 'function') {
+          bgmDrive = ctx.createWaveShaper();
+          bgmDrive.curve = buildDistortionCurve(28);
+          bgmDrive.oversample = '2x';
+          bgmDrive.connect(bgmGain);
+
+          sfxDrive = ctx.createWaveShaper();
+          sfxDrive.curve = buildDistortionCurve(42);
+          sfxDrive.oversample = '2x';
+          sfxDrive.connect(sfxGain);
+        }
+
         bgmGain.connect(masterGain);
         sfxGain.connect(masterGain);
-        masterGain.connect(ctx.destination);
         syncGains();
         noiseBuffer = buildNoiseBuffer(ctx);
       } catch {
@@ -138,16 +233,6 @@ export function createAudioController(): AudioControllerLike {
     return ctx;
   }
 
-  function buildNoiseBuffer(audioCtx: AudioContext): AudioBuffer {
-    const length = audioCtx.sampleRate;
-    const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
-    return buffer;
-  }
-
   function syncGains(): void {
     if (!ctx || !masterGain || !bgmGain || !sfxGain) return;
     const now = ctx.currentTime;
@@ -156,13 +241,22 @@ export function createAudioController(): AudioControllerLike {
     sfxGain.gain.setTargetAtTime(sfxVolume, now, 0.015);
   }
 
+  function unbindAutoUnlock(): void {
+    if (!unlockBound || typeof window === 'undefined' || !unlockHandler) return;
+    window.removeEventListener('pointerdown', unlockHandler);
+    window.removeEventListener('keydown', unlockHandler);
+    unlockBound = false;
+    unlockHandler = null;
+  }
+
   function bindAutoUnlock(): void {
-    if (typeof window === 'undefined') return;
-    const handler = () => {
+    if (unlockBound || typeof window === 'undefined') return;
+    unlockHandler = () => {
       void unlock();
     };
-    window.addEventListener('pointerdown', handler, { once: true, passive: true });
-    window.addEventListener('keydown', handler, { once: true, passive: true });
+    window.addEventListener('pointerdown', unlockHandler, { passive: true });
+    window.addEventListener('keydown', unlockHandler, { passive: true });
+    unlockBound = true;
   }
 
   async function unlock(): Promise<void> {
@@ -175,88 +269,218 @@ export function createAudioController(): AudioControllerLike {
         // Ignore browser autoplay rejection silently
       }
     }
-    syncGains();
-    if (activeTrack && bgmTimer === null) {
-      startSequencer(activeTrack);
+    if (audioCtx.state === 'running') {
+      unbindAutoUnlock();
+      syncGains();
+      if (activeTrack && bgmTimer === null) {
+        startSequencer(activeTrack);
+      }
     }
   }
 
-  function trackVoice(durationSec: number): boolean {
-    if (activeVoices >= MAX_VOICES) return false;
-    activeVoices += 1;
-    if (typeof window !== 'undefined') {
-      window.setTimeout(() => {
-        activeVoices = Math.max(0, activeVoices - 1);
-      }, Math.ceil(durationSec * 1000) + 20);
-    } else {
-      activeVoices = Math.max(0, activeVoices - 1);
+  function reserveVoice(pool: 'bgm' | 'sfx'): (() => void) | null {
+    if (pool === 'bgm') {
+      if (bgmVoices >= MAX_BGM_VOICES) return null;
+      bgmVoices += 1;
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          bgmVoices = Math.max(0, bgmVoices - 1);
+        }
+      };
     }
-    return true;
+    if (sfxVoices >= MAX_SFX_VOICES) return null;
+    sfxVoices += 1;
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        sfxVoices = Math.max(0, sfxVoices - 1);
+      }
+    };
   }
 
-  function playTone(
+  function routeWithPan(node: AudioNode, target: AudioNode, pan = 0): AudioNode | null {
+    if (!ctx || Math.abs(pan) < 0.02 || typeof ctx.createStereoPanner !== 'function') {
+      node.connect(target);
+      return null;
+    }
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime);
+    node.connect(panner);
+    panner.connect(target);
+    return panner;
+  }
+
+  function disconnectSafe(node: AudioNode | null): void {
+    if (!node) return;
+    try {
+      node.disconnect();
+    } catch {
+      // Already disconnected
+    }
+  }
+
+  function playToneAt(
+    startTime: number,
     freqStart: number,
     freqEnd: number,
     duration: number,
     type: OscillatorType,
     volume: number,
-    target: GainNode | null,
-    delay = 0,
+    target: AudioNode | null,
+    pool: 'bgm' | 'sfx',
+    pan = 0,
   ): void {
-    if (!ctx || !target || !trackVoice(duration + delay)) return;
-    const now = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freqStart), now);
-    if (freqEnd !== freqStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+    if (!ctx || !target) return;
+    const release = reserveVoice(pool);
+    if (!release) return;
+    let gain: GainNode | null = null;
+    let panner: AudioNode | null = null;
+    try {
+      const osc = ctx.createOscillator();
+      gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(20, freqStart), startTime);
+      if (freqEnd !== freqStart) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), startTime + Math.max(0.01, duration));
+      }
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(Math.max(0.001, volume), startTime + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + Math.max(0.015, duration));
+      osc.connect(gain);
+      panner = routeWithPan(gain, target, pan);
+      osc.onended = () => {
+        disconnectSafe(gain);
+        disconnectSafe(panner);
+        release();
+      };
+      osc.start(startTime);
+      osc.stop(startTime + duration + 0.025);
+    } catch {
+      disconnectSafe(gain);
+      disconnectSafe(panner);
+      release();
     }
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(Math.max(0.001, volume), now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(gain);
-    gain.connect(target);
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
   }
 
-  function playNoise(
+  /** Metallic FM clang synthesis (carrier + inharmonic modulator) for armor hits, shields & parries. */
+  function playMetallicFm(
+    startTime: number,
+    carrierHz: number,
+    modHz: number,
+    modIndexHz: number,
+    duration: number,
+    volume: number,
+    target: AudioNode | null,
+    pan = 0,
+  ): void {
+    if (!ctx || !target) return;
+    const release = reserveVoice('sfx');
+    if (!release) return;
+    let modGain: GainNode | null = null;
+    let outGain: GainNode | null = null;
+    let panner: AudioNode | null = null;
+    try {
+      const carrier = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      modGain = ctx.createGain();
+      outGain = ctx.createGain();
+      carrier.type = 'triangle';
+      mod.type = 'square';
+      carrier.frequency.setValueAtTime(Math.max(40, carrierHz), startTime);
+      mod.frequency.setValueAtTime(Math.max(40, modHz), startTime);
+      modGain.gain.setValueAtTime(modIndexHz, startTime);
+      modGain.gain.exponentialRampToValueAtTime(1, startTime + duration);
+
+      outGain.gain.setValueAtTime(0.0001, startTime);
+      outGain.gain.linearRampToValueAtTime(Math.max(0.001, volume), startTime + 0.003);
+      outGain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      mod.connect(modGain);
+      modGain.connect(carrier.frequency);
+      carrier.connect(outGain);
+      panner = routeWithPan(outGain, target, pan);
+
+      carrier.onended = () => {
+        disconnectSafe(modGain);
+        disconnectSafe(outGain);
+        disconnectSafe(panner);
+        release();
+      };
+      mod.start(startTime);
+      carrier.start(startTime);
+      mod.stop(startTime + duration + 0.025);
+      carrier.stop(startTime + duration + 0.025);
+    } catch {
+      disconnectSafe(modGain);
+      disconnectSafe(outGain);
+      disconnectSafe(panner);
+      release();
+    }
+  }
+
+  function playNoiseAt(
+    startTime: number,
     duration: number,
     volume: number,
     filterType: BiquadFilterType,
     freqStart: number,
     freqEnd: number,
-    target: GainNode | null,
-    delay = 0,
+    target: AudioNode | null,
+    pool: 'bgm' | 'sfx',
+    pan = 0,
+    q = 1.2,
   ): void {
-    if (!ctx || !noiseBuffer || !target || !trackVoice(duration + delay)) return;
-    const now = ctx.currentTime + delay;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = filterType;
-    filter.frequency.setValueAtTime(Math.max(40, freqStart), now);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + duration);
-    filter.Q.value = 1.2;
+    if (!ctx || !noiseBuffer || !target) return;
+    const release = reserveVoice(pool);
+    if (!release) return;
+    let filter: BiquadFilterNode | null = null;
+    let gain: GainNode | null = null;
+    let panner: AudioNode | null = null;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer;
+      filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.setValueAtTime(Math.max(40, freqStart), startTime);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), startTime + Math.max(0.015, duration));
+      filter.Q.value = q;
 
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(Math.max(0.001, volume), now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(Math.max(0.001, volume), startTime + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + Math.max(0.02, duration));
 
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(target);
-    src.start(now);
-    src.stop(now + duration + 0.03);
+      src.connect(filter);
+      filter.connect(gain);
+      panner = routeWithPan(gain, target, pan);
+      src.onended = () => {
+        disconnectSafe(filter);
+        disconnectSafe(gain);
+        disconnectSafe(panner);
+        release();
+      };
+
+      // Random start offset within noise buffer keeps rapid bursts organic & non-phasing
+      const maxOffset = Math.max(0, noiseBuffer.duration - duration - 0.05);
+      const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+      src.start(startTime, offset, duration + 0.03);
+    } catch {
+      disconnectSafe(filter);
+      disconnectSafe(gain);
+      disconnectSafe(panner);
+      release();
+    }
   }
 
   function playSfx(event: AudioEvent): void {
     const audioCtx = ensureContext();
     if (!audioCtx || audioCtx.state !== 'running' || muted || !sfxGain) return;
 
-    const nowMs = audioCtx.currentTime * 1000;
+    const now = audioCtx.currentTime;
+    const nowMs = now * 1000;
     const minGap =
       event.type === 'fire_mg' || event.type === 'melee_saw' || event.type === 'melee_flame'
         ? 45
@@ -268,147 +492,165 @@ export function createAudioController(): AudioControllerLike {
     lastEventTime.set(event.type, nowMs);
 
     const vol = Math.max(0.1, Math.min(1.5, event.volume ?? 1));
-    const pitch = Math.max(0.5, Math.min(2, event.pitch ?? 1));
+    const basePitch = Math.max(0.5, Math.min(2, event.pitch ?? 1));
+    // Subtle ±5% pitch randomization for natural rapid-fire crunch
+    const jitter =
+      event.type === 'fire_mg' ||
+      event.type === 'hit_armor' ||
+      event.type === 'melee_saw' ||
+      event.type === 'melee_flame' ||
+      event.type === 'explosion_sm'
+        ? 0.95 + Math.random() * 0.1
+        : 1;
+    const pitch = basePitch * jitter;
+    const pan = Math.max(-1, Math.min(1, event.pan ?? 0));
+    const driveOut: AudioNode = sfxDrive ?? sfxGain;
 
     switch (event.type) {
       case 'fire_shell':
-        playTone(170 * pitch, 46, 0.22, 'sawtooth', 0.36 * vol, sfxGain);
-        playNoise(0.24, 0.32 * vol, 'lowpass', 1400, 180, sfxGain);
+        playToneAt(now, 175 * pitch, 38 * pitch, 0.24, 'sawtooth', 0.28 * vol, driveOut, 'sfx', pan);
+        playToneAt(now, 95 * pitch, 32, 0.28, 'sine', 0.34 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.25, 0.32 * vol, 'lowpass', 1500 * pitch, 170, sfxGain, 'sfx', pan);
         break;
       case 'fire_mg':
-        playTone(320 * pitch, 95, 0.075, 'square', 0.16 * vol, sfxGain);
-        playNoise(0.06, 0.22 * vol, 'bandpass', 2200, 650, sfxGain);
+        playToneAt(now, 330 * pitch, 92 * pitch, 0.075, 'square', 0.14 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.06, 0.24 * vol, 'bandpass', 2300 * pitch, 620, sfxGain, 'sfx', pan);
         break;
       case 'fire_rail':
-        playTone(1180 * pitch, 140, 0.24, 'sawtooth', 0.26 * vol, sfxGain);
-        playTone(460 * pitch, 70, 0.28, 'triangle', 0.28 * vol, sfxGain);
-        playNoise(0.18, 0.24 * vol, 'highpass', 2600, 600, sfxGain);
+        playToneAt(now, 1240 * pitch, 130 * pitch, 0.26, 'sawtooth', 0.22 * vol, driveOut, 'sfx', pan);
+        playToneAt(now, 480 * pitch, 64, 0.3, 'triangle', 0.28 * vol, sfxGain, 'sfx', pan);
+        playMetallicFm(now, 680 * pitch, 1140 * pitch, 540, 0.18, 0.16 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.19, 0.25 * vol, 'highpass', 2600, 620, sfxGain, 'sfx', pan);
         break;
       case 'fire_mortar':
-        playTone(135 * pitch, 52, 0.28, 'triangle', 0.4 * vol, sfxGain);
-        playNoise(0.22, 0.28 * vol, 'lowpass', 720, 120, sfxGain);
+        playToneAt(now, 138 * pitch, 46, 0.3, 'triangle', 0.42 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.24, 0.3 * vol, 'lowpass', 760 * pitch, 110, sfxGain, 'sfx', pan);
         break;
       case 'fire_plasma':
-        playTone(840 * pitch, 210, 0.18, 'sine', 0.25 * vol, sfxGain);
-        playTone(420 * pitch, 130, 0.16, 'sawtooth', 0.14 * vol, sfxGain);
+        playToneAt(now, 880 * pitch, 200 * pitch, 0.19, 'sine', 0.26 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 440 * pitch, 125 * pitch, 0.17, 'sawtooth', 0.13 * vol, driveOut, 'sfx', pan);
         break;
       case 'melee_saw':
-        playTone(125 * pitch, 155 * pitch, 0.11, 'sawtooth', 0.18 * vol, sfxGain);
-        playNoise(0.09, 0.14 * vol, 'bandpass', 1900, 2900, sfxGain);
+        playToneAt(now, 125 * pitch, 162 * pitch, 0.11, 'sawtooth', 0.15 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.09, 0.14 * vol, 'bandpass', 1950 * pitch, 2900 * pitch, sfxGain, 'sfx', pan, 2.0);
         break;
       case 'melee_flip':
-        playTone(110 * pitch, 340 * pitch, 0.18, 'triangle', 0.34 * vol, sfxGain);
-        playNoise(0.14, 0.2 * vol, 'bandpass', 900, 2200, sfxGain);
+        playToneAt(now, 110 * pitch, 355 * pitch, 0.19, 'triangle', 0.36 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.14, 0.2 * vol, 'bandpass', 920 * pitch, 2300 * pitch, sfxGain, 'sfx', pan);
         break;
       case 'melee_drill':
-        playTone(95 * pitch, 190 * pitch, 0.18, 'sawtooth', 0.28 * vol, sfxGain);
-        playNoise(0.15, 0.18 * vol, 'bandpass', 1200, 480, sfxGain);
+        playToneAt(now, 98 * pitch, 210 * pitch, 0.19, 'sawtooth', 0.2 * vol, driveOut, 'sfx', pan);
+        playMetallicFm(now, 240 * pitch, 520 * pitch, 260, 0.16, 0.16 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.15, 0.18 * vol, 'bandpass', 1250 * pitch, 480, sfxGain, 'sfx', pan);
         break;
       case 'melee_flame':
-        playNoise(0.18, 0.2 * vol, 'bandpass', 620, 180, sfxGain);
+        playNoiseAt(now, 0.18, 0.22 * vol, 'bandpass', 640 * pitch, 180 * pitch, sfxGain, 'sfx', pan, 0.9);
         break;
       case 'melee_hook':
-        playTone(580 * pitch, 980 * pitch, 0.11, 'square', 0.18 * vol, sfxGain);
-        playTone(220 * pitch, 120, 0.18, 'sawtooth', 0.16 * vol, sfxGain, 0.06);
+        playToneAt(now, 580 * pitch, 1020 * pitch, 0.11, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        playMetallicFm(now, 320 * pitch, 640 * pitch, 220, 0.15, 0.14 * vol, sfxGain, pan);
         break;
       case 'hit_armor':
-        playTone(420 * pitch, 140, 0.08, 'square', 0.18 * vol, sfxGain);
-        playNoise(0.06, 0.15 * vol, 'bandpass', 1800, 700, sfxGain);
+        playMetallicFm(now, 430 * pitch, 910 * pitch, 380, 0.095, 0.2 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.06, 0.15 * vol, 'bandpass', 1800 * pitch, 700, sfxGain, 'sfx', pan);
         break;
       case 'hit_crit':
-        playTone(760 * pitch, 240, 0.14, 'sawtooth', 0.26 * vol, sfxGain);
-        playTone(1120 * pitch, 560, 0.1, 'square', 0.16 * vol, sfxGain, 0.02);
+        playMetallicFm(now, 780 * pitch, 1490 * pitch, 640, 0.16, 0.26 * vol, sfxGain, pan);
+        playToneAt(now, 1140 * pitch, 520 * pitch, 0.12, 'square', 0.14 * vol, driveOut, 'sfx', pan);
         break;
       case 'explosion_sm':
-        playTone(140 * pitch, 34, 0.28, 'sawtooth', 0.28 * vol, sfxGain);
-        playNoise(0.32, 0.34 * vol, 'lowpass', 1600, 140, sfxGain);
+        playToneAt(now, 145 * pitch, 28, 0.32, 'sine', 0.38 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 110 * pitch, 34, 0.26, 'sawtooth', 0.2 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.34, 0.36 * vol, 'lowpass', 1750 * pitch, 130, sfxGain, 'sfx', pan);
         break;
       case 'explosion_lg':
-        playTone(115 * pitch, 24, 0.56, 'sawtooth', 0.4 * vol, sfxGain);
-        playTone(68, 22, 0.62, 'triangle', 0.38 * vol, sfxGain);
-        playNoise(0.64, 0.48 * vol, 'lowpass', 2100, 95, sfxGain);
+        // Sub-bass shockwave punch + heavy metal overdriven roar + trailing rubble crackle
+        playToneAt(now, 92 * pitch, 22, 0.68, 'sine', 0.48 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 128 * pitch, 26, 0.56, 'sawtooth', 0.26 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.68, 0.48 * vol, 'lowpass', 2200 * pitch, 88, sfxGain, 'sfx', pan);
         break;
       case 'shield_up':
-        playTone(320, 780, 0.16, 'sine', 0.22 * vol, sfxGain);
-        playTone(480, 1080, 0.18, 'triangle', 0.14 * vol, sfxGain, 0.04);
+        playToneAt(now, 320 * pitch, 780 * pitch, 0.16, 'sine', 0.22 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.04, 480 * pitch, 1080 * pitch, 0.18, 'triangle', 0.14 * vol, sfxGain, 'sfx', pan);
         break;
       case 'shield_hit':
-        playTone(980, 420, 0.14, 'triangle', 0.26 * vol, sfxGain);
-        playNoise(0.08, 0.16 * vol, 'highpass', 2400, 1200, sfxGain);
+        playMetallicFm(now, 980 * pitch, 1980 * pitch, 720, 0.18, 0.24 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.08, 0.16 * vol, 'highpass', 2400 * pitch, 1200, sfxGain, 'sfx', pan);
         break;
       case 'shield_break':
-        playTone(880, 110, 0.34, 'sawtooth', 0.34 * vol, sfxGain);
-        playNoise(0.32, 0.34 * vol, 'highpass', 2800, 340, sfxGain);
+        playMetallicFm(now, 880 * pitch, 1730 * pitch, 920, 0.34, 0.26 * vol, sfxGain, pan);
+        playToneAt(now, 520 * pitch, 92, 0.36, 'sawtooth', 0.24 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.32, 0.36 * vol, 'highpass', 2800 * pitch, 340, sfxGain, 'sfx', pan);
         break;
       case 'pickup':
-        playTone(523, 659, 0.08, 'square', 0.16 * vol, sfxGain, 0);
-        playTone(659, 880, 0.12, 'square', 0.18 * vol, sfxGain, 0.06);
+        playToneAt(now, 523 * pitch, 659 * pitch, 0.08, 'square', 0.15 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.06, 659 * pitch, 880 * pitch, 0.12, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
       case 'crate_break':
-        playNoise(0.18, 0.26 * vol, 'bandpass', 1100, 260, sfxGain);
-        playTone(180, 62, 0.14, 'triangle', 0.22 * vol, sfxGain);
+        playNoiseAt(now, 0.18, 0.28 * vol, 'bandpass', 1100 * pitch, 240, sfxGain, 'sfx', pan);
+        playToneAt(now, 180 * pitch, 58, 0.14, 'triangle', 0.24 * vol, sfxGain, 'sfx', pan);
         break;
       case 'jump':
-        playTone(180 * pitch, 420 * pitch, 0.12, 'triangle', 0.18 * vol, sfxGain);
+        playToneAt(now, 180 * pitch, 420 * pitch, 0.12, 'triangle', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
       case 'land':
-        playTone(110, 42, 0.1, 'triangle', 0.18 * vol, sfxGain);
-        playNoise(0.08, 0.12 * vol, 'lowpass', 520, 120, sfxGain);
+        playToneAt(now, 112 * pitch, 38, 0.12, 'sine', 0.24 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.08, 0.14 * vol, 'lowpass', 520 * pitch, 110, sfxGain, 'sfx', pan);
         break;
       case 'flip':
-        playTone(190, 560, 0.2, 'sawtooth', 0.28 * vol, sfxGain);
+        playToneAt(now, 190 * pitch, 580 * pitch, 0.2, 'sawtooth', 0.22 * vol, driveOut, 'sfx', pan);
         break;
       case 'door_open':
-        playTone(110, 74, 0.42, 'sawtooth', 0.24 * vol, sfxGain);
-        playTone(440, 880, 0.16, 'square', 0.18 * vol, sfxGain, 0.12);
-        playNoise(0.38, 0.22 * vol, 'bandpass', 420, 1400, sfxGain);
+        playToneAt(now, 110 * pitch, 68, 0.44, 'sawtooth', 0.2 * vol, driveOut, 'sfx', pan);
+        playMetallicFm(now + 0.1, 420 * pitch, 630 * pitch, 240, 0.22, 0.16 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.4, 0.24 * vol, 'bandpass', 420 * pitch, 1450 * pitch, sfxGain, 'sfx', pan);
         break;
       case 'boss_warning':
         for (let i = 0; i < 3; i++) {
-          playTone(540, 290, 0.22, 'sawtooth', 0.24 * vol, sfxGain, i * 0.26);
+          playToneAt(now + i * 0.26, 540 * pitch, 290 * pitch, 0.22, 'sawtooth', 0.22 * vol, driveOut, 'sfx', pan);
         }
         break;
       case 'zone_clear':
-        playTone(392, 392, 0.1, 'square', 0.18 * vol, sfxGain, 0);
-        playTone(523, 523, 0.1, 'square', 0.18 * vol, sfxGain, 0.09);
-        playTone(659, 659, 0.22, 'square', 0.2 * vol, sfxGain, 0.18);
+        playToneAt(now, 392 * pitch, 392 * pitch, 0.1, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.09, 523 * pitch, 523 * pitch, 0.1, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.18, 659 * pitch, 659 * pitch, 0.24, 'square', 0.2 * vol, sfxGain, 'sfx', pan);
         break;
       case 'countdown_tick':
-        playTone(520, 440, 0.09, 'square', 0.18 * vol, sfxGain);
+        playToneAt(now, 520 * pitch, 440 * pitch, 0.09, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
       case 'countdown_go':
-        playTone(660, 880, 0.22, 'sawtooth', 0.24 * vol, sfxGain);
-        playTone(880, 1175, 0.26, 'square', 0.18 * vol, sfxGain, 0.04);
+        playToneAt(now, 660 * pitch, 880 * pitch, 0.22, 'sawtooth', 0.22 * vol, driveOut, 'sfx', pan);
+        playToneAt(now + 0.04, 880 * pitch, 1175 * pitch, 0.26, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
       case 'sudden_death':
-        playTone(220, 110, 0.35, 'sawtooth', 0.3 * vol, sfxGain);
-        playTone(880, 620, 0.22, 'square', 0.22 * vol, sfxGain, 0.08);
+        playToneAt(now, 220 * pitch, 105 * pitch, 0.36, 'sawtooth', 0.26 * vol, driveOut, 'sfx', pan);
+        playMetallicFm(now + 0.08, 880 * pitch, 610 * pitch, 420, 0.24, 0.2 * vol, sfxGain, pan);
         break;
       case 'victory':
         [523, 659, 784, 1046].forEach((hz, idx) => {
-          playTone(hz, hz, idx === 3 ? 0.42 : 0.12, 'square', 0.18 * vol, sfxGain, idx * 0.11);
+          playToneAt(now + idx * 0.11, hz * pitch, hz * pitch, idx === 3 ? 0.44 : 0.12, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         });
         break;
       case 'defeat':
         [392, 349, 311, 261].forEach((hz, idx) => {
-          playTone(hz, hz * 0.96, idx === 3 ? 0.46 : 0.18, 'triangle', 0.24 * vol, sfxGain, idx * 0.15);
+          playToneAt(now + idx * 0.15, hz * pitch, hz * pitch * 0.96, idx === 3 ? 0.46 : 0.18, 'triangle', 0.24 * vol, sfxGain, 'sfx', pan);
         });
         break;
       case 'draw':
-        playTone(440, 440, 0.2, 'triangle', 0.2 * vol, sfxGain, 0);
-        playTone(392, 392, 0.28, 'triangle', 0.2 * vol, sfxGain, 0.18);
+        playToneAt(now, 440 * pitch, 440 * pitch, 0.2, 'triangle', 0.2 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.18, 392 * pitch, 392 * pitch, 0.28, 'triangle', 0.2 * vol, sfxGain, 'sfx', pan);
         break;
       case 'ui_click':
-        playTone(620, 480, 0.045, 'square', 0.12 * vol, sfxGain);
+        playToneAt(now, 620 * pitch, 480 * pitch, 0.045, 'square', 0.12 * vol, sfxGain, 'sfx', pan);
         break;
       case 'ui_equip':
-        playTone(320, 560, 0.09, 'triangle', 0.16 * vol, sfxGain);
-        playTone(720, 920, 0.07, 'square', 0.1 * vol, sfxGain, 0.04);
+        playToneAt(now, 320 * pitch, 560 * pitch, 0.09, 'triangle', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.04, 720 * pitch, 920 * pitch, 0.07, 'square', 0.1 * vol, sfxGain, 'sfx', pan);
         break;
       case 'ui_unlock':
-        playTone(523, 523, 0.09, 'square', 0.16 * vol, sfxGain, 0);
-        playTone(659, 659, 0.09, 'square', 0.16 * vol, sfxGain, 0.08);
-        playTone(1046, 1046, 0.22, 'square', 0.18 * vol, sfxGain, 0.16);
+        playToneAt(now, 523 * pitch, 523 * pitch, 0.09, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.08, 659 * pitch, 659 * pitch, 0.09, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.16, 1046 * pitch, 1046 * pitch, 0.24, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
     }
   }
@@ -420,79 +662,113 @@ export function createAudioController(): AudioControllerLike {
     bgmTimer = null;
   }
 
+  function scheduleBgmStep(pattern: TrackPattern, stepIndex: number, when: number, stepSec: number): void {
+    if (!ctx || !bgmGain || muted) return;
+    const hasBarB = pattern.bassB.length > 0 && pattern.leadB.length > 0;
+    const totalSteps = hasBarB ? 32 : 16;
+    const wrapped = stepIndex % totalSteps;
+    const isBarB = wrapped >= 16;
+    const idx = wrapped % 16;
+
+    const bassArr = isBarB ? pattern.bassB : pattern.bassA;
+    const leadArr = isBarB ? pattern.leadB : pattern.leadA;
+    const bassNote = bassArr[idx] ?? 0;
+    const leadNote = leadArr[idx] ?? 0;
+
+    if (bassNote > 0) {
+      const bassTarget: AudioNode = pattern.driveBass && bgmDrive ? bgmDrive : bgmGain;
+      playToneAt(
+        when,
+        midiToHz(bassNote),
+        midiToHz(bassNote) * 0.992,
+        stepSec * (pattern.drumStyle === 'calm' ? 1.15 : 0.84),
+        pattern.waveBass,
+        pattern.driveBass ? 0.11 : 0.16,
+        bassTarget,
+        'bgm',
+      );
+    }
+
+    // Play FULL melody on ALL tracks including 'calm' (fixed odd-beat swallowing bug!)
+    if (leadNote > 0) {
+      const isCalm = pattern.drumStyle === 'calm';
+      playToneAt(
+        when,
+        midiToHz(leadNote),
+        midiToHz(leadNote),
+        stepSec * (isCalm ? 1.05 : 0.74),
+        pattern.waveLead,
+        isCalm ? 0.088 : 0.095,
+        bgmGain,
+        'bgm',
+      );
+      // Subtle fifth harmony accent on Boss bar-B climax downbeats
+      if (isBarB && pattern.drumStyle === 'boss' && idx % 4 === 0) {
+        playToneAt(when, midiToHz(leadNote + 7), midiToHz(leadNote + 7), stepSec * 0.55, 'triangle', 0.048, bgmGain, 'bgm');
+      }
+    }
+
+    // Procedural arcade heavy-metal drum kit
+    const isKick =
+      pattern.drumStyle === 'boss'
+        ? idx % 4 === 0 || idx === 14 || (isBarB && idx === 10)
+        : pattern.drumStyle === 'heavy'
+          ? idx % 4 === 0 || idx === 10 || (isBarB && idx === 14)
+          : pattern.drumStyle === 'calm'
+            ? idx === 0 || idx === 8
+            : idx % 4 === 0;
+    const isSnare =
+      pattern.drumStyle === 'calm'
+        ? idx === 4 || idx === 12
+        : idx % 8 === 4 || (isBarB && pattern.drumStyle === 'boss' && idx === 15);
+    const isHat =
+      pattern.drumStyle === 'boss' || pattern.drumStyle === 'heavy'
+        ? idx % 2 === 1 || (isBarB && idx === 14)
+        : pattern.drumStyle === 'calm'
+          ? idx % 4 === 2
+          : idx % 2 === 1 && (idx % 4 === 2 || pattern.drumStyle === 'rock');
+
+    if (isKick) {
+      playToneAt(when, 132, 36, 0.115, 'sine', pattern.drumStyle === 'calm' ? 0.16 : 0.25, bgmGain, 'bgm');
+    }
+    if (isSnare) {
+      playNoiseAt(when, 0.095, pattern.drumStyle === 'calm' ? 0.075 : 0.125, 'bandpass', 1850, 520, bgmGain, 'bgm');
+    }
+    if (isHat) {
+      playNoiseAt(when, 0.03, pattern.drumStyle === 'calm' ? 0.035 : 0.055, 'highpass', 5400, 3800, bgmGain, 'bgm');
+    }
+  }
+
   function startSequencer(track: BgmTrackId): void {
     stopSequencer();
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !ctx || ctx.state !== 'running') return;
     const pattern = TRACK_PATTERNS[track];
-    const stepMs = Math.max(85, Math.round((60_000 / pattern.bpm) / 2));
+    const stepSec = Math.max(0.085, (60 / pattern.bpm) / 2);
+    const totalOneShotSteps = pattern.oneShot ? pattern.leadA.length : 0;
     bgmStep = 0;
+    nextNoteTime = ctx.currentTime + 0.03;
 
+    // 25ms lookahead scheduler locked tightly to Web Audio currentTime clock
     bgmTimer = window.setInterval(() => {
-      if (!ctx || ctx.state !== 'running' || muted || !bgmGain) return;
-      const idx = bgmStep % 16;
-      bgmStep += 1;
-
-      const bassNote = pattern.bass[idx] ?? 0;
-      const leadNote = pattern.lead[idx] ?? 0;
-      const stepSec = stepMs / 1000;
-
-      if (bassNote > 0) {
-        playTone(
-          midiToHz(bassNote),
-          midiToHz(bassNote) * 0.99,
-          stepSec * 0.85,
-          pattern.waveBass,
-          0.16,
-          bgmGain,
-        );
+      if (!ctx || ctx.state !== 'running' || !activeTrack) {
+        stopSequencer();
+        return;
       }
-
-      if (leadNote > 0 && pattern.drumStyle !== 'calm') {
-        playTone(
-          midiToHz(leadNote),
-          midiToHz(leadNote),
-          stepSec * 0.72,
-          pattern.waveLead,
-          0.085,
-          bgmGain,
-        );
-      } else if (leadNote > 0 && idx % 2 === 0) {
-        playTone(
-          midiToHz(leadNote),
-          midiToHz(leadNote),
-          stepSec * 1.15,
-          pattern.waveLead,
-          0.075,
-          bgmGain,
-        );
+      // Recover gracefully if tab was backgrounded
+      if (nextNoteTime < ctx.currentTime - 0.15) {
+        nextNoteTime = ctx.currentTime + 0.02;
       }
-
-      // Procedural arcade drums
-      const isKick =
-        pattern.drumStyle === 'boss'
-          ? idx % 4 === 0 || idx === 14
-          : pattern.drumStyle === 'heavy'
-            ? idx % 4 === 0 || idx === 10
-            : idx % 4 === 0;
-      const isSnare =
-        pattern.drumStyle === 'calm'
-          ? idx === 4 || idx === 12
-          : idx % 8 === 4;
-      const isHat =
-        pattern.drumStyle === 'boss' || pattern.drumStyle === 'heavy'
-          ? idx % 2 === 1
-          : idx % 4 === 2;
-
-      if (isKick) {
-        playTone(128, 38, 0.11, 'sine', 0.24, bgmGain);
+      while (nextNoteTime < ctx.currentTime + SCHEDULE_AHEAD_SEC) {
+        if (pattern.oneShot && bgmStep >= totalOneShotSteps) {
+          stopSequencer();
+          activeTrack = null;
+          return;
+        }
+        scheduleBgmStep(pattern, bgmStep, nextNoteTime, stepSec);
+        bgmStep += 1;
+        nextNoteTime += stepSec;
       }
-      if (isSnare) {
-        playNoise(0.09, 0.12, 'bandpass', 1800, 520, bgmGain);
-      }
-      if (isHat) {
-        playNoise(0.032, 0.055, 'highpass', 5200, 3800, bgmGain);
-      }
-    }, stepMs);
+    }, LOOKAHEAD_INTERVAL_MS);
   }
 
   bindAutoUnlock();
@@ -511,7 +787,9 @@ export function createAudioController(): AudioControllerLike {
     },
 
     playBgm(track: BgmTrackId): void {
-      if (activeTrack === track && bgmTimer !== null) return;
+      const sameRunning = activeTrack === track && bgmTimer !== null;
+      if (sameRunning) return;
+      stopSequencer();
       activeTrack = track;
       const audioCtx = ensureContext();
       if (audioCtx && audioCtx.state === 'running') {
@@ -547,6 +825,7 @@ export function createAudioController(): AudioControllerLike {
 
     dispose(): void {
       stopSequencer();
+      unbindAutoUnlock();
       activeTrack = null;
       if (ctx) {
         try {
@@ -557,9 +836,14 @@ export function createAudioController(): AudioControllerLike {
         ctx = null;
       }
       masterGain = null;
+      compressor = null;
       bgmGain = null;
+      bgmDrive = null;
       sfxGain = null;
+      sfxDrive = null;
       noiseBuffer = null;
+      bgmVoices = 0;
+      sfxVoices = 0;
       lastEventTime.clear();
     },
   };

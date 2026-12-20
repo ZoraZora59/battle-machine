@@ -69,6 +69,52 @@ function buildIdleSnapshot(): GameSnapshot {
   };
 }
 
+interface InputLatch {
+  jump: boolean;
+  firePrimary: boolean;
+  fireSecondary: boolean;
+  shield: boolean;
+  interact: boolean;
+}
+
+function createEmptyLatch(): InputLatch {
+  return {
+    jump: false,
+    firePrimary: false,
+    fireSecondary: false,
+    shield: false,
+    interact: false,
+  };
+}
+
+function captureLatch(latch: InputLatch, prev: InputState | null, curr: InputState): void {
+  if (curr.jump && !prev?.jump) latch.jump = true;
+  if (curr.firePrimary && !prev?.firePrimary) latch.firePrimary = true;
+  if (curr.fireSecondary && !prev?.fireSecondary) latch.fireSecondary = true;
+  if (curr.shield && !prev?.shield) latch.shield = true;
+  if (curr.interact && !prev?.interact) latch.interact = true;
+}
+
+function applyLatch(curr: InputState, latch: InputLatch): InputState {
+  if (
+    !latch.jump &&
+    !latch.firePrimary &&
+    !latch.fireSecondary &&
+    !latch.shield &&
+    !latch.interact
+  ) {
+    return curr;
+  }
+  return {
+    ...curr,
+    jump: curr.jump || latch.jump,
+    firePrimary: curr.firePrimary || latch.firePrimary,
+    fireSecondary: curr.fireSecondary || latch.fireSecondary,
+    shield: curr.shield || latch.shield,
+    interact: curr.interact || latch.interact,
+  };
+}
+
 /**
  * Creates a zero-DOM, 60Hz fixed-timestep headless Battle Machine simulation session.
  */
@@ -78,6 +124,25 @@ export function createGameSession(): GameSessionLike {
   let paused = false;
   let accumulatorMs = 0;
   let snapshot: GameSnapshot = buildIdleSnapshot();
+  const p1Latch = createEmptyLatch();
+  const p2Latch = createEmptyLatch();
+  let prevRawP1: InputState | null = null;
+  let prevRawP2: InputState | null = null;
+
+  const resetLatches = (): void => {
+    p1Latch.jump = false;
+    p1Latch.firePrimary = false;
+    p1Latch.fireSecondary = false;
+    p1Latch.shield = false;
+    p1Latch.interact = false;
+    p2Latch.jump = false;
+    p2Latch.firePrimary = false;
+    p2Latch.fireSecondary = false;
+    p2Latch.shield = false;
+    p2Latch.interact = false;
+    prevRawP1 = null;
+    prevRawP2 = null;
+  };
 
   const refreshSnapshot = (): GameSnapshot => {
     if (!activeMode) return snapshot;
@@ -90,6 +155,7 @@ export function createGameSession(): GameSessionLike {
       events.reset();
       paused = false;
       accumulatorMs = 0;
+      resetLatches();
 
       if (config.mode === 'pvp') {
         activeMode = new PvpModeState(config, events);
@@ -105,17 +171,41 @@ export function createGameSession(): GameSessionLike {
         return snapshot;
       }
 
+      // Latch brief rising-edge presses received between 60Hz ticks on high-refresh monitors.
+      captureLatch(p1Latch, prevRawP1, p1Input);
+      prevRawP1 = { ...p1Input };
+      if (p2Input) {
+        captureLatch(p2Latch, prevRawP2, p2Input);
+        prevRawP2 = { ...p2Input };
+      }
+
       const clampedDt = Number.isFinite(dtMs) ? clamp(dtMs, 0, MAX_STEP_DT_MS) : 0;
       accumulatorMs += clampedDt;
       events.beginStep();
 
       let stepped = false;
+      let usedLatch = false;
       while (accumulatorMs >= FIXED_DT_MS - 1e-4) {
         accumulatorMs = Math.max(0, accumulatorMs - FIXED_DT_MS);
+        const effP1 = usedLatch ? p1Input : applyLatch(p1Input, p1Latch);
+        const effP2 = p2Input ? (usedLatch ? p2Input : applyLatch(p2Input, p2Latch)) : undefined;
+        if (!usedLatch) {
+          p1Latch.jump = false;
+          p1Latch.firePrimary = false;
+          p1Latch.fireSecondary = false;
+          p1Latch.shield = false;
+          p1Latch.interact = false;
+          p2Latch.jump = false;
+          p2Latch.firePrimary = false;
+          p2Latch.fireSecondary = false;
+          p2Latch.shield = false;
+          p2Latch.interact = false;
+          usedLatch = true;
+        }
         if (activeMode.mode === 'pvp') {
-          activeMode.step(FIXED_DT_MS, p1Input, p2Input);
+          activeMode.step(FIXED_DT_MS, effP1, effP2);
         } else {
-          activeMode.step(FIXED_DT_MS, p1Input);
+          activeMode.step(FIXED_DT_MS, effP1);
         }
         stepped = true;
         if (activeMode.isFinished()) {
@@ -139,6 +229,7 @@ export function createGameSession(): GameSessionLike {
     },
 
     pause(): void {
+      resetLatches();
       if (!activeMode || activeMode.isFinished()) {
         paused = true;
         return;
@@ -149,6 +240,7 @@ export function createGameSession(): GameSessionLike {
 
     resume(): void {
       paused = false;
+      resetLatches();
       if (activeMode) {
         refreshSnapshot();
       }
@@ -164,7 +256,7 @@ export function createGameSession(): GameSessionLike {
     },
 
     triggerSecretDoor(): boolean {
-      if (!activeMode || activeMode.mode !== 'pve') {
+      if (paused || !activeMode || activeMode.mode !== 'pve') {
         return false;
       }
       const triggered = activeMode.triggerSecretDoor();
@@ -179,6 +271,7 @@ export function createGameSession(): GameSessionLike {
       activeMode = null;
       paused = false;
       accumulatorMs = 0;
+      resetLatches();
       snapshot = buildIdleSnapshot();
     },
 

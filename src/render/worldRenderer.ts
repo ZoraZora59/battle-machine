@@ -1,4 +1,5 @@
 import {
+  getHullById,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   type CrateSnapshot,
@@ -11,7 +12,9 @@ import {
   type SecretDoorSnapshot,
 } from '@shared/index';
 import {
+  drawDamageCracks,
   drawHazardStripes,
+  drawIndustrialIcon,
   drawRivet,
   drawRivetRow,
   drawSerratedWheel,
@@ -23,65 +26,105 @@ import {
   withAlpha,
 } from './drawUtils';
 
+const RETRY_COOLDOWN_MS = 3000;
+
+function readViteBaseUrl(): string {
+  try {
+    const env = (import.meta as unknown as { env?: { BASE_URL?: string } }).env;
+    const raw = env?.BASE_URL;
+    if (typeof raw === 'string' && raw.length > 0 && raw !== '/') {
+      return raw.replace(/\/+$/, '');
+    }
+  } catch {
+    // Headless Node environment without Vite import.meta.env
+  }
+  return '';
+}
+
 export class AssetImageCache {
-  private basePath = '';
-  private images = new Map<string, HTMLImageElement | null>();
-  private loading = new Set<string>();
+  private basePath = readViteBaseUrl();
+  private images = new Map<string, HTMLImageElement>();
+  private inFlight = new Map<string, Promise<void>>();
+  private failedAt = new Map<string, number>();
 
   setBasePath(basePath: string): void {
     this.basePath = basePath.replace(/\/+$/, '');
   }
 
   private resolveUrl(url: string): string {
-    if (!this.basePath) return url;
+    if (!url) return url;
     if (/^(https?:|data:|blob:)/.test(url)) return url;
-    if (url.startsWith('/')) return `${this.basePath}${url}`;
-    return `${this.basePath}/${url}`;
+    const base = this.basePath;
+    if (!base) {
+      return url;
+    }
+    if (url.startsWith('/')) {
+      return `${base}${url}`;
+    }
+    if (url.startsWith('./')) {
+      return `${base}/${url.slice(2)}`;
+    }
+    return `${base}/${url}`;
   }
 
   preload(urls: readonly string[]): Promise<void> {
     if (typeof Image === 'undefined') return Promise.resolve();
-    const tasks = urls.map((url) => this.loadOne(url));
+    const tasks = urls.map((url) => this.loadOne(url, true));
     return Promise.allSettled(tasks).then(() => undefined);
   }
 
-  private loadOne(url: string): Promise<void> {
-    if (this.images.has(url) || this.loading.has(url)) {
+  private loadOne(url: string, forceRetry = false): Promise<void> {
+    if (this.images.has(url)) {
       return Promise.resolve();
     }
-    this.loading.add(url);
-    return new Promise((resolve) => {
+    const existing = this.inFlight.get(url);
+    if (existing) {
+      return existing;
+    }
+    if (!forceRetry) {
+      const failTime = this.failedAt.get(url);
+      if (failTime !== undefined && Date.now() - failTime < RETRY_COOLDOWN_MS) {
+        return Promise.resolve();
+      }
+    }
+
+    const promise = new Promise<void>((resolve) => {
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
-        this.loading.delete(url);
+        this.inFlight.delete(url);
+        this.failedAt.delete(url);
         this.images.set(url, img);
         resolve();
       };
       img.onerror = () => {
-        this.loading.delete(url);
-        this.images.set(url, null);
+        this.inFlight.delete(url);
+        this.failedAt.set(url, Date.now());
         resolve();
       };
       img.src = this.resolveUrl(url);
     });
+
+    this.inFlight.set(url, promise);
+    return promise;
   }
 
   get(url: string): HTMLImageElement | null {
     if (!url) return null;
-    if (!this.images.has(url) && !this.loading.has(url) && typeof Image !== 'undefined') {
-      void this.loadOne(url);
-    }
     const img = this.images.get(url);
     if (img && img.complete && img.naturalWidth > 0) {
       return img;
+    }
+    if (!this.inFlight.has(url) && typeof Image !== 'undefined') {
+      void this.loadOne(url, false);
     }
     return null;
   }
 
   clear(): void {
     this.images.clear();
-    this.loading.clear();
+    this.inFlight.clear();
+    this.failedAt.clear();
   }
 }
 
@@ -122,11 +165,14 @@ export function drawProceduralBackground(
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Far parallax smoke plumes / storm clouds
-  const farScroll = -((cameraX * 0.14) % 420);
+  // Far parallax smoke plumes / storm clouds (world-indexed to prevent scroll flicker!)
+  const farSpan = 210;
+  const farStartIdx = Math.floor((cameraX * 0.14) / farSpan) - 2;
+  const farEndIdx = farStartIdx + Math.ceil(width / farSpan) + 5;
   ctx.save();
-  for (let x = farScroll - 420; x < width + 420; x += 210) {
-    const cloudY = 95 + hash01(x * 0.01) * 90;
+  for (let i = farStartIdx; i <= farEndIdx; i++) {
+    const x = Math.round(i * farSpan - cameraX * 0.14);
+    const cloudY = 95 + hash01(i * 1.37 + 11.3) * 90;
     const cloudColor = isFoundry
       ? 'rgba(56, 26, 18, 0.55)'
       : isFortress
@@ -143,27 +189,28 @@ export function drawProceduralBackground(
   }
   ctx.restore();
 
-  // Midground architecture by theme
-  const midScroll = -((cameraX * 0.32) % 360);
+  // Midground architecture by theme (stable world indices, zero scroll flicker!)
+  const midSpan = isFortress ? 260 : 180;
+  const midStartIdx = Math.floor((cameraX * 0.32) / midSpan) - 2;
+  const midEndIdx = midStartIdx + Math.ceil(width / midSpan) + 4;
   if (isFoundry) {
     // Massive steel columns, hanging chains & molten slag glow
-    for (let x = midScroll - 360; x < width + 360; x += 180) {
+    for (let i = midStartIdx; i <= midEndIdx; i++) {
+      const x = Math.round(i * midSpan - cameraX * 0.32);
       ctx.fillStyle = '#2d1c17';
       ctx.fillRect(x + 20, 0, 38, groundY);
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.4;
       ctx.strokeRect(x + 20, 0, 38, groundY);
-      // Molten vat glow band behind columns
-      const glow = 0.25 + Math.sin(timeSec * 3 + x) * 0.08;
+      const glow = 0.25 + Math.sin(timeSec * 3 + i * 1.7) * 0.08;
       ctx.fillStyle = `rgba(255, 118, 36, ${glow})`;
       ctx.fillRect(x + 76, groundY - 96, 86, 96);
-      // Hanging crane chain
       ctx.strokeStyle = '#1b1411';
       ctx.lineWidth = 4;
       ctx.setLineDash([8, 6]);
       ctx.beginPath();
       ctx.moveTo(x + 118, 0);
-      ctx.lineTo(x + 118, 220 + Math.sin(timeSec * 0.9 + x) * 6);
+      ctx.lineTo(x + 118, 220 + Math.sin(timeSec * 0.9 + i * 2.1) * 6);
       ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -173,20 +220,20 @@ export function drawProceduralBackground(
       ctx.fillStyle = 'rgba(180, 232, 255, 0.16)';
       ctx.fillRect(0, 0, width, groundY);
     }
-    for (let x = midScroll - 360; x < width + 360; x += 260) {
+    for (let i = midStartIdx; i <= midEndIdx; i++) {
+      const x = Math.round(i * midSpan - cameraX * 0.32);
       ctx.fillStyle = '#22313f';
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.4;
       ctx.fillRect(x + 28, groundY - 320, 96, 320);
       ctx.strokeRect(x + 28, groundY - 320, 96, 320);
-      // Giant slow fan wheel
       ctx.save();
       ctx.translate(x + 188, groundY - 190);
-      ctx.rotate(timeSec * 0.55);
+      ctx.rotate(timeSec * 0.55 + i * 0.4);
       ctx.strokeStyle = '#182430';
       ctx.lineWidth = 8;
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.lineTo(Math.cos(a) * 48, Math.sin(a) * 48);
@@ -219,11 +266,9 @@ export function drawProceduralBackground(
     }
     ctx.restore();
 
-    // Giant rotating arena gears in back wall
     drawSerratedWheel(ctx, width * 0.22, groundY - 175, 118, 12, timeSec * 0.2, '#3d342d', '#241e1a', 3, 14);
     drawSerratedWheel(ctx, width * 0.78, groundY - 185, 132, 14, -timeSec * 0.16, '#3b322b', '#221c18', 3, 15);
 
-    // Bleacher steel girders & chain-link cage cross-hatch
     ctx.fillStyle = 'rgba(24, 19, 16, 0.58)';
     ctx.fillRect(0, groundY - 120, width, 120);
     ctx.strokeStyle = 'rgba(18, 14, 11, 0.35)';
@@ -242,10 +287,10 @@ export function drawProceduralBackground(
     ctx.fillStyle = glowGrad;
     ctx.fillRect(0, groundY - 160, width, 160);
 
-    for (let x = midScroll - 360; x < width + 360; x += 180) {
-      const idx = Math.floor((x - midScroll) / 180);
-      const bh = 180 + (Math.abs(idx * 53) % 140);
-      const bw = 112 + (Math.abs(idx * 29) % 44);
+    for (let i = midStartIdx; i <= midEndIdx; i++) {
+      const x = Math.round(i * midSpan - cameraX * 0.32);
+      const bh = 180 + (Math.abs(i * 53) % 140);
+      const bw = 112 + (Math.abs(i * 29) % 44);
       ctx.fillStyle = '#5a5043';
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.6;
@@ -260,7 +305,6 @@ export function drawProceduralBackground(
       ctx.fill();
       ctx.stroke();
 
-      // Broken dark windows
       ctx.fillStyle = '#2d2620';
       for (let wy = groundY - bh + 48; wy < groundY - 56; wy += 36) {
         for (let wx = x + 16; wx < x + bw - 28; wx += 30) {
@@ -269,6 +313,132 @@ export function drawProceduralBackground(
       }
     }
   }
+}
+
+export function drawAtmosphereOverlay(
+  ctx: CanvasRenderingContext2D,
+  themeKey: string,
+  width: number,
+  height: number,
+  groundY: number,
+  timeSec: number,
+  cameraX = 0,
+): void {
+  const isFoundry = themeKey.includes('foundry') || themeKey.includes('furnace');
+  const isFortress = themeKey.includes('fortress') || themeKey.includes('dock');
+  const isArena = themeKey.includes('arena') || themeKey.includes('pit') || themeKey.includes('dock') || themeKey.includes('furnace');
+
+  ctx.save();
+  if (isArena) {
+    // Sweeping industrial arena spotlights
+    for (let i = 0; i < 2; i++) {
+      const lx = width * (i === 0 ? 0.16 : 0.84);
+      const sway = Math.sin(timeSec * 0.85 + i * 2.4) * 140 + (i === 0 ? 110 : -110);
+      const sg = ctx.createLinearGradient(lx, 0, lx + sway, groundY);
+      const beamCol = isFortress ? '170, 232, 255' : isFoundry ? '255, 190, 110' : '255, 226, 154';
+      sg.addColorStop(0, `rgba(${beamCol}, 0.14)`);
+      sg.addColorStop(0.7, `rgba(${beamCol}, 0.04)`);
+      sg.addColorStop(1, `rgba(${beamCol}, 0)`);
+      tracePolygon(ctx, [
+        [lx - 22, 0],
+        [lx + 22, 0],
+        [lx + sway + 125, groundY],
+        [lx + sway - 125, groundY],
+      ]);
+      ctx.fillStyle = sg;
+      ctx.fill();
+    }
+
+    // Distant cheering spectator silhouettes along bottom apron railing
+    ctx.fillStyle = 'rgba(14, 10, 8, 0.55)';
+    for (let sx = 72; sx < width - 72; sx += 26) {
+      const seed = sx * 0.13;
+      if (hash01(seed) < 0.22) continue;
+      const bounce = Math.abs(Math.sin(timeSec * (2.6 + hash01(seed + 4) * 1.8) + seed)) * 5;
+      const sy = height - 8 - bounce;
+      const r = 6 + hash01(seed + 9) * 2.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy - 10, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(sx - r * 1.15, sy - 4, r * 2.3, 18);
+    }
+  }
+
+  if (isFoundry) {
+    // Bottom warm molten heat glow pulse
+    const pulse = 0.09 + Math.sin(timeSec * 2.4) * 0.04;
+    const heat = ctx.createLinearGradient(0, groundY - 140, 0, groundY);
+    heat.addColorStop(0, 'rgba(255, 88, 24, 0)');
+    heat.addColorStop(1, `rgba(255, 92, 24, ${pulse})`);
+    ctx.fillStyle = heat;
+    ctx.fillRect(0, groundY - 140, width, 140);
+
+    // Rising embers drifting upward
+    for (let i = 0; i < 24; i++) {
+      const speed = 42 + hash01(i * 3.1) * 58;
+      const life = ((timeSec * speed + i * 37) % (groundY + 60)) / (groundY + 60);
+      const ex = (hash01(i * 7.3) * width - cameraX * 0.15 + Math.sin(timeSec * 2.2 + i) * 28 + width * 2) % width;
+      const ey = groundY + 12 - life * (groundY + 40);
+      const alpha = Math.sin(life * Math.PI) * 0.85;
+      ctx.fillStyle = i % 3 === 0 ? `rgba(255, 240, 148, ${alpha})` : `rgba(255, 118, 32, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 1.8 + (i % 3) * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isFortress) {
+    // Occasional distant storm lightning flash
+    const flashWave = Math.sin(timeSec * 0.91) * Math.sin(timeSec * 2.37);
+    if (flashWave > 0.94) {
+      ctx.fillStyle = `rgba(195, 238, 255, ${(flashWave - 0.94) * 3.2})`;
+      ctx.fillRect(0, 0, width, groundY);
+    }
+
+    // Slanted rain streaks
+    ctx.strokeStyle = 'rgba(186, 224, 245, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < 52; i++) {
+      const spd = 620 + (i % 5) * 90;
+      const rx = ((hash01(i * 11.7) * (width + 200) - timeSec * 145) % (width + 200) + (width + 200)) % (width + 200) - 100;
+      const ry = (hash01(i * 17.3) * groundY + timeSec * spd) % groundY;
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx - 9, ry + 26);
+    }
+    ctx.stroke();
+
+    // Wet deck splash ripples along ground line
+    ctx.strokeStyle = 'rgba(205, 238, 255, 0.34)';
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 10; i++) {
+      const t = (timeSec * 2.4 + i * 0.37) % 1;
+      const sx = hash01(i * 23.1) * width;
+      ctx.globalAlpha = 1 - t;
+      ctx.beginPath();
+      ctx.ellipse(sx, groundY + 4 + (i % 3) * 8, 4 + t * 14, 1.5 + t * 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (!isArena) {
+    // Ruins drifting dust motes & lazy rising horizon smoke plumes
+    for (let i = 0; i < 18; i++) {
+      const dx = ((hash01(i * 9.7) * width + timeSec * (18 + (i % 4) * 9) - cameraX * 0.12) % width + width) % width;
+      const dy = 120 + hash01(i * 5.3) * (groundY - 150) + Math.sin(timeSec * 1.4 + i) * 14;
+      ctx.fillStyle = 'rgba(232, 206, 166, 0.24)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 1.6 + (i % 3) * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 2; i++) {
+      const px = width * (0.28 + i * 0.44) - (cameraX * 0.15) % 180;
+      for (let k = 0; k < 4; k++) {
+        const life = (timeSec * 0.22 + k * 0.25 + i * 0.12) % 1;
+        ctx.fillStyle = `rgba(54, 46, 40, ${(1 - life) * 0.16})`;
+        ctx.beginPath();
+        ctx.arc(px + life * 48 + Math.sin(timeSec + k) * 8, groundY - 40 - life * 240, 22 + life * 34, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
 }
 
 export function drawBackground(
@@ -282,33 +452,42 @@ export function drawBackground(
   timeSec: number,
   skyTint?: string,
   parallaxFactor = 0.28,
+  shakeX = 0,
+  shakeY = 0,
 ): void {
   const img = cache.get(bgArt);
   if (!img) {
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
     drawProceduralBackground(ctx, bgArt, width, height, groundY, cameraX, timeSec, skyTint);
+    drawAtmosphereOverlay(ctx, bgArt, width, height, groundY, timeSec, cameraX);
+    ctx.restore();
     return;
   }
 
-  // Cover-scale image to logical height & seamlessly mirror-tile horizontally for parallax scrolling
-  const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight);
+  // 1.035x overscan scale + synced camera shake eliminates black border gaps & ground line tearing!
+  const overscan = 1.035;
+  const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight) * overscan;
   const drawW = Math.ceil(img.naturalWidth * scale);
   const drawH = Math.ceil(img.naturalHeight * scale);
-  const offsetY = Math.round((height - drawH) * 0.5);
+  const offsetY = Math.round((height - drawH) * 0.5 + shakeY);
   const period = drawW * 2;
-  const scroll = ((cameraX * parallaxFactor) % period + period) % period;
+  const rawScroll = Math.round(cameraX * parallaxFactor - shakeX);
+  const scroll = ((rawScroll % period) + period) % period;
 
   ctx.save();
   for (let start = -scroll - drawW; start < width + drawW; start += drawW) {
+    const sx = Math.round(start);
     const tileIdx = Math.round((start + scroll) / drawW);
     const flipped = Math.abs(tileIdx) % 2 === 1;
     if (flipped) {
       ctx.save();
-      ctx.translate(start + drawW, offsetY);
+      ctx.translate(sx + drawW + 1, offsetY);
       ctx.scale(-1, 1);
-      ctx.drawImage(img, 0, 0, drawW, drawH);
+      ctx.drawImage(img, 0, 0, drawW + 1, drawH);
       ctx.restore();
     } else {
-      ctx.drawImage(img, start, offsetY, drawW, drawH);
+      ctx.drawImage(img, sx, offsetY, drawW + 1, drawH);
     }
   }
 
@@ -318,6 +497,9 @@ export function drawBackground(
   scrim.addColorStop(1, 'rgba(18, 14, 10, 0.28)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, width, groundY);
+
+  // Dynamic living atmosphere layered on top of real PNG art!
+  drawAtmosphereOverlay(ctx, bgArt, width, height, groundY, timeSec, cameraX);
   ctx.restore();
 }
 
@@ -450,27 +632,57 @@ export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, tim
   ctx.save();
   switch (h.kind) {
     case 'saw_pit': {
-      // Recessed trench
-      ctx.fillStyle = '#14100d';
-      ctx.fillRect(h.x, h.y + 4, h.width, h.height);
+      // Recessed trench clipped cleanly so saw blades stay inside slot!
+      ctx.fillStyle = '#120e0b';
+      ctx.fillRect(h.x, h.y + 4, h.width, h.height + 4);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(h.x - 2, h.y - 22, h.width + 4, 34);
+      ctx.clip();
       const bladeCount = Math.max(2, Math.round(h.width / 46));
       for (let i = 0; i < bladeCount; i++) {
         const bx = h.x + ((i + 0.5) / bladeCount) * h.width;
-        drawSerratedWheel(ctx, bx, h.y + 10, 20, 10, timeSec * 12 + i, '#d4d6d2', '#524b44', 2.4, 7);
+        drawSerratedWheel(ctx, bx, h.y + 12, 20, 10, timeSec * 12 + i, '#d4d6d2', '#524b44', 2.4, 7);
       }
-      drawHazardStripes(ctx, h.x - 10, h.y + 12, 12, 10, 3);
-      drawHazardStripes(ctx, h.x + h.width - 2, h.y + 12, 12, 10, 3);
+      ctx.restore();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(h.x, h.y + 12);
+      ctx.lineTo(h.x + h.width, h.y + 12);
+      ctx.stroke();
+      drawHazardStripes(ctx, h.x - 10, h.y + 10, 12, 12, 3);
+      drawHazardStripes(ctx, h.x + h.width - 2, h.y + 10, 12, 12, 3);
       break;
     }
     case 'lava_vent': {
       drawSteelPlate(ctx, h.x - 6, h.y + 6, h.width + 12, h.height, '#3d241c', '#1c100c', 3, 2.5, 0.15);
       if (h.active) {
-        const g = ctx.createLinearGradient(0, h.y - 42, 0, h.y + 10);
-        g.addColorStop(0, 'rgba(255, 86, 20, 0)');
-        g.addColorStop(0.6, '#ff681c');
-        g.addColorStop(1, '#fff08a');
+        // Exact 52px eruption column aligned with hitbox above ground (h.y - 40 .. h.y + 12)
+        const g = ctx.createLinearGradient(0, h.y - 40, 0, h.y + 12);
+        g.addColorStop(0, 'rgba(255, 110, 24, 0.35)');
+        g.addColorStop(0.28, '#ff591c');
+        g.addColorStop(0.75, '#ffab2e');
+        g.addColorStop(1, '#fff5a8');
         ctx.fillStyle = g;
-        ctx.fillRect(h.x + 4, h.y - 42, h.width - 8, 52);
+        ctx.beginPath();
+        const cols = Math.max(4, Math.round(h.width / 20));
+        ctx.moveTo(h.x + 4, h.y + 12);
+        for (let i = 0; i <= cols; i++) {
+          const px = h.x + 4 + (i / cols) * (h.width - 8);
+          const wave = Math.sin(timeSec * 28 + i * 2.3) * 5;
+          ctx.lineTo(px, h.y - 40 + (i % 2 === 0 ? wave : wave - 4));
+        }
+        ctx.lineTo(h.x + h.width - 4, h.y + 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // Crisp glowing crust line at base
+        ctx.fillStyle = '#fff59c';
+        ctx.fillRect(h.x + 6, h.y + 4, h.width - 12, 6);
       } else if (h.warning) {
         ctx.fillStyle = `rgba(255, 118, 28, ${0.45 + Math.sin(timeSec * 24) * 0.35})`;
         ctx.fillRect(h.x + 6, h.y + 2, h.width - 12, 8);
@@ -481,19 +693,47 @@ export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, tim
       break;
     }
     case 'steam_jet': {
-      // Floor vent nozzle
+      // Pressurized brass/steel floor vent nozzle
       drawSteelPlate(ctx, h.x, h.y + h.height - 14, h.width, 16, '#5e5a54', '#2e2a26', 3, 2.4, 0.25);
+      drawHazardStripes(ctx, h.x + 3, h.y + h.height - 11, h.width - 6, 5, 4);
       if (h.active) {
-        const alpha = 0.72 + Math.sin(timeSec * 30) * 0.18;
-        ctx.fillStyle = `rgba(240, 245, 248, ${alpha})`;
-        ctx.strokeStyle = withAlpha('#2c3033', 0.45);
+        const cx = h.x + h.width * 0.5;
+        const baseY = h.y + h.height - 14;
+        const topY = h.y;
+        const wobble = Math.sin(timeSec * 34) * 4;
+        const halfBase = h.width * 0.28;
+        const halfTop = h.width * 0.58;
+
+        // Tapered heavy comic blast vapor column
+        const sg = ctx.createLinearGradient(0, baseY, 0, topY);
+        sg.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+        sg.addColorStop(0.55, 'rgba(226, 238, 244, 0.86)');
+        sg.addColorStop(1, 'rgba(210, 224, 232, 0.16)');
+        tracePolygon(ctx, [
+          [cx - halfBase, baseY],
+          [cx - halfBase * 1.15 - wobble * 0.3, (baseY + topY) * 0.5],
+          [cx - halfTop, topY + 12],
+          [cx - halfTop * 0.35 + wobble, topY],
+          [cx + halfTop * 0.45 - wobble, topY + 4],
+          [cx + halfTop, topY + 14],
+          [cx + halfBase * 1.15 + wobble * 0.3, (baseY + topY) * 0.5],
+          [cx + halfBase, baseY],
+        ]);
+        ctx.fillStyle = sg;
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(INK, 0.65);
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // High-pressure speed lines rushing upward inside jet
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
-        for (let i = 0; i < 4; i++) {
-          const py = h.y + h.height - 18 - i * (h.height * 0.24);
-          const pr = h.width * (0.36 + (i * 0.12)) + Math.sin(timeSec * 22 + i) * 4;
+        for (let i = -1; i <= 1; i++) {
+          const lx = cx + i * (h.width * 0.18);
+          const flow = (timeSec * 120 + i * 18) % Math.max(16, h.height - 20);
           ctx.beginPath();
-          ctx.arc(h.x + h.width * 0.5, py, pr, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.moveTo(lx, baseY - flow * 0.5);
+          ctx.lineTo(lx, Math.max(topY + 6, baseY - flow * 0.5 - 22));
           ctx.stroke();
         }
       } else if (h.warning) {
@@ -504,6 +744,9 @@ export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, tim
     }
     case 'electric_floor': {
       drawSteelPlate(ctx, h.x, h.y + 6, h.width, h.height - 2, '#344859', '#192530', 3, 2.4, 0.25);
+      // Side insulator posts
+      drawSteelPlate(ctx, h.x - 4, h.y - 2, 10, 18, '#53738c', '#223342', 3, 2, 0.3);
+      drawSteelPlate(ctx, h.x + h.width - 6, h.y - 2, 10, 18, '#53738c', '#223342', 3, 2, 0.3);
       if (h.active) {
         ctx.strokeStyle = '#6cf6ff';
         ctx.lineWidth = 3.5;
@@ -529,9 +772,57 @@ export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, tim
   ctx.restore();
 }
 
+export function drawZoneGate(
+  ctx: CanvasRenderingContext2D,
+  worldWidth: number,
+  groundY: number,
+  zoneCleared: boolean,
+  isBossZone: boolean,
+  timeSec: number,
+): void {
+  if (isBossZone) return;
+  const gateW = 36;
+  const gateH = 196;
+  const gx = worldWidth - gateW - 4;
+  const openLift = zoneCleared ? Math.min(1, 0.85 + Math.sin(timeSec * 4) * 0.02) : 0;
+  const topY = groundY - gateH;
+
+  ctx.save();
+  // Dark doorway arch frame
+  drawSteelPlate(ctx, gx - 8, topY - 14, gateW + 14, gateH + 14, '#3e3a35', '#1d1a17', 6, 3.2, 0.2);
+
+  // Backlit passage visible once cleared
+  if (zoneCleared) {
+    const passGrad = ctx.createLinearGradient(gx, topY, gx + gateW, topY);
+    passGrad.addColorStop(0, 'rgba(255, 206, 86, 0.16)');
+    passGrad.addColorStop(1, 'rgba(255, 196, 66, 0.55)');
+    ctx.fillStyle = passGrad;
+    ctx.fillRect(gx, topY, gateW, gateH);
+  }
+
+  // Sliding heavy steel shutter bulkhead
+  const shutterH = Math.round(gateH * (1 - openLift));
+  if (shutterH > 8) {
+    drawSteelPlate(ctx, gx, topY, gateW, shutterH, '#6b655c', '#36322c', 2, 2.8, 0.28);
+    drawHazardStripes(ctx, gx + 2, topY + shutterH - 18, gateW - 4, 14, 5, '#e89d2c', '#1a1511');
+  }
+
+  // Status siren light on top (Red locked -> Green open)
+  const beaconColor = zoneCleared ? '#5ef27b' : Math.sin(timeSec * 8) > 0 ? '#ff4b36' : '#85241a';
+  ctx.beginPath();
+  ctx.arc(gx + gateW * 0.5, topY - 22, 8, 0, Math.PI * 2);
+  ctx.fillStyle = beaconColor;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void {
   const { y, width: w, height: h } = c;
   const x = c.x - w * 0.5;
+  const hpRatio = c.maxHp > 0 ? Math.max(0, Math.min(1, c.hp / c.maxHp)) : 1;
   ctx.save();
   // Base wooden military crate with riveted steel corner brackets
   drawSteelPlate(ctx, x, y, w, h, c.hitFlash > 0.1 ? '#fff2cc' : '#a87b3d', c.hitFlash > 0.1 ? '#ffd880' : '#63431e', 4, 2.8, 0.28);
@@ -558,7 +849,12 @@ export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void
     ctx.strokeRect(cx!, cy!, 9, 9);
   }
 
-  // Subtle drop icon stencil
+  // Progressive splinter cracks when damaged
+  if (hpRatio < 0.85) {
+    drawDamageCracks(ctx, x + w * 0.5, y + h * 0.5, Math.min(w, h) * 0.48, 1 - hpRatio + 0.15, Math.round(c.x + c.y), true);
+  }
+
+  // Bold hand-drawn drop icon medallion (no ASCII/emoji!)
   if (c.dropHint && c.dropHint !== 'mystery') {
     const iconColor =
       c.dropHint === 'repair'
@@ -572,23 +868,9 @@ export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void
               : '#e6c563';
     ctx.fillStyle = INK;
     ctx.beginPath();
-    ctx.arc(x + w * 0.5, y + h * 0.5, 9, 0, Math.PI * 2);
+    ctx.arc(x + w * 0.5, y + h * 0.5, 10.5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = iconColor;
-    ctx.font = '900 11px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const glyph =
-      c.dropHint === 'repair'
-        ? '+'
-        : c.dropHint === 'ammo'
-          ? 'A'
-          : c.dropHint === 'overcharge'
-            ? '!'
-            : c.dropHint === 'rapid_fire'
-              ? '»'
-              : '$';
-    ctx.fillText(glyph, x + w * 0.5, y + h * 0.5 + 0.5);
+    drawIndustrialIcon(ctx, c.dropHint, x + w * 0.5, y + h * 0.5, 7.5, iconColor);
   }
   ctx.restore();
 }
@@ -608,12 +890,10 @@ export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, tim
             : '#f0cf5b';
 
   ctx.save();
-  // Blink when expiring
   if (p.lifeRatio < 0.25 && Math.sin(timeSec * 22) > 0) {
     ctx.globalAlpha = 0.45;
   }
 
-  // Halo glow
   const glow = ctx.createRadialGradient(p.x, by, 2, p.x, by, r * 1.9);
   glow.addColorStop(0, withAlpha(color, 0.55));
   glow.addColorStop(1, withAlpha(color, 0));
@@ -622,7 +902,6 @@ export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, tim
   ctx.arc(p.x, by, r * 1.9, 0, Math.PI * 2);
   ctx.fill();
 
-  // Heavy icon medallion
   ctx.beginPath();
   ctx.arc(p.x, by, r, 0, Math.PI * 2);
   ctx.fillStyle = '#251e18';
@@ -637,21 +916,7 @@ export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, tim
   ctx.lineWidth = 2.4;
   ctx.stroke();
 
-  ctx.fillStyle = color;
-  ctx.font = '900 13px "Arial Black", system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const symbol =
-    p.kind === 'repair'
-      ? '+'
-      : p.kind === 'ammo'
-        ? 'AM'
-        : p.kind === 'overcharge'
-          ? '⚡'
-          : p.kind === 'rapid_fire'
-            ? '»'
-            : '⚙';
-  ctx.fillText(symbol, p.x, by + 0.5);
+  drawIndustrialIcon(ctx, p.kind, p.x, by, r * 0.68, color);
   ctx.restore();
 }
 
@@ -701,10 +966,32 @@ export function drawSecretDoor(
   // Sliding split armored blast doors
   const doorHalf = (w - 8) * 0.5;
   const slideOffset = open * (doorHalf - 4);
+  const doorBase = (door.hitFlash ?? 0) > 0.08 ? '#fff4d4' : '#787064';
+  const doorDark = (door.hitFlash ?? 0) > 0.08 ? '#ffcf70' : '#403a33';
   // Left leaf
-  drawSteelPlate(ctx, x + 4, y + 10, doorHalf - slideOffset, h - 10, '#787064', '#403a33', 2, 2.6, 0.25);
+  drawSteelPlate(ctx, x + 4, y + 10, doorHalf - slideOffset, h - 10, doorBase, doorDark, 2, 2.6, 0.25);
   // Right leaf
-  drawSteelPlate(ctx, x + 4 + doorHalf + slideOffset, y + 10, doorHalf - slideOffset, h - 10, '#787064', '#403a33', 2, 2.6, 0.25);
+  drawSteelPlate(ctx, x + 4 + doorHalf + slideOffset, y + 10, doorHalf - slideOffset, h - 10, doorBase, doorDark, 2, 2.6, 0.25);
+
+  // Damage cracks on blast door when taking fire
+  if (door.hp !== undefined && door.maxHp !== undefined && door.maxHp > 0 && door.hp < door.maxHp) {
+    const dmgRatio = 1 - Math.max(0, door.hp / door.maxHp);
+    drawDamageCracks(ctx, cx, y + h * 0.55, w * 0.36, dmgRatio, 31, true);
+    // Compact durability bar above hatch
+    const bw = w - 6;
+    const bx = cx - bw * 0.5;
+    const by = y - 34;
+    traceRoundRect(ctx, bx, by, bw, 6, 2);
+    ctx.fillStyle = '#181310';
+    ctx.fill();
+    traceRoundRect(ctx, bx + 1, by + 1, (bw - 2) * (1 - dmgRatio), 4, 1.5);
+    ctx.fillStyle = '#ffaa38';
+    ctx.fill();
+    traceRoundRect(ctx, bx, by, bw, 6, 2);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
 
   // Armored wheel lock in center when closed
   if (open < 0.75) {
@@ -765,7 +1052,12 @@ export function drawSecretDoor(
   ctx.restore();
 }
 
-export function drawProjectile(ctx: CanvasRenderingContext2D, p: ProjectileSnapshot, timeSec: number): void {
+export function drawProjectile(
+  ctx: CanvasRenderingContext2D,
+  p: ProjectileSnapshot,
+  timeSec: number,
+  paused = false,
+): void {
   // Draw smoke/energy trail if provided
   if (p.trail && p.trail.length > 1) {
     ctx.save();
@@ -900,10 +1192,11 @@ export function drawProjectile(ctx: CanvasRenderingContext2D, p: ProjectileSnaps
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.2;
       ctx.stroke();
-      // Exhaust flame
+      // Exhaust flame frozen cleanly when paused
+      const flicker = paused ? 4 : Math.abs(Math.sin(timeSec * 42 + p.x * 0.05)) * 8;
       tracePolygon(ctx, [
         [-14, -4],
-        [-24 - Math.random() * 8, 0],
+        [-24 - flicker, 0],
         [-14, 4],
       ]);
       ctx.fillStyle = '#ffd24d';
@@ -938,7 +1231,17 @@ export function drawEntityWorldHud(
 ): void {
   if (!entity.alive) return;
   const cx = entity.x;
-  const topY = entity.y - 26;
+  // Dynamically lift world HP bar above actual hull + hatch + pilot helmet silhouette
+  const hull = getHullById(entity.blueprint.hullId);
+  const chassisExtra =
+    entity.blueprint.chassisId === 'chassis_quad_leg' || entity.blueprint.chassisId === 'chassis_hover_jet'
+      ? 30
+      : 24;
+  const hullTop = hull.id === 'hull_dome' ? 54 : hull.id === 'hull_bastion' ? 52 : hull.id === 'hull_spike' ? 42 : 38;
+  const pilotHelmetHeight = 32;
+  const visualHeightAboveFeet = chassisExtra + hullTop + pilotHelmetHeight;
+  const bottomY = entity.y + entity.height;
+  const topY = Math.min(entity.y - 28, bottomY - visualHeightAboveFeet - 16);
   const barW = entity.isPlayer || entity.team === 'p2' ? 68 : 54;
   const barH = 8;
   const ratio = entity.maxHp > 0 ? Math.max(0, Math.min(1, entity.hp / entity.maxHp)) : 0;

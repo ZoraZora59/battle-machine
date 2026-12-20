@@ -15,12 +15,31 @@ import {
 
 export const PLATFORM_DROP_MS = 230;
 export const FLIP_DURATION_MS = 680;
+export const FLIP_MAX_DURATION_MS = 1350;
+export const COYOTE_TIME_MS = 110;
+export const JUMP_BUFFER_MS = 120;
+export const VARIABLE_JUMP_CUT = 0.56;
 export const GROUND_ACCEL = 2200;
 export const AIR_ACCEL = 1150;
 export const GROUND_FRICTION = 1900;
 export const AIR_DRAG = 320;
 export const MIN_RAM_SPEED = 185;
 export const CONTACT_SAW_INTERVAL_MS = 140;
+
+function clampEntityX(ent: RuntimeEntity, bounds: WorldBounds): void {
+  const halfW = ent.width / 2;
+  const minX = bounds.wallInset + halfW;
+  const maxX = bounds.unlockRightWall
+    ? bounds.worldWidth - halfW * 0.25
+    : bounds.worldWidth - bounds.wallInset - halfW;
+  if (ent.x < minX) {
+    ent.x = minX;
+    if (ent.vx < 0) ent.vx = ent.flags.flipped ? -ent.vx * 0.35 : 0;
+  } else if (ent.x > maxX) {
+    ent.x = maxX;
+    if (ent.vx > 0) ent.vx = ent.flags.flipped ? -ent.vx * 0.35 : 0;
+  }
+}
 
 export function applyHorizontalMovement(
   ent: RuntimeEntity,
@@ -70,16 +89,21 @@ export function tryJump(
   jumpHeld: boolean,
   platforms: readonly PlatformDef[],
   events: EventQueue,
+  dtSec = 1 / 60,
 ): boolean {
+  const jumpReleased = !jumpHeld && ent.jumpInputPrev;
+  ent.jumpInputPrev = jumpHeld;
+
+  if (ent.flags.stunnedTimerMs > 0 || ent.flags.flipped) {
+    ent.jumpBufferTimerMs = 0;
+    return false;
+  }
+
   const chassis = getChassisById(ent.blueprint.chassisId);
 
   // Subtle hover lift while holding jump or descending with hover jet chassis.
   if (chassis.profile.hoverLift > 0 && !ent.flags.grounded && ent.vy > -60 && jumpHeld) {
-    ent.vy -= GRAVITY * chassis.profile.hoverLift * 0.0167 * 2.1;
-  }
-
-  if (!jumpPressed || ent.flags.stunnedTimerMs > 0 || ent.flags.flipped) {
-    return false;
+    ent.vy -= GRAVITY * chassis.profile.hoverLift * dtSec * 2.1;
   }
 
   const feetY = ent.y + ent.height;
@@ -93,25 +117,38 @@ export function tryJump(
         ent.x - ent.width * 0.42 < p.x + p.width,
     );
 
-  if (downHeld && standingOnOneWay) {
+  // Drop through one-way platform immediately on down + jump press.
+  if (jumpPressed && downHeld && standingOnOneWay) {
     ent.dropThroughTimerMs = PLATFORM_DROP_MS;
     ent.flags.grounded = false;
+    ent.coyoteTimerMs = 0;
+    ent.jumpBufferTimerMs = 0;
     ent.vy = 115;
     ent.y += 4;
     return true;
   }
 
-  if (ent.flags.grounded) {
+  // Record jump buffer on rising edge so presses up to 120ms before landing fire on touchdown.
+  if (jumpPressed) {
+    ent.jumpBufferTimerMs = JUMP_BUFFER_MS;
+  }
+
+  let jumped = false;
+
+  // Ground jump or coyote-time jump (110ms window after walking off a ledge).
+  if (ent.jumpBufferTimerMs > 0 && (ent.flags.grounded || ent.coyoteTimerMs > 0)) {
     ent.vy = -ent.stats.jumpPower;
     ent.flags.grounded = false;
+    ent.coyoteTimerMs = 0;
+    ent.jumpBufferTimerMs = 0;
     ent.airJumpsLeft = chassis.profile.airJumps;
     events.emitAudio('jump', { volume: 0.42, pitch: 0.96 + Math.min(0.2, chassis.profile.airJumps * 0.1) });
     events.emitVfx('smoke', ent.x, ent.y + ent.height, { radius: 16, intensity: 0.5 });
-    return true;
-  }
-
-  if (ent.airJumpsLeft > 0) {
+    jumped = true;
+  } else if (jumpPressed && ent.airJumpsLeft > 0) {
+    // Mid-air double jump consumes a fresh press.
     ent.airJumpsLeft -= 1;
+    ent.jumpBufferTimerMs = 0;
     ent.vy = -ent.stats.jumpPower * 0.92;
     events.emitAudio('jump', { volume: 0.38, pitch: 1.18 });
     events.emitVfx('shockwave', ent.x, ent.y + ent.height, {
@@ -120,10 +157,15 @@ export function tryJump(
       intensity: 0.45,
       durationMs: 220,
     });
-    return true;
+    jumped = true;
   }
 
-  return false;
+  // Variable jump height: releasing jump while ascending cuts vertical velocity cleanly.
+  if (!jumped && jumpReleased && ent.vy < -120 && !ent.flags.hooked) {
+    ent.vy *= VARIABLE_JUMP_CUT;
+  }
+
+  return jumped;
 }
 
 export function applyRecoil(ent: RuntimeEntity, aimAngle: number, recoilAmount: number): void {
@@ -158,6 +200,7 @@ export function applyKnockback(
   if (flip) {
     target.flags.flipped = true;
     target.flipDurationMs = Math.max(target.flipDurationMs, FLIP_DURATION_MS);
+    target.flipElapsedMs = 0;
     target.flags.flipProgress = 0;
   }
 }
@@ -175,17 +218,39 @@ export function stepEntityPhysics(
   if (ent.dropThroughTimerMs > 0) {
     ent.dropThroughTimerMs = Math.max(0, ent.dropThroughTimerMs - dtMs);
   }
+  if (ent.jumpBufferTimerMs > 0) {
+    ent.jumpBufferTimerMs = Math.max(0, ent.jumpBufferTimerMs - dtMs);
+  }
 
   const prevBottom = ent.y + ent.height;
+  const prevTop = ent.y;
   const wasGrounded = ent.flags.grounded;
   const prevVy = ent.vy;
 
-  // Apply gravity (softened slightly on hover jet chassis when descending).
-  const gravityFactor =
-    chassis.profile.hoverLift > 0 && ent.vy > 0 && !ent.flags.flipped
-      ? 1 - chassis.profile.hoverLift * 0.72
-      : 1;
-  ent.vy = Math.min(MAX_FALL_SPEED, ent.vy + GRAVITY * gravityFactor * dtSec);
+  // Hovering plasma drones cruise smoothly in mid-air unless stunned or flipped.
+  const isActiveDrone =
+    ent.archetype === 'plasma_drone' &&
+    ent.alive &&
+    !ent.flags.flipped &&
+    ent.flags.stunnedTimerMs <= 0;
+
+  if (isActiveDrone) {
+    const hoverTargetY = clamp(
+      bounds.groundY - 210 + Math.sin(ent.legPhase * 0.65 + ent.x * 0.012) * 30,
+      140,
+      bounds.groundY - 140,
+    );
+    const springAccel = clamp((hoverTargetY - ent.y) * 5.8 - ent.vy * 4.5, -1400, 1400);
+    ent.vy = clamp(ent.vy + springAccel * dtSec, -360, 360);
+    ent.legPhase += dtSec * 3.8;
+  } else {
+    // Apply gravity (softened slightly on hover jet chassis when descending).
+    const gravityFactor =
+      chassis.profile.hoverLift > 0 && ent.vy > 0 && !ent.flags.flipped
+        ? 1 - chassis.profile.hoverLift * 0.72
+        : 1;
+    ent.vy = Math.min(MAX_FALL_SPEED, ent.vy + GRAVITY * gravityFactor * dtSec);
+  }
 
   ent.x += ent.vx * dtSec;
   ent.y += ent.vy * dtSec;
@@ -198,28 +263,18 @@ export function stepEntityPhysics(
 
   // Horizontal world bounds clamp.
   const halfW = ent.width / 2;
-  const minX = bounds.wallInset + halfW;
-  const maxX = bounds.unlockRightWall
-    ? bounds.worldWidth - halfW * 0.25
-    : bounds.worldWidth - bounds.wallInset - halfW;
-
-  if (ent.x < minX) {
-    ent.x = minX;
-    if (ent.vx < 0) ent.vx = ent.flags.flipped ? -ent.vx * 0.35 : 0;
-  } else if (ent.x > maxX) {
-    ent.x = maxX;
-    if (ent.vx > 0) ent.vx = ent.flags.flipped ? -ent.vx * 0.35 : 0;
-  }
+  clampEntityX(ent, bounds);
 
   // Platform & ground landing resolution.
   ent.flags.grounded = false;
   const newBottom = ent.y + ent.height;
-  const footLeft = ent.x - halfW * 0.84;
-  const footRight = ent.x + halfW * 0.84;
 
   for (const plat of platforms) {
+    if (isActiveDrone && plat.oneWay !== false) continue;
+    const footLeft = ent.x - halfW * 0.84;
+    const footRight = ent.x + halfW * 0.84;
     const horizOverlap = footRight > plat.x && footLeft < plat.x + plat.width;
-    if (!horizOverlap) continue;
+    if (!horizOverlap && plat.oneWay !== false) continue;
 
     if (plat.oneWay !== false) {
       if (ent.dropThroughTimerMs > 0) continue;
@@ -241,19 +296,32 @@ export function stepEntityPhysics(
       };
       if (!rectsOverlap(entityRect, platRect)) continue;
 
-      if (prevBottom <= plat.y + 10 && ent.vy >= 0) {
-        ent.y = plat.y - ent.height;
+      const ovX = Math.min(entityRect.right, platRect.right) - Math.max(entityRect.left, platRect.left);
+      const ovY = Math.min(entityRect.bottom, platRect.bottom) - Math.max(entityRect.top, platRect.top);
+
+      if (ent.vy >= 0 && prevBottom <= platRect.top + 12) {
+        ent.y = platRect.top - ent.height;
         ent.vy = 0;
         ent.flags.grounded = true;
-      } else if (entityRect.top < platRect.bottom && prevBottom > platRect.bottom && ent.vy < 0) {
+      } else if (ent.vy < 0 && prevTop >= platRect.bottom - 12) {
         ent.y = platRect.bottom;
         ent.vy = 0;
-      } else if (ent.x < platRect.cx) {
-        ent.x = platRect.left - halfW;
-        ent.vx = Math.min(0, ent.vx);
+      } else if (ovX <= ovY) {
+        if (ent.x < platRect.cx) {
+          ent.x = platRect.left - halfW;
+          ent.vx = Math.min(0, ent.vx);
+        } else {
+          ent.x = platRect.right + halfW;
+          ent.vx = Math.max(0, ent.vx);
+        }
+        clampEntityX(ent, bounds);
+      } else if (entityRect.cy < platRect.cy) {
+        ent.y = platRect.top - ent.height;
+        ent.vy = Math.min(0, ent.vy);
+        ent.flags.grounded = true;
       } else {
-        ent.x = platRect.right + halfW;
-        ent.vx = Math.max(0, ent.vx);
+        ent.y = platRect.bottom;
+        ent.vy = Math.max(0, ent.vy);
       }
     }
   }
@@ -266,10 +334,16 @@ export function stepEntityPhysics(
 
   if (ent.flags.grounded) {
     ent.airJumpsLeft = chassis.profile.airJumps;
-    if (!wasGrounded && prevVy > 220) {
-      events.emitAudio('land', { volume: clamp(prevVy / 900, 0.2, 0.6) });
-      events.emitVfx('smoke', ent.x, ent.y + ent.height, { radius: 18, intensity: 0.45 });
+    ent.coyoteTimerMs = COYOTE_TIME_MS;
+    if (!wasGrounded && prevVy > 160) {
+      ent.landingSquash = Math.max(ent.landingSquash, clamp(prevVy / 720, 0.25, 1));
+      if (prevVy > 220) {
+        events.emitAudio('land', { volume: clamp(prevVy / 900, 0.2, 0.6) });
+        events.emitVfx('smoke', ent.x, ent.y + ent.height, { radius: 18, intensity: 0.45 });
+      }
     }
+  } else if (ent.coyoteTimerMs > 0) {
+    ent.coyoteTimerMs = Math.max(0, ent.coyoteTimerMs - dtMs);
   }
 
   // Visual kinematics: wheel spin, walker stride, tilt / flip tumble.
@@ -279,16 +353,19 @@ export function stepEntityPhysics(
     ent.legPhase += Math.abs(ent.vx) * dtSec * 0.055;
   }
 
+  // Keep entity flipped in mid-air until landing (or safety timeout at 1350ms).
   if (ent.flags.flipped) {
-    ent.flipDurationMs = Math.max(0, ent.flipDurationMs - dtMs);
-    ent.flags.flipProgress = 1 - ent.flipDurationMs / FLIP_DURATION_MS;
+    ent.flipElapsedMs += dtMs;
+    ent.flipDurationMs = Math.max(0, FLIP_DURATION_MS - ent.flipElapsedMs);
+    ent.flags.flipProgress = clamp(ent.flipElapsedMs / FLIP_DURATION_MS, 0, 1);
     ent.tiltAngle = ent.flags.flipProgress * Math.PI * 2 * (ent.facing === 1 ? -1 : 1);
-    if (ent.flipDurationMs <= 0 && ent.flags.grounded) {
+    if (
+      (ent.flipElapsedMs >= FLIP_DURATION_MS && ent.flags.grounded) ||
+      ent.flipElapsedMs >= FLIP_MAX_DURATION_MS
+    ) {
       ent.flags.flipped = false;
-      ent.flags.flipProgress = 0;
-      ent.tiltAngle = 0;
-    } else if (ent.flipDurationMs <= 0) {
-      ent.flags.flipped = false;
+      ent.flipDurationMs = 0;
+      ent.flipElapsedMs = 0;
       ent.flags.flipProgress = 0;
       ent.tiltAngle = 0;
     }
@@ -301,6 +378,8 @@ export function stepEntityPhysics(
   ent.recoilOffset = Math.max(0, ent.recoilOffset - dtSec * 42);
   ent.muzzleFlash = Math.max(0, ent.muzzleFlash - dtSec * 9.5);
   ent.hitFlash = Math.max(0, ent.hitFlash - dtSec * 6.5);
+  ent.landingSquash = Math.max(0, ent.landingSquash - dtSec * 4.4);
+  ent.shieldParryFlash = Math.max(0, ent.shieldParryFlash - dtSec * 3.8);
 }
 
 export interface ContactCollisionCallbacks {
@@ -313,12 +392,21 @@ export interface ContactCollisionCallbacks {
     reason: 'saw' | 'ram',
   ) => void;
   onBossContact?: (boss: RuntimeBoss, victim: RuntimeEntity, rawDamage: number, knockX: number) => void;
+  onBossHitByEntity?: (
+    attacker: RuntimeEntity,
+    boss: RuntimeBoss,
+    rawDamage: number,
+    hitX: number,
+    hitY: number,
+    reason: 'saw' | 'ram',
+  ) => void;
 }
 
 export function resolveEntityCollisions(
   entities: RuntimeEntity[],
   boss: RuntimeBoss | null,
   dtSec: number,
+  bounds: WorldBounds,
   callbacks: ContactCollisionCallbacks,
 ): void {
   const dtMs = dtSec * 1000;
@@ -344,7 +432,7 @@ export function resolveEntityCollisions(
       const overlapY = Math.min(rectA.bottom, rectB.bottom) - Math.max(rectA.top, rectB.top);
 
       if (overlapX > 0 && overlapY > 0) {
-        const dir = a.x <= b.x ? -1 : 1;
+        const dir = a.x === b.x ? (i % 2 === 0 ? -1 : 1) : a.x < b.x ? -1 : 1;
         const pushFactor = isHostileTeam(a.team, b.team) ? 0.52 : 0.35;
         if (overlapX < overlapY * 1.45) {
           const totalMass = a.stats.weight + b.stats.weight;
@@ -352,7 +440,22 @@ export function resolveEntityCollisions(
           const bShare = a.stats.weight / totalMass;
           a.x += dir * overlapX * aShare * pushFactor * 2;
           b.x -= dir * overlapX * bShare * pushFactor * 2;
+        } else {
+          // Stacked entities: slide apart horizontally and give upper vehicle a slight hop so they never lock.
+          const upper = rectA.cy <= rectB.cy ? a : b;
+          const lower = upper === a ? b : a;
+          const upperDir = upper.x === lower.x ? (i % 2 === 0 ? 1 : -1) : upper.x >= lower.x ? 1 : -1;
+          const horizNudge = Math.max(6, Math.min(overlapX * 0.35, 22));
+          upper.x += upperDir * horizNudge;
+          lower.x -= upperDir * (horizNudge * 0.45);
+          upper.y -= Math.min(overlapY * 0.5, 10);
+          upper.vy = Math.min(upper.vy, -135);
+          upper.vx += upperDir * 80;
+          lower.vx -= upperDir * 35;
+          upper.flags.grounded = false;
         }
+        clampEntityX(a, bounds);
+        clampEntityX(b, bounds);
       }
 
       if (!isHostileTeam(a.team, b.team)) continue;
@@ -362,46 +465,94 @@ export function resolveEntityCollisions(
       const hullA = getHullById(a.blueprint.hullId);
       const hullB = getHullById(b.blueprint.hullId);
 
-      // Saw-wheel contact grinding damage.
-      if (chassisA.profile.contactSawDps > 0 && a.contactSawTickMs <= 0) {
+      // Saw-wheel contact grinding damage (purely chassis contactSawDps; never double-counts secondary sawDps).
+      if (
+        chassisA.profile.contactSawDps > 0 &&
+        a.contactSawTickMs <= 0 &&
+        !a.flags.flipped &&
+        a.flags.stunnedTimerMs <= 0
+      ) {
         const tickDmg = chassisA.profile.contactSawDps * (CONTACT_SAW_INTERVAL_MS / 1000);
         const dir = b.x >= a.x ? 1 : -1;
         callbacks.onContactDamage(a, b, tickDmg, dir * 65, -35, 'saw');
         a.contactSawTickMs = CONTACT_SAW_INTERVAL_MS;
       }
-      if (chassisB.profile.contactSawDps > 0 && b.contactSawTickMs <= 0) {
+      if (
+        chassisB.profile.contactSawDps > 0 &&
+        b.contactSawTickMs <= 0 &&
+        !b.flags.flipped &&
+        b.flags.stunnedTimerMs <= 0
+      ) {
         const tickDmg = chassisB.profile.contactSawDps * (CONTACT_SAW_INTERVAL_MS / 1000);
         const dir = a.x >= b.x ? 1 : -1;
         callbacks.onContactDamage(b, a, tickDmg, dir * 65, -35, 'saw');
         b.contactSawTickMs = CONTACT_SAW_INTERVAL_MS;
       }
 
-      // High-speed ramming / spike hull impact damage.
-      const relSpeed = Math.abs(a.vx - b.vx);
-      if (relSpeed > MIN_RAM_SPEED || a.flags.dashing || b.flags.dashing) {
-        if (Math.abs(a.vx) > Math.abs(b.vx) && a.ramCooldownMs <= 0) {
-          const ramDmg = 8 + hullA.profile.ramDamageBonus + (a.flags.dashing ? 12 : 0);
-          const dir = b.x >= a.x ? 1 : -1;
-          callbacks.onContactDamage(a, b, ramDmg, dir * 180, -140, 'ram');
-          a.ramCooldownMs = 380;
-        } else if (Math.abs(b.vx) > Math.abs(a.vx) && b.ramCooldownMs <= 0) {
-          const ramDmg = 8 + hullB.profile.ramDamageBonus + (b.flags.dashing ? 12 : 0);
-          const dir = a.x >= b.x ? 1 : -1;
-          callbacks.onContactDamage(b, a, ramDmg, dir * 180, -140, 'ram');
-          b.ramCooldownMs = 380;
+      // Directional closing-speed ramming damage (prevents fleeing/knocked-back targets from hurting attackers).
+      const dirAB = b.x === a.x ? a.facing : Math.sign(b.x - a.x);
+      const closingSpeed = (a.vx - b.vx) * dirAB;
+      const aToward = a.vx * dirAB;
+      const bToward = -b.vx * dirAB;
+      const aCanRam = !a.flags.flipped && a.flags.stunnedTimerMs <= 0;
+      const bCanRam = !b.flags.flipped && b.flags.stunnedTimerMs <= 0;
+
+      if (closingSpeed > MIN_RAM_SPEED || a.flags.dashing || b.flags.dashing) {
+        const aDashingToward = a.flags.dashing && aCanRam && aToward >= 0;
+        const bDashingToward = b.flags.dashing && bCanRam && bToward >= 0;
+        const equalHeadOn =
+          aCanRam &&
+          bCanRam &&
+          ((aToward > MIN_RAM_SPEED * 0.45 &&
+            bToward > MIN_RAM_SPEED * 0.45 &&
+            Math.abs(aToward - bToward) <= 60) ||
+            (aDashingToward && bDashingToward));
+
+        if (equalHeadOn) {
+          // Equal head-on clash: split damage in half for both vehicles.
+          if (a.ramCooldownMs <= 0) {
+            const ramDmg = (8 + hullA.profile.ramDamageBonus + (a.flags.dashing ? 12 : 0)) * 0.5;
+            callbacks.onContactDamage(a, b, ramDmg, dirAB * 165, -125, 'ram');
+            a.ramCooldownMs = 380;
+          }
+          if (b.ramCooldownMs <= 0) {
+            const ramDmg = (8 + hullB.profile.ramDamageBonus + (b.flags.dashing ? 12 : 0)) * 0.5;
+            callbacks.onContactDamage(b, a, ramDmg, -dirAB * 165, -125, 'ram');
+            b.ramCooldownMs = 380;
+          }
+        } else if (
+          aCanRam &&
+          (aDashingToward || (closingSpeed > MIN_RAM_SPEED && aToward > bToward && aToward > MIN_RAM_SPEED * 0.35))
+        ) {
+          if (a.ramCooldownMs <= 0) {
+            const ramDmg = 8 + hullA.profile.ramDamageBonus + (a.flags.dashing ? 12 : 0);
+            callbacks.onContactDamage(a, b, ramDmg, dirAB * 180, -140, 'ram');
+            a.ramCooldownMs = 380;
+          }
+        } else if (
+          bCanRam &&
+          (bDashingToward || (closingSpeed > MIN_RAM_SPEED && bToward > aToward && bToward > MIN_RAM_SPEED * 0.35))
+        ) {
+          if (b.ramCooldownMs <= 0) {
+            const ramDmg = 8 + hullB.profile.ramDamageBonus + (b.flags.dashing ? 12 : 0);
+            callbacks.onContactDamage(b, a, ramDmg, -dirAB * 180, -140, 'ram');
+            b.ramCooldownMs = 380;
+          }
         }
       }
     }
   }
 
-  // Entity vs Boss separation & charge contact.
+  // Entity vs Boss separation, wall-pin protection, and mutual ram/saw-wheel contact.
   if (boss && boss.alive) {
     if (boss.contactDamageCooldownMs > 0) {
       boss.contactDamageCooldownMs = Math.max(0, boss.contactDamageCooldownMs - dtMs);
     }
+    const bossMinX = bounds.wallInset + boss.width * 0.5;
+    const bossMaxX = bounds.worldWidth - bounds.wallInset - boss.width * 0.5;
     const bossRect = getCenteredRect(boss.x, boss.y, boss.width, boss.height);
     for (const ent of entities) {
-      if (!ent.alive || !isHostileTeam(boss.id === 'iron_jaw' ? 'boss' : 'boss', ent.team)) continue;
+      if (!ent.alive || !isHostileTeam('boss', ent.team)) continue;
       const entRect = getCenteredRect(ent.x, ent.y, ent.width, ent.height);
       if (!rectsOverlap(entRect, bossRect)) continue;
 
@@ -409,6 +560,53 @@ export function resolveEntityCollisions(
       const overlapX = Math.min(entRect.right, bossRect.right) - Math.max(entRect.left, bossRect.left);
       if (overlapX > 0) {
         ent.x += pushDir * (overlapX + 2);
+        const halfW = ent.width / 2;
+        const minX = bounds.wallInset + halfW;
+        const maxX = bounds.worldWidth - bounds.wallInset - halfW;
+        if (ent.x < minX) {
+          const deficit = minX - ent.x;
+          ent.x = minX;
+          ent.vx = Math.max(0, ent.vx);
+          boss.x = clamp(boss.x + deficit, bossMinX, bossMaxX);
+        } else if (ent.x > maxX) {
+          const deficit = ent.x - maxX;
+          ent.x = maxX;
+          ent.vx = Math.min(0, ent.vx);
+          boss.x = clamp(boss.x - deficit, bossMinX, bossMaxX);
+        }
+      }
+
+      const hitX = clamp((ent.x + boss.x) * 0.5, bossRect.left, bossRect.right);
+      const hitY = clamp(ent.y + ent.height * 0.45, bossRect.top, bossRect.bottom);
+      const hull = getHullById(ent.blueprint.hullId);
+      const chassis = getChassisById(ent.blueprint.chassisId);
+      const dirToBoss = boss.x === ent.x ? ent.facing : Math.sign(boss.x - ent.x);
+      const closingToBoss = (ent.vx - boss.vx) * dirToBoss;
+
+      // Player saw-wheel contact damage against Boss.
+      if (
+        callbacks.onBossHitByEntity &&
+        chassis.profile.contactSawDps > 0 &&
+        ent.contactSawTickMs <= 0 &&
+        !ent.flags.flipped &&
+        ent.flags.stunnedTimerMs <= 0
+      ) {
+        const tickDmg = chassis.profile.contactSawDps * (CONTACT_SAW_INTERVAL_MS / 1000);
+        callbacks.onBossHitByEntity(ent, boss, tickDmg, hitX, hitY, 'saw');
+        ent.contactSawTickMs = CONTACT_SAW_INTERVAL_MS;
+      }
+
+      // Player spike hull ram / dash impact against Boss.
+      if (
+        callbacks.onBossHitByEntity &&
+        ent.ramCooldownMs <= 0 &&
+        !ent.flags.flipped &&
+        ent.flags.stunnedTimerMs <= 0 &&
+        ((closingToBoss > MIN_RAM_SPEED && hull.profile.ramDamageBonus > 0) || ent.flags.dashing)
+      ) {
+        const ramDmg = 8 + hull.profile.ramDamageBonus + (ent.flags.dashing ? 12 : 0);
+        callbacks.onBossHitByEntity(ent, boss, ramDmg, hitX, hitY, 'ram');
+        ent.ramCooldownMs = 380;
       }
 
       if (boss.contactDamageCooldownMs <= 0 && callbacks.onBossContact) {

@@ -161,7 +161,7 @@ describe('PVE side-scrolling campaign', () => {
       expect(after.stats.usedSecretDoor).toBe(true);
     }
 
-    // Method 3: Shoot secret door lock until HP hits 0.
+    // Method 3: Shoot secret door lock until HP hits 0 (verifies pause guard + hp/maxHp/hitFlash snapshot + hitIds dedup).
     {
       const s = createGameSession();
       const bp = cloneBlueprint(PRESET_BLUEPRINTS[3]!); // railgun high damage
@@ -171,13 +171,23 @@ describe('PVE side-scrolling campaign', () => {
         pveStageId: 'ruins',
         seed: doorSeed,
       });
+      expect(start.secretDoor?.maxHp).toBeGreaterThan(0);
+      expect(start.secretDoor?.hp).toBe(start.secretDoor?.maxHp);
+      s.pause();
+      expect(s.triggerSecretDoor()).toBe(false);
+      s.resume();
+
       const door = start.secretDoor!;
       const doorCenter = door.x + door.width * 0.5;
       const doorMidY = door.y + door.height * 0.5;
 
+      let sawDamagedState = false;
       for (let i = 0; i < 500; i++) {
         const snap = s.getSnapshot();
         if (snap.isBossZone) break;
+        if (snap.secretDoor && (snap.secretDoor.hp ?? 0) < (snap.secretDoor.maxHp ?? 0)) {
+          sawDamagedState = true;
+        }
         const p1 = snap.entities.find((e) => e.isPlayer)!;
         const aimAngle = Math.atan2(doorMidY - (p1.y + p1.height * 0.45), doorCenter - p1.x);
         s.step(FIXED_DT_MS, {
@@ -187,6 +197,7 @@ describe('PVE side-scrolling campaign', () => {
         });
       }
       const after = s.getSnapshot();
+      expect(sawDamagedState || after.isBossZone).toBe(true);
       expect(after.isBossZone).toBe(true);
       expect(after.stats.usedSecretDoor).toBe(true);
     }
@@ -332,13 +343,14 @@ describe('PVE side-scrolling campaign', () => {
       expect.objectContaining({ enteredBoss: true }),
     );
     expect(finalSnap.stats.enemiesDestroyed).toBeGreaterThanOrEqual(8);
-    expect(sawPhases.size).toBeGreaterThanOrEqual(1);
-    if (finalSnap.phase === 'victory') {
-      expect(finalSnap.winner).toBe('player');
-      expect(finalSnap.endReason).toBe('boss_defeated');
-      expect(finalSnap.stats.bossDefeated).toBe(true);
-      expect(finalSnap.stats.scrapEarned).toBeGreaterThan(0);
-    }
+    expect(sawPhases.size).toBeGreaterThanOrEqual(2);
+    expect(finalSnap.phase).toBe('victory');
+    expect(finalSnap.winner).toBe('player');
+    expect(finalSnap.endReason).toBe('boss_defeated');
+    expect(finalSnap.stats.bossDefeated).toBe(true);
+    expect(finalSnap.stats.scrapEarned).toBeGreaterThan(0);
+    expect(['S', 'A', 'B', 'C']).toContain(finalSnap.stats.grade);
+    expect(finalSnap.stats.score ?? 0).toBeGreaterThan(0);
   });
 
   it('transitions boss across multiple phases (1 -> 2 -> 3) and ends in victory when killed', () => {
@@ -394,6 +406,59 @@ describe('PVE side-scrolling campaign', () => {
     expect(s.getSnapshot().stats.bossDefeated).toBe(true);
     expect(s.getSnapshot().stats.usedSecretDoor).toBe(true);
     expect(s.getSnapshot().stats.scrapEarned).toBeGreaterThanOrEqual(400);
+    expect(s.getSnapshot().boss?.deathProgress).toBe(1);
+  });
+
+  it('locks actions during boss_intro, loads stage bossArena, clamps player inside walls against Boss, and scales pveDifficulty', () => {
+    const bp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      secondaryId: 'secondary_flamer' as const,
+    };
+    const normalS = createGameSession();
+    normalS.start({ mode: 'pve', playerBlueprint: bp, pveStageId: 'foundry', pveDifficulty: 'normal', seed: 7 });
+    normalS.triggerSecretDoor();
+    const normalSnap = normalS.getSnapshot();
+    const stageFoundry = getPveStage('foundry');
+    expect(normalSnap.phase).toBe('boss_intro');
+    expect(normalSnap.platforms.length).toBe(stageFoundry.bossArena!.platforms.length);
+    expect(normalSnap.hazards.length).toBe(stageFoundry.bossArena!.hazards.length);
+
+    // During boss_intro, player cannot move or fire.
+    const startX = normalSnap.entities[0]!.x;
+    const startAmmo = normalSnap.entities[0]!.ammo;
+    stepFrames(normalS, 20, { ...createNeutralInput(), right: true, firePrimary: true });
+    expect(normalS.getSnapshot().entities[0]!.x).toBe(startX);
+    expect(normalS.getSnapshot().entities[0]!.ammo).toBe(startAmmo);
+
+    // After boss_intro ends (~1100ms), phase becomes playing.
+    stepFrames(normalS, 60, createNeutralInput());
+    expect(normalS.getSnapshot().phase).toBe('playing');
+
+    // Hard difficulty increases Boss maxHp above normal.
+    const hardS = createGameSession();
+    hardS.start({ mode: 'pve', playerBlueprint: bp, pveStageId: 'foundry', pveDifficulty: 'hard', seed: 7 });
+    hardS.triggerSecretDoor();
+    expect(hardS.getSnapshot().boss!.maxHp).toBeGreaterThan(normalSnap.boss!.maxHp);
+
+    // Run toward boss and burn it; verify boss burn DoT works and player stays strictly within walls.
+    let sawTelegraphPending = false;
+    const hpBeforeFight = normalS.getSnapshot().boss!.hp;
+    for (let i = 0; i < 180; i++) {
+      const snap = normalS.getSnapshot();
+      const b = snap.boss!;
+      if (b.attackState === 'telegraph' && b.pendingAttack) sawTelegraphPending = true;
+      const p1 = snap.entities[0]!;
+      expect(p1.x - p1.width * 0.5).toBeGreaterThanOrEqual(snap.wallInset - 0.5);
+      expect(p1.x + p1.width * 0.5).toBeLessThanOrEqual(snap.worldWidth - snap.wallInset + 0.5);
+      stepFrames(normalS, 1, {
+        ...createNeutralInput(),
+        right: p1.x < b.x - 90,
+        aimAngle: 0,
+        fireSecondary: Math.abs(b.x - p1.x) < 180,
+      });
+    }
+    expect(sawTelegraphPending).toBe(true);
+    expect(normalS.getSnapshot().boss!.hp).toBeLessThan(hpBeforeFight);
   });
 
   it('initializes all 3 PVE stages and their unique multi-phase bosses cleanly', () => {

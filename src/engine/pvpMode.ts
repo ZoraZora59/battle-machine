@@ -19,6 +19,7 @@ import { applyHorizontalMovement, resolveEntityCollisions, stepEntityPhysics, tr
 import { stepHazards, createRuntimeHazards } from './pveMode';
 import {
   EventQueue,
+  clamp,
   createEmptyMatchStats,
   createRng,
   createRuntimeEntity,
@@ -41,20 +42,37 @@ import {
   tryTriggerSecondary,
 } from './weapons';
 
+const PVP_COUNTDOWN_MS = 2100;
+const PVP_COUNTDOWN_STEP_MS = 700;
+const PVP_KO_SLOWMO_MS = 420;
+const PVP_SUDDEN_DEATH_THRESHOLD = 0.15;
+
 export class PvpModeState {
   readonly mode = 'pvp' as const;
   private arena: PvpArenaDef;
   private opponentType: 'ai' | 'local2p';
   private aiDifficulty: AiDifficulty;
+  private skipCountdown: boolean;
+  private bestOf: 1 | 3;
+  private roundsToWin: number;
+  private roundNumber = 1;
+  private p1RoundsWon = 0;
+  private p2RoundsWon = 0;
   private rng: () => number;
   private events: EventQueue;
 
   private tick = 0;
   private timeMs = 0;
   private phase: GamePhase = 'playing';
+  private phaseTimerMs = 0;
+  private countdownValue = 0;
   private timeRemainingMs: number = PVP_RULES.timeLimitSec * 1000;
   private suddenDeath = false;
   private cameraShake = 0;
+  private hitstopMs = 0;
+  private slowMoTimerMs = 0;
+  private slowMoScale = 1;
+  private pendingRoundOutcome: { winner: TeamSide | 'draw'; reason: MatchEndReason; delayMs: number } | null = null;
 
   private platforms: PlatformDef[];
   private hazards: RuntimeHazard[];
@@ -72,6 +90,9 @@ export class PvpModeState {
     this.arena = getPvpArena(config.pvpArenaId);
     this.opponentType = config.pvpOpponentType ?? 'ai';
     this.aiDifficulty = config.aiDifficulty ?? 'normal';
+    this.skipCountdown = Boolean(config.skipCountdown);
+    this.bestOf = config.pvpBestOf === 3 ? 3 : 1;
+    this.roundsToWin = this.bestOf === 3 ? 2 : 1;
     this.rng = createRng(config.seed);
     this.events = events;
 
@@ -114,6 +135,113 @@ export class PvpModeState {
     });
 
     this.entities = [this.p1, this.p2];
+
+    if (!this.skipCountdown) {
+      this.startCountdown();
+    }
+  }
+
+  private startCountdown(): void {
+    this.phase = 'countdown';
+    this.phaseTimerMs = PVP_COUNTDOWN_MS;
+    this.countdownValue = 3;
+    this.events.emitAudio('countdown_tick', { volume: 0.72, pitch: 1 });
+  }
+
+  private resetFighterForRound(ent: RuntimeEntity, x: number, facing: 1 | -1): void {
+    ent.x = x;
+    ent.y = this.arena.groundY - ent.height;
+    ent.vx = 0;
+    ent.vy = 0;
+    ent.facing = facing;
+    ent.aimAngle = facing === 1 ? 0 : Math.PI;
+    ent.tiltAngle = 0;
+    ent.hp = ent.maxHp;
+    ent.ammo = ent.maxAmmo;
+    ent.ammoRegenTimerMs = 0;
+    ent.ammoRegenDelayMs = 0;
+    ent.ammoRegenProgress = 0;
+    ent.reserveAmmo = 0;
+    ent.shieldCharges = PVP_RULES.shieldCharges;
+    ent.maxShieldCharges = PVP_RULES.shieldCharges;
+    ent.shieldCooldownMs = 0;
+    ent.shieldActiveTimerMs = 0;
+    ent.shieldElapsedMs = 0;
+    ent.shieldCooldownProgress = 1;
+    ent.fireCooldownMs = 0;
+    ent.meleeCooldownMs = 0;
+    ent.meleeCooldownProgress = 1;
+    ent.meleeTimerMs = 0;
+    ent.meleeHitIds.clear();
+    ent.meleeHitCooldowns.clear();
+    ent.flamerCastHits.clear();
+    ent.meleeTickAccumMs = 0;
+    ent.dropThroughTimerMs = 0;
+    ent.coyoteTimerMs = 110;
+    ent.jumpBufferTimerMs = 0;
+    ent.jumpInputPrev = false;
+    ent.shieldInputPrev = false;
+    ent.interactInputPrev = false;
+    ent.hazardInvulnMs = 0;
+    ent.burnTickAccumMs = 0;
+    ent.burnDpsActive = 0;
+    ent.burnSourceId = null;
+    ent.burnSourceTeam = null;
+    ent.hookedTimerMs = 0;
+    ent.hookSourceId = null;
+    ent.contactSawTickMs = 0;
+    ent.ramCooldownMs = 0;
+    ent.flipDurationMs = 0;
+    ent.flipElapsedMs = 0;
+    ent.weaponHeat = 0;
+    ent.landingSquash = 0;
+    ent.shieldParryFlash = 0;
+    ent.hitFlash = 0;
+    ent.recoilOffset = 0;
+    ent.muzzleFlash = 0;
+    ent.alive = true;
+    ent.flags = {
+      flipped: false,
+      flipProgress: 0,
+      shielding: false,
+      shieldTimerMs: 0,
+      invulnTimerMs: 0,
+      burningTimerMs: 0,
+      stunnedTimerMs: 0,
+      overchargeTimerMs: 0,
+      rapidFireTimerMs: 0,
+      hooked: false,
+      grounded: true,
+      dashing: false,
+      meleeActive: false,
+    };
+    ent.aiMemory = undefined;
+  }
+
+  private resetForNextRound(): void {
+    this.roundNumber += 1;
+    this.timeRemainingMs = PVP_RULES.timeLimitSec * 1000;
+    this.suddenDeath = false;
+    this.slowMoScale = 1;
+    this.slowMoTimerMs = 0;
+    this.hitstopMs = 0;
+    this.pendingRoundOutcome = null;
+    this.projectiles = [];
+    this.hazards = createRuntimeHazards(this.arena.hazards);
+    this.resetFighterForRound(this.p1, this.arena.p1SpawnX, 1);
+    this.resetFighterForRound(this.p2, this.arena.p2SpawnX, -1);
+    this.events.emitVfx('hit_text', this.bounds.worldWidth * 0.5, 220, {
+      text: `ROUND ${this.roundNumber}`,
+      color: '#ffe066',
+      intensity: 1.4,
+    });
+    if (!this.skipCountdown) {
+      this.startCountdown();
+    } else {
+      this.phase = 'playing';
+      this.phaseTimerMs = 0;
+      this.countdownValue = 0;
+    }
   }
 
   private buildCombatContext(): CombatContext {
@@ -136,12 +264,46 @@ export class PvpModeState {
       requestCameraShake: (amount) => {
         this.cameraShake = Math.max(this.cameraShake, amount);
       },
+      requestHitstop: (ms) => {
+        this.hitstopMs = Math.max(this.hitstopMs, ms);
+      },
+      requestSlowMo: (scale, durationMs) => {
+        this.slowMoScale = clamp(scale, 0.15, 1);
+        this.slowMoTimerMs = Math.max(this.slowMoTimerMs, durationMs);
+      },
     };
+  }
+
+  private resolveRoundEnd(roundWinner: TeamSide | 'draw', reason: MatchEndReason): void {
+    if (roundWinner === 'player') {
+      this.p1RoundsWon += 1;
+    } else if (roundWinner === 'p2') {
+      this.p2RoundsWon += 1;
+    }
+
+    if (this.bestOf === 1) {
+      this.finishMatch(roundWinner, reason);
+      return;
+    }
+
+    if (this.p1RoundsWon >= this.roundsToWin) {
+      this.finishMatch('player', reason);
+      return;
+    }
+    if (this.p2RoundsWon >= this.roundsToWin) {
+      this.finishMatch('p2', reason);
+      return;
+    }
+
+    this.resetForNextRound();
   }
 
   private finishMatch(winner: TeamSide | 'draw', reason: MatchEndReason): void {
     this.winner = winner;
     this.endReason = reason;
+    this.slowMoScale = 1;
+    this.slowMoTimerMs = 0;
+    this.pendingRoundOutcome = null;
     if (winner === 'player') {
       this.phase = 'victory';
       this.stats.scrapEarned = 90;
@@ -152,26 +314,81 @@ export class PvpModeState {
       this.events.emitAudio('draw', { volume: 0.82 });
     } else {
       this.phase = 'defeat';
-      this.stats.scrapEarned = 25;
-      this.events.emitAudio('defeat', { volume: 0.82 });
+      this.stats.scrapEarned = this.opponentType === 'local2p' ? 90 : 25;
+      // Local 2P celebrates either winner with victory fanfare!
+      this.events.emitAudio(this.opponentType === 'local2p' ? 'victory' : 'defeat', { volume: 0.82 });
     }
   }
 
   step(dtMs: number, p1Input: InputState, p2Input?: InputState): void {
     if (this.isFinished()) return;
 
-    const dtSec = dtMs / 1000;
+    // Pre-match 3-2-1-FIGHT! countdown (skipped only when config.skipCountdown is true, e.g. authoritative server).
+    if (this.phase === 'countdown') {
+      this.tick += 1;
+      this.cameraShake = Math.max(0, this.cameraShake - (dtMs / 1000) * 28);
+      this.phaseTimerMs = Math.max(0, this.phaseTimerMs - dtMs);
+      this.p1.jumpInputPrev = false;
+      this.p1.shieldInputPrev = false;
+      this.p2.jumpInputPrev = false;
+      this.p2.shieldInputPrev = false;
+
+      const nextCount = this.phaseTimerMs > 0 ? Math.ceil(this.phaseTimerMs / PVP_COUNTDOWN_STEP_MS) : 0;
+      if (nextCount > 0 && nextCount !== this.countdownValue) {
+        this.countdownValue = nextCount;
+        this.events.emitAudio('countdown_tick', { volume: 0.72, pitch: 1 + (3 - nextCount) * 0.08 });
+      }
+      if (this.phaseTimerMs <= 0) {
+        this.countdownValue = 0;
+        this.phase = 'playing';
+        this.events.emitAudio('countdown_go', { volume: 0.92 });
+        this.events.emitVfx('hit_text', this.bounds.worldWidth * 0.5, 220, {
+          text: 'FIGHT!',
+          color: '#ffe066',
+          intensity: 1.5,
+        });
+      }
+      return;
+    }
+
+    // Authentic arcade hitstop freezes simulation briefly on heavy hits / parries / KOs.
+    if (this.hitstopMs > 0) {
+      this.hitstopMs = Math.max(0, this.hitstopMs - dtMs);
+      return;
+    }
+
+    let simDtMs = dtMs;
+    if (this.slowMoTimerMs > 0) {
+      this.slowMoTimerMs = Math.max(0, this.slowMoTimerMs - dtMs);
+      simDtMs = dtMs * this.slowMoScale;
+      if (this.slowMoTimerMs <= 0) {
+        this.slowMoScale = 1;
+      }
+    }
+
+    const dtSec = simDtMs / 1000;
     this.tick += 1;
     this.timeMs += dtMs;
-    this.timeRemainingMs = Math.max(0, this.timeRemainingMs - dtMs);
+    if (!this.pendingRoundOutcome) {
+      this.timeRemainingMs = Math.max(0, this.timeRemainingMs - dtMs);
+    }
     this.stats.durationSec = Math.round(this.timeMs / 100) / 10;
-    this.cameraShake = Math.max(0, this.cameraShake - dtSec * 28);
+    this.cameraShake = Math.max(0, this.cameraShake - (dtMs / 1000) * 28);
 
     const ctx = this.buildCombatContext();
     const resolvedP2Input =
       this.opponentType === 'local2p' && p2Input
         ? p2Input
-        : computeAiInput(this.p2, this.p1, this.projectiles, this.platforms, this.aiDifficulty, dtMs, this.rng);
+        : computeAiInput(
+            this.p2,
+            this.p1,
+            this.projectiles,
+            this.platforms,
+            this.aiDifficulty,
+            simDtMs,
+            this.rng,
+            this.hazards,
+          );
 
     const pairs: Array<[RuntimeEntity, InputState]> = [
       [this.p1, p1Input],
@@ -182,28 +399,31 @@ export class PvpModeState {
       if (!ent.alive) continue;
       // Enforce zero reserve invariant in PVP.
       ent.reserveAmmo = 0;
-      const canControl = ent.flags.stunnedTimerMs <= 0 && !ent.flags.flipped;
-      const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const canControl = !this.pendingRoundOutcome && ent.flags.stunnedTimerMs <= 0 && !ent.flags.flipped;
+      const moveDir = canControl ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
 
-      stepEntityTimers(ctx, ent, dtMs);
-      stepShield(ctx, ent, input, dtMs);
+      stepEntityTimers(ctx, ent, simDtMs);
+      if (!this.pendingRoundOutcome) {
+        stepShield(ctx, ent, input, simDtMs);
+      }
       applyHorizontalMovement(ent, moveDir, dtSec, canControl);
 
-      const jumpPressed = input.jump && !ent.jumpInputPrev;
-      ent.jumpInputPrev = input.jump;
-      tryJump(ent, jumpPressed, input.down, input.jump, this.platforms, this.events);
-
-      if (Number.isFinite(input.aimAngle)) {
-        ent.aimAngle = input.aimAngle;
+      if (!this.pendingRoundOutcome) {
+        const jumpPressed = input.jump && !ent.jumpInputPrev;
+        tryJump(ent, jumpPressed, input.down, input.jump, this.platforms, this.events, dtSec);
+        if (Number.isFinite(input.aimAngle)) {
+          ent.aimAngle = input.aimAngle;
+        }
+        tryFirePrimary(ctx, ent, input);
+        tryTriggerSecondary(ctx, ent, input);
       }
-      tryFirePrimary(ctx, ent, input);
-      tryTriggerSecondary(ctx, ent, input);
-      stepActiveMelee(ctx, ent, dtMs);
+      stepActiveMelee(ctx, ent, simDtMs);
       stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events);
     }
 
-    resolveEntityCollisions(this.entities, null, dtSec, {
+    resolveEntityCollisions(this.entities, null, dtSec, this.bounds, {
       onContactDamage: (atk, def, dmg, kx, ky, reason) => {
+        if (this.pendingRoundOutcome) return;
         applyDamageToEntity(ctx, def, dmg, atk, {
           knockX: kx,
           knockY: ky,
@@ -213,30 +433,49 @@ export class PvpModeState {
     });
 
     stepProjectiles(ctx, dtSec);
-    stepHazards(ctx, this.hazards, this.entities, dtMs);
+    if (!this.pendingRoundOutcome) {
+      stepHazards(ctx, this.hazards, this.entities, simDtMs);
+    }
 
-    // KO victory checks.
+    // Complete delayed KO slow-mo sequence before switching round / ending match.
+    if (this.pendingRoundOutcome) {
+      this.pendingRoundOutcome.delayMs -= dtMs;
+      if (this.pendingRoundOutcome.delayMs <= 0) {
+        const outcome = this.pendingRoundOutcome;
+        this.pendingRoundOutcome = null;
+        this.resolveRoundEnd(outcome.winner, outcome.reason);
+      }
+      return;
+    }
+
+    // KO victory checks (trigger dramatic 420ms 0.25x slow-mo).
     if (!this.p1.alive && !this.p2.alive) {
-      this.finishMatch('draw', 'hp_zero');
+      this.slowMoScale = 0.25;
+      this.slowMoTimerMs = PVP_KO_SLOWMO_MS;
+      this.pendingRoundOutcome = { winner: 'draw', reason: 'hp_zero', delayMs: PVP_KO_SLOWMO_MS };
       return;
     }
     if (!this.p1.alive) {
-      this.finishMatch('p2', 'hp_zero');
+      this.slowMoScale = 0.25;
+      this.slowMoTimerMs = PVP_KO_SLOWMO_MS;
+      this.pendingRoundOutcome = { winner: 'p2', reason: 'hp_zero', delayMs: PVP_KO_SLOWMO_MS };
       return;
     }
     if (!this.p2.alive) {
-      this.finishMatch('player', 'hp_zero');
+      this.slowMoScale = 0.25;
+      this.slowMoTimerMs = PVP_KO_SLOWMO_MS;
+      this.pendingRoundOutcome = { winner: 'player', reason: 'hp_zero', delayMs: PVP_KO_SLOWMO_MS };
       return;
     }
 
-    // Strict 90s timer -> tie triggers 15s sudden death -> second expiry settles winner or draw.
+    // Strict 90s timer -> gap <= 15% triggers 15s sudden death (1.6x damage) -> second expiry settles winner or draw.
     if (this.timeRemainingMs <= 0) {
       const r1 = this.p1.hp / Math.max(1, this.p1.maxHp);
       const r2 = this.p2.hp / Math.max(1, this.p2.maxHp);
       const diff = r1 - r2;
 
       if (!this.suddenDeath) {
-        if (Math.abs(diff) <= 0.001) {
+        if (Math.abs(diff) <= PVP_SUDDEN_DEATH_THRESHOLD) {
           this.suddenDeath = true;
           this.phase = 'sudden_death';
           this.timeRemainingMs = PVP_RULES.suddenDeathSec * 1000;
@@ -254,13 +493,13 @@ export class PvpModeState {
           });
           this.cameraShake = 10;
         } else {
-          this.finishMatch(diff > 0 ? 'player' : 'p2', 'timeout_hp');
+          this.resolveRoundEnd(diff > 0 ? 'player' : 'p2', 'timeout_hp');
         }
       } else {
         if (Math.abs(diff) <= 0.001) {
-          this.finishMatch('draw', 'sudden_death');
+          this.resolveRoundEnd('draw', 'sudden_death');
         } else {
-          this.finishMatch(diff > 0 ? 'player' : 'p2', 'sudden_death');
+          this.resolveRoundEnd(diff > 0 ? 'player' : 'p2', 'sudden_death');
         }
       }
     }
@@ -273,8 +512,8 @@ export class PvpModeState {
       timeMs: this.timeMs,
       mode: 'pvp',
       phase: overridePhase ?? this.phase,
-      phaseTimerMs: 0,
-      countdownValue: 0,
+      phaseTimerMs: this.phaseTimerMs,
+      countdownValue: this.countdownValue,
       timeRemainingMs: this.timeRemainingMs,
       suddenDeath: this.suddenDeath,
       stageId: undefined,
@@ -292,6 +531,12 @@ export class PvpModeState {
       cameraX: 0,
       cameraY: 0,
       cameraShake: this.cameraShake,
+      hitstopMs: this.hitstopMs,
+      slowMoScale: this.slowMoScale,
+      roundNumber: this.roundNumber,
+      p1RoundsWon: this.p1RoundsWon,
+      p2RoundsWon: this.p2RoundsWon,
+      bestOf: this.bestOf,
       worldWidth: this.bounds.worldWidth,
       worldHeight: this.bounds.worldHeight,
       groundY: this.bounds.groundY,

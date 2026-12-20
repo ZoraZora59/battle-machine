@@ -132,6 +132,7 @@ export function drawSteelPlate(
   radius = 6,
   strokeWidth = 2.8,
   highlightAlpha = 0.28,
+  trimColor = INK,
 ): void {
   const grad = ctx.createLinearGradient(x, y, x, y + h);
   grad.addColorStop(0, shadeColor(baseColor, 0.2));
@@ -152,11 +153,20 @@ export function drawSteelPlate(
     // Lower shadow lip
     ctx.fillStyle = 'rgba(10, 8, 6, 0.34)';
     ctx.fillRect(x, y + h - Math.min(6, h * 0.24), w, Math.min(6, h * 0.24));
+    // Subtle cross-panel ink seam on wide armor plates
+    if (w >= 54 && h >= 22) {
+      ctx.strokeStyle = withAlpha(trimColor, 0.28);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.34, y + 3);
+      ctx.lineTo(x + w * 0.34, y + h - 3);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   traceRoundRect(ctx, x, y, w, h, radius);
-  ctx.strokeStyle = INK;
+  ctx.strokeStyle = trimColor;
   ctx.lineWidth = strokeWidth;
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -297,26 +307,41 @@ export function drawDamageCracks(
   radius: number,
   severity: number,
   seed = 7,
+  brightEdge = true,
 ): void {
   const branches = Math.min(6, 2 + Math.floor(severity * 4));
   ctx.save();
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.6 + severity * 1.1;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (let i = 0; i < branches; i++) {
     const baseAngle = (Math.PI * 2 * i) / branches + hash01(seed + i * 3.7) * 0.7;
+    const segs = 2 + (i % 2);
+    const pts: Array<[number, number]> = [[cx, cy]];
     let px = cx;
     let py = cy;
-    ctx.beginPath();
-    ctx.moveTo(px, py);
-    const segs = 2 + (i % 2);
     for (let s = 1; s <= segs; s++) {
       const len = (radius * (0.45 + 0.45 * severity)) / segs;
       const jitter = (hash01(seed + i * 19 + s * 11) - 0.5) * 0.65;
       px += Math.cos(baseAngle + jitter) * len;
       py += Math.sin(baseAngle + jitter) * len;
-      ctx.lineTo(px, py);
+      pts.push([px, py]);
+    }
+    if (brightEdge) {
+      ctx.strokeStyle = 'rgba(255, 240, 200, 0.52)';
+      ctx.lineWidth = 1.2 + severity * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(pts[0]![0] + 1, pts[0]![1] + 1);
+      for (let p = 1; p < pts.length; p++) {
+        ctx.lineTo(pts[p]![0] + 1, pts[p]![1] + 1);
+      }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6 + severity * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(pts[0]![0], pts[0]![1]);
+    for (let p = 1; p < pts.length; p++) {
+      ctx.lineTo(pts[p]![0], pts[p]![1]);
     }
     ctx.stroke();
   }
@@ -435,4 +460,213 @@ export function drawComicSmokePuff(
     ctx.fillStyle = 'rgba(255, 245, 210, 0.35)';
     ctx.fill();
   }
+}
+
+export type IndustrialIconKind =
+  | 'repair'
+  | 'ammo'
+  | 'overcharge'
+  | 'rapid_fire'
+  | 'scrap'
+  | 'mystery'
+  | 'boss';
+
+/**
+ * Bold-ink hand-drawn vector icons replacing system emoji/ASCII glyphs.
+ */
+export function drawIndustrialIcon(
+  ctx: CanvasRenderingContext2D,
+  kind: IndustrialIconKind,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = INK;
+  ctx.fillStyle = color;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(1.2, r * 0.16);
+
+  switch (kind) {
+    case 'repair': {
+      const arm = r * 0.32;
+      const len = r * 0.78;
+      tracePolygon(ctx, [
+        [-arm, -len],
+        [arm, -len],
+        [arm, -arm],
+        [len, -arm],
+        [len, arm],
+        [arm, arm],
+        [arm, len],
+        [-arm, len],
+        [-arm, arm],
+        [-len, arm],
+        [-len, -arm],
+        [-arm, -arm],
+      ]);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'ammo': {
+      // Twin brass cartridge shells
+      for (const ox of [-r * 0.32, r * 0.32]) {
+        tracePolygon(ctx, [
+          [ox - r * 0.2, r * 0.72],
+          [ox + r * 0.2, r * 0.72],
+          [ox + r * 0.2, -r * 0.2],
+          [ox, -r * 0.78],
+          [ox - r * 0.2, -r * 0.2],
+        ]);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#d4822a';
+        ctx.fillRect(ox - r * 0.18, r * 0.42, r * 0.36, r * 0.24);
+        ctx.fillStyle = color;
+      }
+      break;
+    }
+    case 'overcharge': {
+      tracePolygon(ctx, [
+        [r * 0.16, -r * 0.86],
+        [-r * 0.56, r * 0.08],
+        [-r * 0.04, r * 0.08],
+        [-r * 0.22, r * 0.86],
+        [r * 0.58, -r * 0.14],
+        [r * 0.06, -r * 0.14],
+      ]);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'rapid_fire': {
+      for (const ox of [-r * 0.34, r * 0.18]) {
+        tracePolygon(ctx, [
+          [ox - r * 0.28, -r * 0.56],
+          [ox + r * 0.06, -r * 0.56],
+          [ox + r * 0.46, 0],
+          [ox + r * 0.06, r * 0.56],
+          [ox - r * 0.28, r * 0.56],
+          [ox + r * 0.12, 0],
+        ]);
+        ctx.fill();
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'scrap': {
+      const teeth = 8;
+      ctx.beginPath();
+      for (let i = 0; i < teeth; i++) {
+        const a0 = (i / teeth) * Math.PI * 2;
+        const a1 = ((i + 0.22) / teeth) * Math.PI * 2;
+        const a2 = ((i + 0.52) / teeth) * Math.PI * 2;
+        const a3 = ((i + 0.74) / teeth) * Math.PI * 2;
+        const inner = r * 0.56;
+        const outer = r * 0.84;
+        if (i === 0) ctx.moveTo(Math.cos(a0) * inner, Math.sin(a0) * inner);
+        else ctx.lineTo(Math.cos(a0) * inner, Math.sin(a0) * inner);
+        ctx.lineTo(Math.cos(a1) * outer, Math.sin(a1) * outer);
+        ctx.lineTo(Math.cos(a2) * outer, Math.sin(a2) * outer);
+        ctx.lineTo(Math.cos(a3) * inner, Math.sin(a3) * inner);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.26, 0, Math.PI * 2);
+      ctx.fillStyle = INK;
+      ctx.fill();
+      break;
+    }
+    case 'boss': {
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.1, r * 0.56, Math.PI * 0.88, Math.PI * 0.12, false);
+      ctx.lineTo(r * 0.38, r * 0.58);
+      ctx.lineTo(-r * 0.38, r * 0.58);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = INK;
+      ctx.beginPath();
+      ctx.arc(-r * 0.22, -r * 0.08, r * 0.14, 0, Math.PI * 2);
+      ctx.arc(r * 0.22, -r * 0.08, r * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'mystery': {
+      ctx.fillStyle = color;
+      ctx.font = `900 ${Math.round(r * 1.45)}px "Arial Black", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = Math.max(2, r * 0.24);
+      ctx.strokeText('?', 0, r * 0.06);
+      ctx.fillText('?', 0, r * 0.06);
+      break;
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Jagged comic speech/SFX starburst bubble for onomatopoeia (BAM!, BOOM!, PARRY!, KO!).
+ */
+export function drawComicBurstBubble(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  scale: number,
+  fillColor: string,
+  textColor: string,
+  rotation = -0.08,
+  alpha = 1,
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = alpha;
+
+  const rx = Math.max(36, text.length * 10.5 + 16);
+  const ry = 22;
+  const spikes = 12;
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = (i / (spikes * 2)) * Math.PI * 2;
+    const isOuter = i % 2 === 0;
+    const px = Math.cos(a) * rx * (isOuter ? 1.18 : 0.84);
+    const py = Math.sin(a) * ry * (isOuter ? 1.24 : 0.82);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+
+  // Drop shadow offset
+  ctx.save();
+  ctx.translate(3, 3.5);
+  ctx.fillStyle = INK;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  ctx.font = '900 20px "Arial Black", "Impact", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 4.6;
+  ctx.strokeText(text, 0, 1);
+  ctx.fillStyle = textColor;
+  ctx.fillText(text, 0, 1);
+  ctx.restore();
 }

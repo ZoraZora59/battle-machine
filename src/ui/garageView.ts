@@ -4,17 +4,23 @@ import {
   cloneBlueprint,
   compareCombatStats,
   computeCombatStats,
+  getLockedPartsInBlueprint,
   getPartUnlockCost,
+  getPartUnlockHint,
+  isBlueprintUnlocked,
   isPartUnlockedByContext,
   normalizeCombatStats,
+  type AudioEventType,
   type CanvasRendererLike,
   type PaintScheme,
   type PartDef,
   type PartSlot,
   type PilotDef,
   type PrimaryWeaponDef,
+  type PrimaryWeaponId,
   type SaveData,
   type SecondaryWeaponDef,
+  type SecondaryWeaponId,
   type VehicleBlueprint,
 } from '@shared/index';
 import { bindImeSafeEnter } from './dialog';
@@ -29,10 +35,26 @@ const SLOT_TABS: ReadonlyArray<{ slot: PartSlot; label: string }> = [
   { slot: 'pilot', label: '驾驶员' },
 ];
 
+const PRIMARY_AUDIO_MAP: Record<PrimaryWeaponId, AudioEventType> = {
+  primary_howitzer: 'fire_shell',
+  primary_twin_mg: 'fire_mg',
+  primary_railgun: 'fire_rail',
+  primary_mortar: 'fire_mortar',
+  primary_plasma: 'fire_plasma',
+};
+
+const SECONDARY_AUDIO_MAP: Record<SecondaryWeaponId, AudioEventType> = {
+  secondary_chainsaw: 'melee_saw',
+  secondary_flipper: 'melee_flip',
+  secondary_drill: 'melee_drill',
+  secondary_flamer: 'melee_flame',
+  secondary_hook: 'melee_hook',
+};
+
 export interface GarageCallbacks {
   onBack: () => void;
   onOpenEmblem: (blueprint: VehicleBlueprint) => void;
-  onDeployPve: () => void;
+  onDeploy: () => void;
   onSaveBlueprint: (blueprint: VehicleBlueprint) => SaveData;
   onDuplicateBlueprint: (id: string) => { bp: VehicleBlueprint | null; save: SaveData };
   onDeleteBlueprint: (id: string) => SaveData;
@@ -40,6 +62,7 @@ export interface GarageCallbacks {
   onUnlockPart: (partId: string) => { ok: boolean; save: SaveData };
   onToggleSandbox: (enabled: boolean) => SaveData;
   onToggleMute: () => void;
+  onPlaySfx: (type: AudioEventType) => void;
   onUiClick: () => void;
   onUiEquip: () => void;
   onUiUnlock: () => void;
@@ -99,12 +122,21 @@ function partMetricChips(part: PartDef): string {
     }
     case 'secondary': {
       const s = (part as SecondaryWeaponDef).profile;
-      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻 ${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}`;
+      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻 ${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}${s.burnDps > 0 ? `<span>灼 ${s.burnDps}</span>` : ''}`;
     }
     case 'paint':
       return '';
-    case 'pilot':
-      return `<span>${escapeHtml((part as PilotDef).trait)}</span>`;
+    case 'pilot': {
+      const pilot = part as PilotDef;
+      const mods = pilot.statMods;
+      const chips: string[] = [`<span>${escapeHtml(pilot.trait)}</span>`];
+      if (mods.hp) chips.push(`<span>HP +${mods.hp}</span>`);
+      if (mods.armor) chips.push(`<span>ARM +${mods.armor}</span>`);
+      if (mods.ammoRegenMs) chips.push(`<span>装填 ${mods.ammoRegenMs}ms</span>`);
+      if (mods.moveSpeed) chips.push(`<span>SPD +${mods.moveSpeed}</span>`);
+      if (mods.meleeDamage) chips.push(`<span>近战 +${mods.meleeDamage}</span>`);
+      return chips.join('');
+    }
   }
 }
 
@@ -115,12 +147,15 @@ export class GarageView {
 
   private save: SaveData;
   private draft: VehicleBlueprint;
+  private originalPresetName = '';
   private hoverBlueprint: VehicleBlueprint | null = null;
   private activeSlot: PartSlot = 'hull';
   private facing: 1 | -1 = 1;
   private fireDemoTimer = 0;
   private meleeDemoTimer = 0;
+  private aimCursor: { x: number; y: number } | null = null;
   private elapsedSec = 0;
+  private saveFlashTimer: number | null = null;
 
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -129,11 +164,13 @@ export class GarageView {
   private readonly sandboxInput: HTMLInputElement;
   private readonly bpSelect: HTMLSelectElement;
   private readonly bpNameInput: HTMLInputElement;
+  private readonly saveBtn: HTMLButtonElement;
   private readonly deleteBtn: HTMLButtonElement;
   private readonly tabButtons: HTMLButtonElement[];
   private readonly tabPanel: HTMLElement;
   private readonly statsEl: HTMLElement;
   private readonly stageTagEl: HTMLElement;
+  private readonly deployBtnLabelEl: HTMLElement;
 
   constructor(renderer: CanvasRendererLike, save: SaveData, callbacks: GarageCallbacks) {
     this.renderer = renderer;
@@ -142,6 +179,7 @@ export class GarageView {
     this.draft = cloneBlueprint(
       save.blueprints.find((b) => b.id === save.activeBlueprintId) ?? save.blueprints[0]!,
     );
+    this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
 
     const root = document.createElement('div');
     root.className = 'screen-layer screen-shell';
@@ -167,7 +205,7 @@ export class GarageView {
         </button>
         <button type="button" class="bm-btn bm-btn--amber bm-btn--sm" data-deploy>
           ${UI_ICONS.swords()}
-          <span>出战</span>
+          <span data-deploy-label>出战</span>
         </button>
       </header>
 
@@ -242,11 +280,13 @@ export class GarageView {
     this.sandboxInput = root.querySelector('#garage-sandbox-switch')!;
     this.bpSelect = root.querySelector('#bp-select')!;
     this.bpNameInput = root.querySelector('#bp-name')!;
+    this.saveBtn = root.querySelector('[data-bp-save]')!;
     this.deleteBtn = root.querySelector('[data-bp-del]')!;
     this.tabButtons = Array.from(root.querySelectorAll('[role="tab"]'));
     this.tabPanel = root.querySelector('#garage-panel')!;
     this.statsEl = root.querySelector('[data-stats]')!;
     this.stageTagEl = root.querySelector('[data-stage-tag]')!;
+    this.deployBtnLabelEl = root.querySelector('[data-deploy-label]')!;
 
     this.bindEvents();
     this.syncBlueprintBar();
@@ -262,9 +302,9 @@ export class GarageView {
       this.callbacks.onBack();
     });
     root.querySelector('[data-deploy]')!.addEventListener('click', () => {
-      this.persistDraft();
+      this.persistDraft(false);
       this.callbacks.onUiClick();
-      this.callbacks.onDeployPve();
+      this.callbacks.onDeploy();
     });
     root.querySelector('[data-open-emblem]')!.addEventListener('click', () => {
       this.callbacks.onUiClick();
@@ -274,6 +314,7 @@ export class GarageView {
     this.sandboxInput.addEventListener('change', () => {
       this.save = this.callbacks.onToggleSandbox(this.sandboxInput.checked);
       this.callbacks.onUiClick();
+      this.syncBlueprintBar();
       this.renderPartGrid();
       this.renderStats();
     });
@@ -284,6 +325,7 @@ export class GarageView {
       const chosen = this.save.blueprints.find((b) => b.id === id);
       if (chosen) {
         this.draft = cloneBlueprint(chosen);
+        this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
       }
       this.hoverBlueprint = null;
       this.callbacks.onUiClick();
@@ -293,7 +335,7 @@ export class GarageView {
     });
 
     bindImeSafeEnter(this.bpNameInput, () => {
-      this.persistDraft();
+      this.persistDraft(true);
       this.bpNameInput.blur();
     });
 
@@ -306,6 +348,7 @@ export class GarageView {
       this.save = result.save;
       if (result.bp) {
         this.draft = cloneBlueprint(result.bp);
+        this.originalPresetName = '';
       }
       this.callbacks.onUiClick();
       this.syncBlueprintBar();
@@ -313,8 +356,8 @@ export class GarageView {
       this.renderStats();
     });
 
-    root.querySelector('[data-bp-save]')!.addEventListener('click', () => {
-      this.persistDraft();
+    this.saveBtn.addEventListener('click', () => {
+      this.persistDraft(true);
       this.callbacks.onUiEquip();
     });
 
@@ -324,7 +367,10 @@ export class GarageView {
       const next =
         this.save.blueprints.find((b) => b.id === this.save.activeBlueprintId) ??
         this.save.blueprints[0];
-      if (next) this.draft = cloneBlueprint(next);
+      if (next) {
+        this.draft = cloneBlueprint(next);
+        this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
+      }
       this.callbacks.onUiClick();
       this.syncBlueprintBar();
       this.renderPartGrid();
@@ -332,17 +378,32 @@ export class GarageView {
     });
 
     root.querySelector('[data-demo-fire]')!.addEventListener('click', () => {
-      this.fireDemoTimer = 0.65;
-      this.callbacks.onUiClick();
+      this.triggerFireDemo();
     });
     root.querySelector('[data-demo-melee]')!.addEventListener('click', () => {
-      this.meleeDemoTimer = 0.55;
-      this.callbacks.onUiClick();
+      this.triggerMeleeDemo();
     });
     root.querySelector('[data-demo-flip]')!.addEventListener('click', () => {
       this.facing = this.facing === 1 ? -1 : 1;
       this.callbacks.onUiClick();
     });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      this.aimCursor = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    });
+    this.canvas.addEventListener('pointerleave', () => {
+      this.aimCursor = null;
+    });
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 0) this.triggerFireDemo();
+      else if (e.button === 2) {
+        e.preventDefault();
+        this.triggerMeleeDemo();
+      }
+    });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.tabButtons.forEach((btn, idx) => {
       btn.addEventListener('click', () => {
@@ -366,24 +427,53 @@ export class GarageView {
     });
   }
 
-  private persistDraft(): void {
+  private triggerFireDemo(): void {
+    this.fireDemoTimer = 0.65;
+    const bp = this.hoverBlueprint ?? this.draft;
+    this.callbacks.onPlaySfx(PRIMARY_AUDIO_MAP[bp.primaryId]);
+  }
+
+  private triggerMeleeDemo(): void {
+    this.meleeDemoTimer = 0.55;
+    const bp = this.hoverBlueprint ?? this.draft;
+    this.callbacks.onPlaySfx(SECONDARY_AUDIO_MAP[bp.secondaryId]);
+  }
+
+  private flashSaveFeedback(): void {
+    if (this.saveFlashTimer !== null) window.clearTimeout(this.saveFlashTimer);
+    this.saveBtn.innerHTML = `${UI_ICONS.check()}<span>已保存</span>`;
+    this.saveFlashTimer = window.setTimeout(() => {
+      this.saveFlashTimer = null;
+      this.saveBtn.innerHTML = `${UI_ICONS.save()}<span>保存</span>`;
+    }, 1300);
+  }
+
+  private cloneDraftFromPreset(cleanName: string): void {
+    const res = this.callbacks.onDuplicateBlueprint(this.draft.id);
+    this.save = res.save;
+    if (res.bp) {
+      const renamed =
+        cleanName && cleanName !== this.originalPresetName ? cleanName : res.bp.name;
+      this.draft = {
+        ...cloneBlueprint(this.draft),
+        id: res.bp.id,
+        name: renamed,
+        isPreset: false,
+      };
+      this.originalPresetName = '';
+    }
+  }
+
+  private persistDraft(showFlash: boolean): void {
     const cleanName = this.bpNameInput.value.trim() || this.draft.name || '未命名战车';
     if (this.draft.isPreset) {
-      const res = this.callbacks.onDuplicateBlueprint(this.draft.id);
-      this.save = res.save;
-      if (res.bp) {
-        this.draft = {
-          ...cloneBlueprint(this.draft),
-          id: res.bp.id,
-          name: cleanName === this.draft.name ? `${cleanName} 改` : cleanName,
-          isPreset: false,
-        };
-      }
+      this.cloneDraftFromPreset(cleanName);
     } else {
       this.draft.name = cleanName;
     }
     this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
     this.syncBlueprintBar();
+    if (showFlash) this.flashSaveFeedback();
   }
 
   private selectTab(slot: PartSlot): void {
@@ -403,16 +493,30 @@ export class GarageView {
     this.renderStats();
   }
 
-  updateSave(save: SaveData, muted: boolean): void {
+  setDeployLabel(label: string): void {
+    this.deployBtnLabelEl.textContent = label;
+  }
+
+  updateMute(muted: boolean): void {
+    this.muteBtn.setAttribute('aria-pressed', String(muted));
+    this.muteBtn.innerHTML = muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn();
+  }
+
+  updateSave(save: SaveData, muted: boolean, syncActive = false): void {
     this.save = save;
     this.scrapEl.textContent = String(save.scrap);
     this.sandboxInput.checked = save.sandboxAllUnlocked;
-    this.muteBtn.setAttribute('aria-pressed', String(muted));
-    this.muteBtn.innerHTML = muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn();
-    const active = save.blueprints.find((b) => b.id === this.draft.id);
-    if (active) {
-      this.draft = cloneBlueprint(active);
+    this.updateMute(muted);
+    const targetId = syncActive ? save.activeBlueprintId : this.draft.id;
+    const chosen =
+      save.blueprints.find((b) => b.id === targetId) ??
+      save.blueprints.find((b) => b.id === save.activeBlueprintId) ??
+      save.blueprints[0];
+    if (chosen) {
+      this.draft = cloneBlueprint(chosen);
+      this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
     }
+    this.hoverBlueprint = null;
     this.syncBlueprintBar();
     this.renderPartGrid();
     this.renderStats();
@@ -421,14 +525,22 @@ export class GarageView {
   private syncBlueprintBar(): void {
     this.scrapEl.textContent = String(this.save.scrap);
     this.bpSelect.innerHTML = this.save.blueprints
-      .map(
-        (bp) =>
-          `<option value="${escapeHtml(bp.id)}" ${bp.id === this.draft.id ? 'selected' : ''}>${bp.isPreset ? '★ ' : ''}${escapeHtml(bp.name)}</option>`,
-      )
+      .map((bp) => {
+        const unlocked = isBlueprintUnlocked(bp, this.save);
+        const prefix = bp.isPreset ? (unlocked ? '★ ' : '🔒 ') : '';
+        return `<option value="${escapeHtml(bp.id)}" ${bp.id === this.draft.id ? 'selected' : ''}>${prefix}${escapeHtml(bp.name)}</option>`;
+      })
       .join('');
     this.bpNameInput.value = this.draft.name;
     this.deleteBtn.disabled = Boolean(this.draft.isPreset);
-    this.stageTagEl.textContent = `${this.draft.name}${this.draft.isPreset ? ' · 预置' : ''}`;
+    const lockedParts = getLockedPartsInBlueprint(this.draft, this.save);
+    if (lockedParts.length > 0) {
+      this.stageTagEl.className = 'bm-badge bm-badge--crimson garage-stage__tag';
+      this.stageTagEl.innerHTML = `${UI_ICONS.lock()}<span>${escapeHtml(this.draft.name)} · 含锁定×${lockedParts.length}</span>`;
+    } else {
+      this.stageTagEl.className = 'bm-badge bm-badge--amber garage-stage__tag';
+      this.stageTagEl.textContent = `${this.draft.name}${this.draft.isPreset ? ' · 预置' : ''}`;
+    }
   }
 
   private isUnlocked(part: PartDef): boolean {
@@ -440,21 +552,11 @@ export class GarageView {
     });
   }
 
-  private unlockLabel(part: PartDef): string {
-    const cost = getPartUnlockCost(part);
-    if (cost > 0) return `${cost}`;
-    if (part.unlock.type === 'stage') {
-      const stageNames: Record<string, string> = {
-        ruins: '废墟',
-        foundry: '熔炉',
-        fortress: '要塞',
-      };
-      return `${stageNames[part.unlock.stageId] ?? part.unlock.stageId}`;
-    }
-    if (part.unlock.type === 'pvpWins') {
-      return `PVP ${part.unlock.wins}胜`;
-    }
-    return '解锁';
+  private triggerDenyFlash(card: HTMLElement): void {
+    card.classList.remove('part-card--deny');
+    void card.offsetWidth;
+    card.classList.add('part-card--deny');
+    window.setTimeout(() => card.classList.remove('part-card--deny'), 420);
   }
 
   private renderPartGrid(): void {
@@ -468,6 +570,7 @@ export class GarageView {
       const equipped = part.id === equippedId;
       const cost = getPartUnlockCost(part);
       const canBuy = !unlocked && cost > 0 && this.save.scrap >= cost;
+      const hint = !unlocked ? getPartUnlockHint(part, this.save) : '';
 
       const card = document.createElement('button');
       card.type = 'button';
@@ -475,11 +578,13 @@ export class GarageView {
       card.setAttribute('aria-pressed', String(equipped));
 
       let swatchHtml = '';
+      let leadingIcon = '';
       if (part.slot === 'paint') {
         const paint = part as PaintScheme;
         swatchHtml = `<div class="part-swatch"><span style="background:${paint.primaryColor}"></span><span style="background:${paint.secondaryColor}"></span><span style="background:${paint.accentColor}"></span></div>`;
       } else if (part.slot === 'pilot') {
         const pilot = part as PilotDef;
+        leadingIcon = `<span class="pilot-helmet-chip" style="background:${pilot.helmetColor};color:${pilot.goggleColor};">${UI_ICONS.helmet()}</span>`;
         swatchHtml = `<div class="part-swatch"><span style="background:${pilot.helmetColor}"></span><span style="background:${pilot.scarfColor}"></span><span style="background:${pilot.goggleColor}"></span></div>`;
       }
 
@@ -487,11 +592,11 @@ export class GarageView {
         ? `<span class="bm-badge bm-badge--amber" style="min-block-size:24px;padding:0.1rem 0.45rem;font-size:0.72rem;">已装</span>`
         : unlocked
           ? `<span style="font-size:0.72rem;color:var(--muted-steel);font-weight:800;">装备</span>`
-          : `<span class="bm-badge ${canBuy ? 'bm-badge--amber' : 'bm-badge--crimson'}" style="min-block-size:24px;padding:0.1rem 0.45rem;font-size:0.72rem;">${UI_ICONS.lock()}${escapeHtml(this.unlockLabel(part))}</span>`;
+          : `<span class="bm-badge ${canBuy ? 'bm-badge--amber' : 'bm-badge--crimson'}" style="min-block-size:24px;padding:0.1rem 0.45rem;font-size:0.7rem;">${UI_ICONS.lock()}${escapeHtml(hint)}</span>`;
 
       card.innerHTML = `
         <div class="part-card__top">
-          <span class="part-card__name">${escapeHtml(part.name)}</span>
+          <span class="part-card__name" style="display:inline-flex;align-items:center;gap:0.35rem;">${leadingIcon}${escapeHtml(part.name)}</span>
           <span class="part-card__tag">${escapeHtml(part.tag)}</span>
         </div>
         ${swatchHtml}
@@ -527,29 +632,26 @@ export class GarageView {
             if (res.ok) {
               this.callbacks.onUiUnlock();
               this.draft = applyPartToBlueprint(this.draft, part);
-              if (!this.draft.isPreset) {
-                this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
+              if (this.draft.isPreset) {
+                this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
               }
+              this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
               this.syncBlueprintBar();
               this.renderPartGrid();
               this.renderStats();
+              return;
             }
           }
+          this.triggerDenyFlash(card);
+          this.callbacks.onPlaySfx('shield_hit');
           return;
         }
+        if (equipped) return;
+
         this.draft = applyPartToBlueprint(this.draft, part);
         this.hoverBlueprint = null;
         if (this.draft.isPreset) {
-          const dup = this.callbacks.onDuplicateBlueprint(this.draft.id);
-          this.save = dup.save;
-          if (dup.bp) {
-            this.draft = {
-              ...cloneBlueprint(this.draft),
-              id: dup.bp.id,
-              name: dup.bp.name,
-              isPreset: false,
-            };
-          }
+          this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
         }
         this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
         this.callbacks.onUiEquip();
@@ -641,6 +743,47 @@ export class GarageView {
       meleeDemo: this.meleeDemoTimer > 0,
       bgMode: 'hangar',
     });
+
+    // Interactive aiming sightline + reticle overlay when hovering preview canvas
+    if (this.aimCursor) {
+      const originX = w * 0.5 + this.facing * 22;
+      const originY = h * 0.52;
+      const dx = this.aimCursor.x - originX;
+      const dy = this.aimCursor.y - originY;
+      const deg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+
+      this.ctx.save();
+      this.ctx.strokeStyle = 'rgba(255, 208, 107, 0.55)';
+      this.ctx.lineWidth = 1.5;
+      this.ctx.setLineDash([6, 5]);
+      this.ctx.beginPath();
+      this.ctx.moveTo(originX, originY);
+      this.ctx.lineTo(this.aimCursor.x, this.aimCursor.y);
+      this.ctx.stroke();
+      this.ctx.setLineDash([]);
+
+      this.ctx.strokeStyle = '#ffd06b';
+      this.ctx.lineWidth = 2;
+      this.ctx.beginPath();
+      this.ctx.arc(this.aimCursor.x, this.aimCursor.y, 10, 0, Math.PI * 2);
+      this.ctx.stroke();
+      this.ctx.beginPath();
+      this.ctx.moveTo(this.aimCursor.x - 15, this.aimCursor.y);
+      this.ctx.lineTo(this.aimCursor.x - 6, this.aimCursor.y);
+      this.ctx.moveTo(this.aimCursor.x + 6, this.aimCursor.y);
+      this.ctx.lineTo(this.aimCursor.x + 15, this.aimCursor.y);
+      this.ctx.moveTo(this.aimCursor.x, this.aimCursor.y - 15);
+      this.ctx.lineTo(this.aimCursor.x, this.aimCursor.y - 6);
+      this.ctx.moveTo(this.aimCursor.x, this.aimCursor.y + 6);
+      this.ctx.lineTo(this.aimCursor.x, this.aimCursor.y + 15);
+      this.ctx.stroke();
+
+      this.ctx.font = '700 11px ui-monospace, Menlo, monospace';
+      this.ctx.fillStyle = '#ffd06b';
+      this.ctx.fillText(`${deg}°`, this.aimCursor.x + 14, this.aimCursor.y - 10);
+      this.ctx.restore();
+    }
+
     this.ctx.restore();
   }
 }

@@ -5,6 +5,7 @@ import {
   cloneBlueprint,
   getPveStage,
   rollSecretDoorSpawn,
+  type AiDifficulty,
   type BossDef,
   type EnemyArchetype,
   type EnemySpawnDef,
@@ -73,6 +74,39 @@ const SECRET_DOOR_BONUS_SCRAP = 100;
 const BOSS_INTRO_MS = 1100;
 const HAZARD_WARNING_MS = 600;
 const HAZARD_INVULN_MS = 650;
+const LAVA_VENT_HEIGHT = 52;
+
+const PVE_DIFFICULTY_SCALE: Readonly<Record<AiDifficulty, { hp: number; dmg: number }>> = {
+  easy: { hp: 0.85, dmg: 0.8 },
+  normal: { hp: 1.0, dmg: 1.0 },
+  hard: { hp: 1.32, dmg: 1.28 },
+};
+
+function computePveGrade(stats: MatchStats, maxHp: number): 'S' | 'A' | 'B' | 'C' {
+  const dmgRatio = stats.damageTaken / Math.max(1, maxHp);
+  let pts = 0;
+  if (dmgRatio <= 0.35) pts += 40;
+  else if (dmgRatio <= 0.7) pts += 28;
+  else if (dmgRatio <= 1.2) pts += 16;
+  else pts += 6;
+
+  if (stats.durationSec <= 75) pts += 35;
+  else if (stats.durationSec <= 130) pts += 25;
+  else if (stats.durationSec <= 200) pts += 15;
+  else pts += 8;
+
+  if (stats.maxCombo >= 15) pts += 25;
+  else if (stats.maxCombo >= 8) pts += 18;
+  else if (stats.maxCombo >= 4) pts += 10;
+  else pts += 4;
+
+  if (stats.usedSecretDoor) pts += 10;
+
+  if (pts >= 85) return 'S';
+  if (pts >= 65) return 'A';
+  if (pts >= 45) return 'B';
+  return 'C';
+}
 
 export function createRuntimeHazards(defs: readonly HazardDef[]): RuntimeHazard[] {
   return defs.map((def) => ({
@@ -112,25 +146,37 @@ export function stepHazards(
     }
 
     if (!h.active) continue;
+    const isLava = h.def.kind === 'lava_vent';
+    const effectiveHeight = isLava ? LAVA_VENT_HEIGHT : h.height;
+    const effectiveTop = isLava ? h.y + h.height - LAVA_VENT_HEIGHT : h.y;
     const hRect = {
       left: h.x,
       right: h.x + h.width,
-      top: h.y,
-      bottom: h.y + h.height,
+      top: effectiveTop,
+      bottom: effectiveTop + effectiveHeight,
       cx: h.x + h.width * 0.5,
-      cy: h.y + h.height * 0.5,
+      cy: effectiveTop + effectiveHeight * 0.5,
     };
 
     for (const ent of entities) {
       if (!ent.alive || ent.hazardInvulnMs > 0) continue;
       // Hover jets skim briefly above low floor traps only while airborne.
-      if (ent.y + ent.height < h.y + 4) continue;
+      if (ent.y + ent.height < hRect.top + 4) continue;
       const eRect = getCenteredRect(ent.x, ent.y, ent.width * 0.85, ent.height);
       if (rectsOverlap(eRect, hRect)) {
         ent.hazardInvulnMs = HAZARD_INVULN_MS;
+        const center = h.x + h.width * 0.5;
+        const knockX =
+          h.def.kind === 'saw_pit'
+            ? ent.x >= center
+              ? 210
+              : -210
+            : ent.vx >= 0
+              ? -90
+              : 90;
         applyDamageToEntity(ctx, ent, h.def.damage, null, {
           armorBypass: 0.25,
-          knockX: ent.vx >= 0 ? -90 : 90,
+          knockX,
           knockY: -220,
           stunMs: 180,
           ignoreInvuln: true,
@@ -179,6 +225,10 @@ export class PveModeState {
   private advanceArrowVisible = false;
   private cameraX = 0;
   private cameraShake = 0;
+  private hitstopMs = 0;
+  private slowMoTimerMs = 0;
+  private slowMoScale = 1;
+  private difficultyScale: { hp: number; dmg: number };
 
   private platforms: PlatformDef[] = [];
   private hazards: RuntimeHazard[] = [];
@@ -204,6 +254,7 @@ export class PveModeState {
   constructor(config: GameConfig, events: EventQueue) {
     this.stage = getPveStage(config.pveStageId);
     this.bossDef = this.stage.boss;
+    this.difficultyScale = PVE_DIFFICULTY_SCALE[config.pveDifficulty ?? 'normal'];
     this.rng = createRng(config.seed);
     this.events = events;
 
@@ -260,6 +311,31 @@ export class PveModeState {
     this.loadZone(0);
   }
 
+  private clearPlayerTransientStates(): void {
+    const p = this.player;
+    p.flags.burningTimerMs = 0;
+    p.burnDpsActive = 0;
+    p.burnTickAccumMs = 0;
+    p.burnSourceId = null;
+    p.burnSourceTeam = null;
+    p.flags.stunnedTimerMs = 0;
+    p.flags.flipped = false;
+    p.flipDurationMs = 0;
+    p.flipElapsedMs = 0;
+    p.flags.flipProgress = 0;
+    p.tiltAngle = 0;
+    p.flags.hooked = false;
+    p.hookedTimerMs = 0;
+    p.hookSourceId = null;
+    p.flags.meleeActive = false;
+    p.flags.dashing = false;
+    p.meleeTimerMs = 0;
+    p.hazardInvulnMs = 0;
+    p.weaponHeat = 0;
+    p.coyoteTimerMs = 110;
+    p.jumpBufferTimerMs = 0;
+  }
+
   private loadZone(index: number): void {
     const zone = this.stage.zones[index] ?? this.stage.zones[0]!;
     this.zoneIndex = index;
@@ -300,6 +376,9 @@ export class PveModeState {
     this.player.vy = 0;
     this.player.facing = 1;
     this.player.flags.grounded = true;
+    if (index > 0) {
+      this.clearPlayerTransientStates();
+    }
     this.entities = [this.player];
     this.pendingSpawns = [];
 
@@ -330,8 +409,8 @@ export class PveModeState {
       def.enemyType,
       x,
       this.bounds.groundY,
-      def.hpScale ?? 1,
-      def.damageScale ?? 1,
+      (def.hpScale ?? 1) * this.difficultyScale.hp,
+      (def.damageScale ?? 1) * this.difficultyScale.dmg,
       def.blueprintId,
     );
     this.entities.push(enemy);
@@ -343,8 +422,8 @@ export class PveModeState {
       archetype,
       x,
       this.bounds.groundY,
-      0.55,
-      0.75,
+      0.55 * this.difficultyScale.hp,
+      0.75 * this.difficultyScale.dmg,
     );
     this.entities.push(minion);
   }
@@ -365,41 +444,58 @@ export class PveModeState {
       unlockRightWall: false,
     };
 
-    this.platforms = [
-      { x: 180, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
-      { x: 520, y: 422, width: 240, height: 22, oneWay: true, kind: 'bridge' },
-      { x: 880, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
-    ];
-    this.hazards = [];
+    if (this.stage.bossArena) {
+      this.platforms = this.stage.bossArena.platforms.map((p) => ({ ...p }));
+      this.hazards = createRuntimeHazards(this.stage.bossArena.hazards);
+      this.crates = this.stage.bossArena.crateSpawns.map((cs) => ({
+        id: `crate_${this.crateSeq++}`,
+        x: cs.x,
+        y: cs.y,
+        width: CRATE_WIDTH,
+        height: CRATE_HEIGHT,
+        hp: CRATE_MAX_HP,
+        maxHp: CRATE_MAX_HP,
+        hitFlash: 0,
+        dropHint: cs.guaranteed ?? 'mystery',
+        guaranteed: cs.guaranteed,
+      }));
+    } else {
+      this.platforms = [
+        { x: 180, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
+        { x: 520, y: 422, width: 240, height: 22, oneWay: true, kind: 'bridge' },
+        { x: 880, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
+      ];
+      this.hazards = [];
+      this.crates = [
+        {
+          id: `crate_${this.crateSeq++}`,
+          x: 290,
+          y: 486 - CRATE_HEIGHT,
+          width: CRATE_WIDTH,
+          height: CRATE_HEIGHT,
+          hp: CRATE_MAX_HP,
+          maxHp: CRATE_MAX_HP,
+          hitFlash: 0,
+          dropHint: 'ammo',
+          guaranteed: 'ammo',
+        },
+        {
+          id: `crate_${this.crateSeq++}`,
+          x: 640,
+          y: 422 - CRATE_HEIGHT,
+          width: CRATE_WIDTH,
+          height: CRATE_HEIGHT,
+          hp: CRATE_MAX_HP,
+          maxHp: CRATE_MAX_HP,
+          hitFlash: 0,
+          dropHint: 'repair',
+          guaranteed: 'repair',
+        },
+      ];
+    }
     this.projectiles = [];
     this.pickups = [];
     this.pendingSpawns = [];
-    this.crates = [
-      {
-        id: `crate_${this.crateSeq++}`,
-        x: 290,
-        y: 486 - CRATE_HEIGHT,
-        width: CRATE_WIDTH,
-        height: CRATE_HEIGHT,
-        hp: CRATE_MAX_HP,
-        maxHp: CRATE_MAX_HP,
-        hitFlash: 0,
-        dropHint: 'ammo',
-        guaranteed: 'ammo',
-      },
-      {
-        id: `crate_${this.crateSeq++}`,
-        x: 640,
-        y: 422 - CRATE_HEIGHT,
-        width: CRATE_WIDTH,
-        height: CRATE_HEIGHT,
-        hp: CRATE_MAX_HP,
-        maxHp: CRATE_MAX_HP,
-        hitFlash: 0,
-        dropHint: 'repair',
-        guaranteed: 'repair',
-      },
-    ];
 
     this.player.x = 180;
     this.player.y = this.bounds.groundY - this.player.height;
@@ -407,6 +503,7 @@ export class PveModeState {
     this.player.vy = 0;
     this.player.facing = 1;
     this.player.flags.grounded = true;
+    this.clearPlayerTransientStates();
     this.entities = [this.player];
 
     if (this.secretDoor) {
@@ -418,7 +515,13 @@ export class PveModeState {
       }
     }
 
-    this.boss = createRuntimeBoss(this.bossDef, this.bounds.worldWidth, this.bounds.groundY);
+    this.boss = createRuntimeBoss(
+      this.bossDef,
+      this.bounds.worldWidth,
+      this.bounds.groundY,
+      this.difficultyScale.hp,
+      this.difficultyScale.dmg,
+    );
     this.cameraX = 0;
     this.cameraShake = 10;
 
@@ -443,6 +546,8 @@ export class PveModeState {
     this.secretDoor.discovered = true;
     this.secretDoor.openProgress = 1;
     this.stats.usedSecretDoor = true;
+    this.player.score += 300;
+    this.stats.score = Math.round(this.player.score);
     this.events.emitVfx('door_open', this.secretDoor.x + this.secretDoor.width * 0.5, this.secretDoor.y + this.secretDoor.height * 0.5, {
       radius: 90,
       color: '#ffd452',
@@ -516,8 +621,28 @@ export class PveModeState {
       }
 
       if (this.player.alive) {
-        const dist = Math.hypot(p.x - this.player.x, p.y - (this.player.y + this.player.height * 0.5));
-        if (dist <= p.radius + Math.max(this.player.width, this.player.height) * 0.52) {
+        // Magnetic vacuum pulls leftover drops to the player after clearing a zone.
+        const targetY = this.player.y + this.player.height * 0.5;
+        const maxReserve = this.player.stats.magSize * PVE_RULES.maxReserveMags;
+        const canCollect =
+          p.kind === 'repair'
+            ? this.player.hp < this.player.maxHp
+            : p.kind === 'ammo'
+              ? this.player.ammo < this.player.maxAmmo || this.player.reserveAmmo < maxReserve
+              : true;
+
+        if (this.zoneCleared && canCollect) {
+          const dx = this.player.x - p.x;
+          const dy = targetY - p.y;
+          const d = Math.max(1, Math.hypot(dx, dy));
+          const pull = 540 * dtSec;
+          p.x += (dx / d) * Math.min(pull, d);
+          p.y += (dy / d) * Math.min(pull, d);
+          p.grounded = true;
+        }
+
+        const dist = Math.hypot(p.x - this.player.x, p.y - targetY);
+        if (canCollect && dist <= p.radius + Math.max(this.player.width, this.player.height) * 0.52) {
           this.collectPickup(p);
           this.pickups.splice(i, 1);
         }
@@ -527,6 +652,8 @@ export class PveModeState {
 
   private collectPickup(p: RuntimePickup): void {
     this.stats.pickupsCollected += 1;
+    this.player.score += 15;
+    this.stats.score = Math.round(this.player.score);
     let label = '';
     let color = '#ffe066';
 
@@ -594,7 +721,16 @@ export class PveModeState {
       requestCameraShake: (amount) => {
         this.cameraShake = Math.max(this.cameraShake, amount);
       },
+      requestHitstop: (ms) => {
+        this.hitstopMs = Math.max(this.hitstopMs, ms);
+      },
+      requestSlowMo: (scale, durationMs) => {
+        this.slowMoScale = clamp(scale, 0.15, 1);
+        this.slowMoTimerMs = Math.max(this.slowMoTimerMs, durationMs);
+      },
       onCrateBroken: (crate) => {
+        this.player.score += 20;
+        this.stats.score = Math.round(this.player.score);
         const dropKind = crate.guaranteed ?? rollPickupKind(this.rng);
         this.spawnPickup(crate.x, crate.y + crate.height * 0.4, dropKind);
       },
@@ -614,24 +750,47 @@ export class PveModeState {
       return;
     }
 
-    const dtSec = dtMs / 1000;
+    // Authentic arcade hitstop freezes simulation physics briefly on heavy impact.
+    if (this.hitstopMs > 0) {
+      this.hitstopMs = Math.max(0, this.hitstopMs - dtMs);
+      return;
+    }
+
+    let simDtMs = dtMs;
+    if (this.slowMoTimerMs > 0) {
+      this.slowMoTimerMs = Math.max(0, this.slowMoTimerMs - dtMs);
+      simDtMs = dtMs * this.slowMoScale;
+      if (this.slowMoTimerMs <= 0) {
+        this.slowMoScale = 1;
+      }
+    }
+
+    const dtSec = simDtMs / 1000;
     this.tick += 1;
     this.timeMs += dtMs;
     this.stats.durationSec = Math.round(this.timeMs / 100) / 10;
-    this.cameraShake = Math.max(0, this.cameraShake - dtSec * 28);
+    this.cameraShake = Math.max(0, this.cameraShake - (dtMs / 1000) * 28);
 
+    // During boss_intro (1100ms), lock player & boss movement and attacks.
     if (this.phase === 'boss_intro') {
       this.phaseTimerMs -= dtMs;
+      if (this.boss) {
+        this.boss.hitFlash = Math.max(0, this.boss.hitFlash - dtSec * 4);
+      }
+      const maxCamX = Math.max(0, this.bounds.worldWidth - LOGICAL_WIDTH);
+      const targetCamX = clamp(this.player.x - LOGICAL_WIDTH * 0.42, 0, maxCamX);
+      this.cameraX = lerp(this.cameraX, targetCamX, clamp(dtSec * 7.5, 0, 1));
       if (this.phaseTimerMs <= 0) {
         this.phase = 'playing';
         this.phaseTimerMs = 0;
       }
+      return;
     }
 
     // Release delayed enemy spawns.
     for (let i = this.pendingSpawns.length - 1; i >= 0; i--) {
       const pending = this.pendingSpawns[i]!;
-      pending.remainingMs -= dtMs;
+      pending.remainingMs -= simDtMs;
       if (pending.remainingMs <= 0) {
         this.pendingSpawns.splice(i, 1);
         this.spawnEnemyFromDef(pending.def);
@@ -663,27 +822,34 @@ export class PveModeState {
       this.player.interactInputPrev = p1Input.interact;
     }
 
+    const wasBossZone = this.isBossZone;
+
     // Step player and enemies.
     for (const ent of this.entities) {
       if (!ent.alive) continue;
-      const input = ent.isPlayer ? p1Input : computeEnemyInput(ent, this.player, dtMs, this.rng);
+      const input = ent.isPlayer
+        ? p1Input
+        : computeEnemyInput(ent, this.player, simDtMs, this.rng, this.hazards, this.bounds);
       const canControl = ent.flags.stunnedTimerMs <= 0 && !ent.flags.flipped;
       const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
-      stepEntityTimers(ctx, ent, dtMs);
-      stepShield(ctx, ent, input, dtMs);
+      stepEntityTimers(ctx, ent, simDtMs);
+      stepShield(ctx, ent, input, simDtMs);
       applyHorizontalMovement(ent, moveDir, dtSec, canControl);
 
       const jumpPressed = input.jump && !ent.jumpInputPrev;
-      ent.jumpInputPrev = input.jump;
-      tryJump(ent, jumpPressed, input.down, input.jump, this.platforms, this.events);
+      tryJump(ent, jumpPressed, input.down, input.jump, this.platforms, this.events, dtSec);
 
       if (Number.isFinite(input.aimAngle)) {
         ent.aimAngle = input.aimAngle;
       }
       tryFirePrimary(ctx, ent, input);
       tryTriggerSecondary(ctx, ent, input);
-      stepActiveMelee(ctx, ent, dtMs);
+      stepActiveMelee(ctx, ent, simDtMs);
+      // Stop processing the old zone immediately if melee broke the secret door.
+      if (!wasBossZone && this.isBossZone) {
+        return;
+      }
       stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events);
     }
 
@@ -700,16 +866,20 @@ export class PveModeState {
             this.stage.scrapReward +
             this.bossDef.scrapReward +
             (this.stats.usedSecretDoor ? SECRET_DOOR_BONUS_SCRAP : 0);
+          this.stats.score = Math.round(this.player.score);
+          this.stats.grade = computePveGrade(this.stats, this.player.maxHp);
           this.winner = 'player';
           this.endReason = 'boss_defeated';
           this.phase = 'victory';
+          this.slowMoScale = 1;
+          this.slowMoTimerMs = 0;
           this.events.emitAudio('victory', { volume: 0.9 });
         },
       });
     }
 
     // Collisions, projectiles, hazards, pickups.
-    resolveEntityCollisions(this.entities, this.boss, dtSec, {
+    resolveEntityCollisions(this.entities, this.boss, dtSec, this.bounds, {
       onContactDamage: (atk, def, dmg, kx, ky, reason) => {
         applyDamageToEntity(ctx, def, dmg, atk, {
           knockX: kx,
@@ -718,16 +888,22 @@ export class PveModeState {
         });
       },
       onBossContact: (_boss, victim, dmg, kx) => {
-        applyDamageToEntity(ctx, victim, dmg, null, {
+        applyDamageToEntity(ctx, victim, dmg * this.difficultyScale.dmg, null, {
           knockX: kx,
           knockY: -220,
           stunMs: 260,
         });
       },
+      onBossHitByEntity: (atk, boss, dmg, hitX, hitY, reason) => {
+        applyDamageToBoss(ctx, boss, dmg, atk, hitX, hitY, reason === 'ram' ? 0.25 : 0.12);
+      },
     });
 
-    stepProjectiles(ctx, dtSec);
-    stepHazards(ctx, this.hazards, this.entities, dtMs);
+    const doorBroken = stepProjectiles(ctx, dtSec);
+    if (doorBroken) {
+      return;
+    }
+    stepHazards(ctx, this.hazards, this.entities, simDtMs);
     this.stepPickups(dtSec);
 
     // Boss hit by enemy? Already guarded by isHostileTeam.
@@ -737,9 +913,13 @@ export class PveModeState {
 
     // Check player defeat.
     if (!this.player.alive) {
+      this.stats.score = Math.round(this.player.score);
+      this.stats.grade = 'C';
       this.winner = this.isBossZone ? 'boss' : 'enemy';
       this.endReason = 'hp_zero';
       this.phase = 'defeat';
+      this.slowMoScale = 1;
+      this.slowMoTimerMs = 0;
       this.events.emitAudio('defeat', { volume: 0.85 });
       return;
     }
@@ -762,7 +942,7 @@ export class PveModeState {
         });
       }
 
-      if (this.zoneCleared && this.player.x >= this.bounds.worldWidth - this.bounds.wallInset - this.player.width * 0.45) {
+      if (this.zoneCleared && this.player.x >= this.bounds.worldWidth - this.bounds.wallInset - this.player.width * 0.85) {
         if (this.zoneIndex + 1 < this.stage.zones.length) {
           this.loadZone(this.zoneIndex + 1);
         } else {
@@ -804,6 +984,8 @@ export class PveModeState {
       cameraX: this.cameraX,
       cameraY: 0,
       cameraShake: this.cameraShake,
+      hitstopMs: this.hitstopMs,
+      slowMoScale: this.slowMoScale,
       worldWidth: this.bounds.worldWidth,
       worldHeight: this.bounds.worldHeight,
       groundY: this.bounds.groundY,

@@ -48,6 +48,7 @@ describe('PVP arena rules & AI opponents', () => {
       opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
       pvpArenaId: 'iron_pit',
       pvpOpponentType: 'local2p',
+      skipCountdown: true,
       seed: 55,
     });
 
@@ -87,6 +88,7 @@ describe('PVP arena rules & AI opponents', () => {
       opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!), // railgun high damage
       pvpArenaId: 'iron_pit',
       pvpOpponentType: 'local2p',
+      skipCountdown: true,
       seed: 77,
     });
 
@@ -132,6 +134,7 @@ describe('PVP arena rules & AI opponents', () => {
       opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
       pvpArenaId: 'mech_dock',
       pvpOpponentType: 'local2p',
+      skipCountdown: true,
       seed: 10,
     });
 
@@ -148,8 +151,36 @@ describe('PVP arena rules & AI opponents', () => {
     expect(snap.cameraX).toBe(0);
   });
 
-  it('ends at 90s timeout awarding higher HP%, or enters 15s sudden death on a tie', () => {
-    // Case A: Non-tied timeout -> higher HP% wins.
+  it('runs local PVP 3-2-1-FIGHT countdown when skipCountdown is false', () => {
+    const s = createGameSession();
+    const start = s.start({
+      mode: 'pvp',
+      playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+      opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
+      pvpArenaId: 'iron_pit',
+      pvpOpponentType: 'local2p',
+      seed: 42,
+    });
+    expect(start.phase).toBe('countdown');
+    expect(start.countdownValue).toBe(3);
+
+    const startX = start.entities[0]!.x;
+    const evtsAll = [...s.drainEvents().audio];
+    for (let i = 0; i < 140; i++) {
+      s.step(FIXED_DT_MS, { ...createNeutralInput(), right: true, shield: true }, createNeutralInput());
+      evtsAll.push(...s.drainEvents().audio);
+      if (s.getSnapshot().phase === 'playing') break;
+    }
+    expect(s.getSnapshot().phase).toBe('playing');
+    expect(evtsAll.some((a) => a.type === 'countdown_tick')).toBe(true);
+    expect(evtsAll.some((a) => a.type === 'countdown_go')).toBe(true);
+    // Holding shield/right during countdown must NOT trigger on countdown frames.
+    expect(s.getSnapshot().entities[0]!.x).toBe(startX);
+    expect(s.getSnapshot().entities[0]!.shieldCharges).toBe(3);
+  });
+
+  it('ends at 90s timeout awarding higher HP%, or enters 15s sudden death when gap <= 15%', () => {
+    // Case A: Large HP lead (> 15% gap) -> immediate timeout victory.
     {
       const s = createGameSession();
       s.start({
@@ -158,23 +189,48 @@ describe('PVP arena rules & AI opponents', () => {
         opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
         pvpArenaId: 'iron_pit',
         pvpOpponentType: 'local2p',
+        skipCountdown: true,
         seed: 3,
       });
-      // P1 lands one shot on P2 then both wait until 90s ends.
+      // Land one railgun shot on P2 (> 15% HP gap).
       stepFrames(s, 1, { ...createNeutralInput(), aimAngle: 0, firePrimary: true }, createNeutralInput());
       stepFrames(s, 120, createNeutralInput(), createNeutralInput());
-      expect(s.getSnapshot().entities[1]!.hp / s.getSnapshot().entities[1]!.maxHp).toBeLessThan(
-        s.getSnapshot().entities[0]!.hp / s.getSnapshot().entities[0]!.maxHp,
-      );
+      const r1 = s.getSnapshot().entities[0]!.hp / s.getSnapshot().entities[0]!.maxHp;
+      const r2 = s.getSnapshot().entities[1]!.hp / s.getSnapshot().entities[1]!.maxHp;
+      expect(r1 - r2).toBeGreaterThan(0.15);
 
-      // Fast-forward remaining time (~90s = 5400 frames).
       const finalSnap = stepFrames(s, 5400, createNeutralInput(), createNeutralInput());
       expect(finalSnap.phase).toBe('victory');
       expect(finalSnap.winner).toBe('player');
       expect(finalSnap.endReason).toBe('timeout_hp');
     }
 
-    // Case B: Tied at 90s -> enters 15s sudden death -> second expiry with tie is draw.
+    // Case B: Small HP gap (<= 15%, e.g. one light twin_mg bullet) -> enters 15s sudden death!
+    {
+      const s = createGameSession();
+      s.start({
+        mode: 'pvp',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!), // twin_mg light damage
+        opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+        pvpArenaId: 'iron_pit',
+        pvpOpponentType: 'local2p',
+        skipCountdown: true,
+        seed: 3,
+      });
+      stepFrames(s, 1, { ...createNeutralInput(), aimAngle: 0, firePrimary: true }, createNeutralInput());
+      stepFrames(s, 120, createNeutralInput(), createNeutralInput());
+      const r1 = s.getSnapshot().entities[0]!.hp / s.getSnapshot().entities[0]!.maxHp;
+      const r2 = s.getSnapshot().entities[1]!.hp / s.getSnapshot().entities[1]!.maxHp;
+      expect(r1 - r2).toBeGreaterThan(0);
+      expect(r1 - r2).toBeLessThanOrEqual(0.15);
+
+      const at90 = stepFrames(s, 5279, createNeutralInput(), createNeutralInput());
+      expect(at90.phase).toBe('sudden_death');
+      expect(at90.suddenDeath).toBe(true);
+      expect(at90.timeRemainingMs).toBeCloseTo(PVP_RULES.suddenDeathSec * 1000, -1);
+    }
+
+    // Case C: Tied at 90s -> enters 15s sudden death -> second expiry with tie is draw.
     {
       const s = createGameSession();
       s.start({
@@ -183,15 +239,13 @@ describe('PVP arena rules & AI opponents', () => {
         opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[0]!),
         pvpArenaId: 'iron_pit',
         pvpOpponentType: 'local2p',
+        skipCountdown: true,
         seed: 3,
       });
-      // Exactly 90 seconds = 5400 fixed frames.
       const at90 = stepFrames(s, 5400, createNeutralInput(), createNeutralInput());
       expect(at90.phase).toBe('sudden_death');
       expect(at90.suddenDeath).toBe(true);
-      expect(at90.timeRemainingMs).toBeCloseTo(PVP_RULES.suddenDeathSec * 1000, -1);
 
-      // Finish 15s sudden death still tied -> draw.
       const at105 = stepFrames(s, 910, createNeutralInput(), createNeutralInput());
       expect(at105.phase).toBe('draw');
       expect(at105.winner).toBe('draw');
@@ -199,7 +253,64 @@ describe('PVP arena rules & AI opponents', () => {
     }
   });
 
-  it('runs all 3 AI difficulties cleanly with active combat, movement, and shielding', () => {
+  it('supports BO3 rounds and tracks local 2P stats & victory fanfare when P2 wins', () => {
+    const s = createGameSession();
+    s.start({
+      mode: 'pvp',
+      playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
+      opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      pvpArenaId: 'iron_pit',
+      pvpOpponentType: 'local2p',
+      pvpBestOf: 3,
+      skipCountdown: true,
+      seed: 88,
+    });
+    expect(s.getSnapshot().bestOf).toBe(3);
+    expect(s.getSnapshot().roundNumber).toBe(1);
+
+    // P2 pops shield and shoots P1 until P2 wins both rounds (BO3).
+    const audioAll: string[] = [];
+    for (let i = 0; i < 2000; i++) {
+      if (s.isFinished()) break;
+      const snap = s.getSnapshot();
+      const p1 = snap.entities[0]!;
+      const p2 = snap.entities[1]!;
+      const aim = Math.atan2(p1.y - p2.y, p1.x - p2.x);
+      s.step(
+        FIXED_DT_MS,
+        createNeutralInput(),
+        { ...createNeutralInput(), aimAngle: aim, firePrimary: true, shield: i === 5 },
+      );
+      for (const a of s.drainEvents().audio) audioAll.push(a.type);
+    }
+
+    const endSnap = s.getSnapshot();
+    expect(endSnap.winner).toBe('p2');
+    expect(endSnap.p2RoundsWon).toBe(2);
+    expect(endSnap.roundNumber).toBe(2);
+    expect(endSnap.stats.p2DamageDealt ?? 0).toBeGreaterThan(200);
+    expect(endSnap.stats.p2ShieldsUsed ?? 0).toBeGreaterThanOrEqual(1);
+    expect(audioAll).toContain('victory');
+  });
+
+  it('runs all 3 AI difficulties with reaction delay on Easy and active combat across difficulties', () => {
+    // Easy AI must NOT trigger shield on frame 1 when a projectile spawns toward it.
+    {
+      const sEasy = createGameSession();
+      sEasy.start({
+        mode: 'pvp',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+        opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
+        pvpArenaId: 'iron_pit',
+        pvpOpponentType: 'ai',
+        aiDifficulty: 'easy',
+        skipCountdown: true,
+        seed: 77,
+      });
+      stepFrames(sEasy, 2, { ...createNeutralInput(), aimAngle: 0, firePrimary: true });
+      expect(sEasy.getSnapshot().entities[1]!.flags.shielding).toBe(false);
+    }
+
     const difficulties: AiDifficulty[] = ['easy', 'normal', 'hard'];
     for (const diff of difficulties) {
       const s = createGameSession();
@@ -210,6 +321,7 @@ describe('PVP arena rules & AI opponents', () => {
         pvpArenaId: 'gear_furnace',
         pvpOpponentType: 'ai',
         aiDifficulty: diff,
+        skipCountdown: true,
         seed: 2025,
       });
 
@@ -249,6 +361,7 @@ describe('PVP arena rules & AI opponents', () => {
       opponentBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[1]!),
       pvpArenaId: 'iron_pit',
       pvpOpponentType: 'local2p',
+      skipCountdown: true,
       seed: 11,
     });
     const t0 = s.step(FIXED_DT_MS, createNeutralInput()).tick;

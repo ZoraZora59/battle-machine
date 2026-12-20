@@ -9,7 +9,8 @@ export interface InputManagerOptions {
   onTogglePause?: () => void;
   onQuickRestart?: () => void;
   onToggleMute?: () => void;
-  onFirstGesture?: () => void;
+  onFirstGesture?: () => boolean | Promise<boolean | void> | void;
+  onNeutralize?: () => void;
 }
 
 export interface PlayerAimReference {
@@ -29,26 +30,58 @@ function hasOpenModalDialog(): boolean {
   return Boolean(document.querySelector('dialog[open]'));
 }
 
+function isPauseDialogOpen(): boolean {
+  const dlg = document.getElementById('pause-dialog') as HTMLDialogElement | null;
+  return Boolean(dlg?.open);
+}
+
+function isResultDialogOpen(): boolean {
+  const dlg = document.getElementById('result-dialog') as HTMLDialogElement | null;
+  return Boolean(dlg?.open);
+}
+
+const MOUSE_MOVE_DEADZONE_PX = 6;
+
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly options: InputManagerOptions;
   private battleCanvas: HTMLCanvasElement | null = null;
   private attached = false;
   private battleActive = false;
+  private resultActive = false;
   private local2P = false;
+  private gestureListenersActive = false;
 
   private mouseLeftDown = false;
   private mouseRightDown = false;
   private pointerActive = false;
   private mouseLogicalX = LOGICAL_WIDTH * 0.5;
   private mouseLogicalY = LOGICAL_HEIGHT * 0.5;
+  private lastClientX: number | null = null;
+  private lastClientY: number | null = null;
+
+  private lastGamepadPausePressed = false;
 
   private readonly boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
   private readonly boundKeyUp = (e: KeyboardEvent) => this.handleKeyUp(e);
-  private readonly boundBlur = () => this.reset();
+  private readonly boundBlur = () => {
+    this.reset();
+    this.options.onNeutralize?.();
+  };
+  private readonly boundVisibilityChange = () => {
+    if (document.hidden) {
+      this.reset();
+      this.options.onNeutralize?.();
+    }
+  };
   private readonly boundPointerDown = (e: PointerEvent) => this.handlePointerDown(e);
   private readonly boundPointerMove = (e: PointerEvent) => this.handlePointerMove(e);
   private readonly boundPointerUp = (e: PointerEvent) => this.handlePointerUp(e);
+  private readonly boundPointerCancel = () => {
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.options.onNeutralize?.();
+  };
   private readonly boundPointerLeave = () => {
     this.mouseLeftDown = false;
     this.mouseRightDown = false;
@@ -59,7 +92,18 @@ export class InputManager {
     }
   };
   private readonly boundGlobalGesture = () => {
-    this.options.onFirstGesture?.();
+    const res = this.options.onFirstGesture?.();
+    if (res && typeof (res as Promise<boolean | void>).then === 'function') {
+      void (res as Promise<boolean | void>)
+        .then((ok) => {
+          if (ok !== false) this.removeGestureListeners();
+        })
+        .catch(() => {
+          this.removeGestureListeners();
+        });
+    } else if (res !== false) {
+      this.removeGestureListeners();
+    }
   };
 
   constructor(options: InputManagerOptions = {}) {
@@ -79,11 +123,24 @@ export class InputManager {
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
+    document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    this.gestureListenersActive = true;
     window.addEventListener('pointerdown', this.boundGlobalGesture, { passive: true });
     window.addEventListener('keydown', this.boundGlobalGesture, { passive: true });
     if (this.battleCanvas) {
       this.attachCanvas(this.battleCanvas);
     }
+  }
+
+  disarmFirstGesture(): void {
+    this.removeGestureListeners();
+  }
+
+  private removeGestureListeners(): void {
+    if (!this.gestureListenersActive) return;
+    this.gestureListenersActive = false;
+    window.removeEventListener('pointerdown', this.boundGlobalGesture);
+    window.removeEventListener('keydown', this.boundGlobalGesture);
   }
 
   setBattleCanvas(canvas: HTMLCanvasElement | null): void {
@@ -95,13 +152,16 @@ export class InputManager {
     }
   }
 
-  setMode(opts: { battleActive: boolean; local2P: boolean }): void {
+  setMode(opts: { battleActive: boolean; local2P: boolean; resultActive?: boolean }): void {
     this.battleActive = opts.battleActive;
+    this.resultActive = Boolean(opts.resultActive);
     this.local2P = opts.local2P;
     if (!opts.battleActive) {
       this.mouseLeftDown = false;
       this.mouseRightDown = false;
       this.pointerActive = false;
+      this.lastClientX = null;
+      this.lastClientY = null;
     }
   }
 
@@ -109,6 +169,8 @@ export class InputManager {
     this.keys.clear();
     this.mouseLeftDown = false;
     this.mouseRightDown = false;
+    this.lastClientX = null;
+    this.lastClientY = null;
   }
 
   detach(): void {
@@ -117,10 +179,42 @@ export class InputManager {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
-    window.removeEventListener('pointerdown', this.boundGlobalGesture);
-    window.removeEventListener('keydown', this.boundGlobalGesture);
+    document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    this.removeGestureListeners();
     this.detachCanvas();
     this.reset();
+  }
+
+  private applyGamepad(gp: Gamepad, target: InputState, facing: 1 | -1): boolean {
+    const deadzone = 0.25;
+    const ax = gp.axes[0] ?? 0;
+    const ay = gp.axes[1] ?? 0;
+    const dLeft = Boolean(gp.buttons[14]?.pressed);
+    const dRight = Boolean(gp.buttons[15]?.pressed);
+    const dUp = Boolean(gp.buttons[12]?.pressed);
+    const dDown = Boolean(gp.buttons[13]?.pressed);
+
+    if (ax < -deadzone || dLeft) target.left = true;
+    if (ax > deadzone || dRight) target.right = true;
+    if (ay < -deadzone || dUp) target.up = true;
+    if (ay > deadzone || dDown) target.down = true;
+    if (gp.buttons[0]?.pressed || gp.buttons[4]?.pressed) target.jump = true;
+    if (gp.buttons[2]?.pressed || gp.buttons[7]?.pressed) target.firePrimary = true;
+    if (gp.buttons[1]?.pressed || gp.buttons[6]?.pressed) target.fireSecondary = true;
+    if (gp.buttons[3]?.pressed || gp.buttons[5]?.pressed) target.shield = true;
+    if (gp.buttons[8]?.pressed) target.interact = true;
+
+    const rx = gp.axes[2] ?? 0;
+    const ry = gp.axes[3] ?? 0;
+    if (Math.hypot(rx, ry) > 0.3) {
+      target.aimAngle = Math.atan2(ry, rx);
+      return true;
+    }
+    if (target.up && !target.left && !target.right) {
+      target.aimAngle = facing >= 0 ? -Math.PI / 3 : (-2 * Math.PI) / 3;
+      return true;
+    }
+    return false;
   }
 
   sample(p1Ref?: PlayerAimReference, p2Facing: 1 | -1 = -1): { p1: InputState; p2: InputState } {
@@ -136,9 +230,9 @@ export class InputManager {
     p1.up = this.keys.has('KeyW');
     p1.down = this.keys.has('KeyS');
     p1.jump = this.keys.has('KeyW') || this.keys.has('Space');
-    p1.firePrimary = this.keys.has('KeyJ') || this.mouseLeftDown;
-    p1.fireSecondary = this.keys.has('KeyK') || this.mouseRightDown;
-    p1.shield = this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    p1.firePrimary = this.keys.has('KeyJ') || (!this.local2P && this.mouseLeftDown);
+    p1.fireSecondary = this.keys.has('KeyK') || (!this.local2P && this.mouseRightDown);
+    p1.shield = this.keys.has('KeyL') || this.keys.has('ShiftLeft') || (!this.local2P && this.keys.has('ShiftRight'));
     p1.interact = this.keys.has('KeyE');
 
     const baseFacing = p1Ref?.facing ?? 1;
@@ -169,11 +263,13 @@ export class InputManager {
       p2.right = this.keys.has('ArrowRight');
       p2.up = this.keys.has('ArrowUp');
       p2.down = this.keys.has('ArrowDown');
-      p2.jump = this.keys.has('ArrowUp');
+      p2.jump = this.keys.has('ArrowUp') || this.keys.has('Numpad0') || this.keys.has('Period');
       p2.firePrimary = this.keys.has('KeyN') || this.keys.has('Numpad1');
       p2.fireSecondary = this.keys.has('KeyM') || this.keys.has('Numpad2');
       p2.shield = this.keys.has('Comma') || this.keys.has('Numpad3');
-      if (p2.up && p2.right) {
+      if (p2.up && !p2.left && !p2.right) {
+        p2.aimAngle = p2Facing >= 0 ? -Math.PI / 3 : (-2 * Math.PI) / 3;
+      } else if (p2.up && p2.right) {
         p2.aimAngle = -Math.PI / 5;
       } else if (p2.up && p2.left) {
         p2.aimAngle = (-4 * Math.PI) / 5;
@@ -186,6 +282,24 @@ export class InputManager {
       }
     }
 
+    // Basic Gamepad support (pad 0 -> P1, pad 1 -> P2 in local 2P)
+    const gamepads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    const connected = Array.from(gamepads).filter((g): g is Gamepad => Boolean(g && g.connected));
+    const gp0 = connected[0];
+    if (gp0) {
+      const startPressed = Boolean(gp0.buttons[9]?.pressed);
+      if (startPressed && !this.lastGamepadPausePressed) {
+        this.options.onTogglePause?.();
+      }
+      this.lastGamepadPausePressed = startPressed;
+      this.applyGamepad(gp0, p1, baseFacing);
+    } else {
+      this.lastGamepadPausePressed = false;
+    }
+    if (this.local2P && connected[1]) {
+      this.applyGamepad(connected[1], p2, p2Facing);
+    }
+
     return { p1, p2 };
   }
 
@@ -193,6 +307,7 @@ export class InputManager {
     canvas.addEventListener('pointerdown', this.boundPointerDown);
     window.addEventListener('pointermove', this.boundPointerMove);
     window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerCancel);
     canvas.addEventListener('pointerleave', this.boundPointerLeave);
     canvas.addEventListener('contextmenu', this.boundContextMenu);
   }
@@ -202,6 +317,7 @@ export class InputManager {
     this.battleCanvas.removeEventListener('pointerdown', this.boundPointerDown);
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerCancel);
     this.battleCanvas.removeEventListener('pointerleave', this.boundPointerLeave);
     this.battleCanvas.removeEventListener('contextmenu', this.boundContextMenu);
   }
@@ -215,8 +331,10 @@ export class InputManager {
   }
 
   private handlePointerDown(e: PointerEvent): void {
-    if (!this.battleActive || hasOpenModalDialog()) return;
+    if (!this.battleActive || hasOpenModalDialog() || this.local2P) return;
     this.updateMouseCoords(e);
+    this.lastClientX = e.clientX;
+    this.lastClientY = e.clientY;
     this.pointerActive = true;
     if (e.button === 0) {
       this.mouseLeftDown = true;
@@ -226,17 +344,24 @@ export class InputManager {
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    if (!this.battleActive || !this.battleCanvas) return;
+    if (!this.battleActive || !this.battleCanvas || this.local2P) return;
     this.updateMouseCoords(e);
     const rect = this.battleCanvas.getBoundingClientRect();
-    if (
+    const inside =
       e.clientX >= rect.left &&
       e.clientX <= rect.right &&
       e.clientY >= rect.top &&
-      e.clientY <= rect.bottom
-    ) {
-      this.pointerActive = true;
+      e.clientY <= rect.bottom;
+    if (!inside) return;
+
+    if (this.lastClientX !== null && this.lastClientY !== null) {
+      if (Math.hypot(e.clientX - this.lastClientX, e.clientY - this.lastClientY) < MOUSE_MOVE_DEADZONE_PX) {
+        return;
+      }
     }
+    this.lastClientX = e.clientX;
+    this.lastClientY = e.clientY;
+    this.pointerActive = true;
   }
 
   private handlePointerUp(e: PointerEvent): void {
@@ -248,6 +373,7 @@ export class InputManager {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isEditableElement(e.target)) {
       return;
     }
@@ -265,8 +391,17 @@ export class InputManager {
     }
 
     if (hasOpenModalDialog()) {
-      if (!e.repeat && code === 'KeyR' && this.battleActive) {
-        this.options.onQuickRestart?.();
+      if (!e.repeat) {
+        if (code === 'KeyP' && isPauseDialogOpen() && this.battleActive) {
+          e.preventDefault();
+          this.options.onTogglePause?.();
+          return;
+        }
+        if (code === 'KeyR' && (this.battleActive || this.resultActive || isResultDialogOpen())) {
+          e.preventDefault();
+          this.options.onQuickRestart?.();
+          return;
+        }
       }
       return;
     }
@@ -277,7 +412,7 @@ export class InputManager {
         this.options.onTogglePause?.();
         return;
       }
-      if (this.battleActive && code === 'KeyR') {
+      if ((this.battleActive || this.resultActive) && code === 'KeyR') {
         e.preventDefault();
         this.options.onQuickRestart?.();
         return;
@@ -289,16 +424,11 @@ export class InputManager {
     }
 
     if (
-      code === 'KeyJ' ||
-      code === 'KeyK' ||
-      code === 'KeyW' ||
-      code === 'KeyA' ||
-      code === 'KeyS' ||
-      code === 'KeyD'
+      !this.mouseLeftDown &&
+      !this.mouseRightDown &&
+      (code === 'KeyJ' || code === 'KeyK')
     ) {
-      if (!this.mouseLeftDown && !this.mouseRightDown && (code === 'KeyJ' || code === 'KeyK')) {
-        this.pointerActive = false;
-      }
+      this.pointerActive = false;
     }
 
     this.keys.add(code);
