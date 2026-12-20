@@ -1,5 +1,4 @@
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RoomManager } from './roomManager';
 
@@ -122,26 +121,4 @@ export function createBattleServer(host = HOST, port = PORT): Promise<BattleServ
       });
     });
   });
-}
-
-const isMain =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  pathToFileURL(process.argv[1]!).href === import.meta.url;
-
-if (isMain) {
-  createBattleServer(HOST, PORT)
-    .then((handle) => {
-      console.log(`[battle-machine-ws] listening on http://${HOST}:${handle.port} (ws path /ws)`);
-      const shutdown = () => {
-        void handle.close().finally(() => process.exit(0));
-      };
-      process.on('SIGINT', shutdown);
-      process.on('SIGTERM', shutdown);
-    })
-    .catch((err) => {
-      console.error('[battle-machine-ws] failed to start:', err);
-      process.exit(1);
-    });
 }
