@@ -588,17 +588,38 @@ export function tryFirePrimary(
 
   const turretY = ent.y + ent.height * 0.5 + hull.profile.turretOffsetY * 0.65;
 
-  // Determine firing angle.
+  // Determine firing angle & ballistic speed (Mortar solves high-arc loft; Howitzer shoots flat & fast).
   let angle = Number.isFinite(input.aimAngle) ? input.aimAngle : ent.facing === 1 ? 0 : Math.PI;
-  // Siege mortar uses gentle distance-based parabolic loft when aimed flat so close targets stay hittable.
-  if (primary.id === 'primary_mortar' && Math.abs(Math.sin(angle)) < 0.36) {
-    const dir = Math.cos(angle) >= 0 ? 1 : -1;
-    let lift = 0.16;
+  let computedMortarSpeed: number | null = null;
+  let muzzleX = ent.x + Math.cos(angle) * profile.muzzleLength;
+  let muzzleY = turretY + Math.sin(angle) * profile.muzzleLength;
+
+  if (primary.id === 'primary_mortar') {
+    const g = GRAVITY * profile.gravityScale;
+    const rawDir: 1 | -1 = Math.cos(angle) >= 0 ? 1 : -1;
     if (input.aimX !== undefined && Number.isFinite(input.aimX)) {
-      const aimDist = Math.hypot(input.aimX - ent.x, (input.aimY ?? turretY) - turretY);
-      lift = clamp((aimDist - 120) / 720, 0.04, 0.36);
+      const dir: 1 | -1 =
+        Math.abs(input.aimX - ent.x) > 8 ? (input.aimX >= ent.x ? 1 : -1) : rawDir;
+      const approxAngle = dir === 1 ? -0.95 : Math.PI + 0.95;
+      muzzleX = ent.x + Math.cos(approxAngle) * profile.muzzleLength;
+      muzzleY = turretY + Math.sin(approxAngle) * profile.muzzleLength;
+      const dx = dir * clamp(Math.abs(input.aimX - ent.x), 95, 740);
+      const targetY = clamp(input.aimY ?? ent.y + ent.height, 140, ctx.bounds.groundY);
+      const flightTime = clamp(0.64 + Math.abs(dx) / 1350, 0.68, 1.18);
+      const vx = dx / flightTime;
+      const vy = clamp(
+        (targetY - muzzleY - 0.5 * g * flightTime * flightTime) / flightTime,
+        -1220,
+        -520,
+      );
+      angle = Math.atan2(vy, vx);
+      computedMortarSpeed = Math.hypot(vx, vy);
+    } else if (Math.sin(angle) > -0.58) {
+      // Pure keyboard flat aim auto-elevates to classic ~53° high-arc siege mortar loft.
+      angle = rawDir === 1 ? -0.92 : Math.PI + 0.92;
+      muzzleX = ent.x + Math.cos(angle) * profile.muzzleLength;
+      muzzleY = turretY + Math.sin(angle) * profile.muzzleLength;
     }
-    angle = dir === 1 ? -lift : Math.PI + lift;
   }
 
   ent.aimAngle = angle;
@@ -606,8 +627,10 @@ export function tryFirePrimary(
     ent.facing = Math.cos(angle) >= 0 ? 1 : -1;
   }
 
-  const muzzleX = ent.x + Math.cos(angle) * profile.muzzleLength;
-  const muzzleY = turretY + Math.sin(angle) * profile.muzzleLength;
+  if (primary.id !== 'primary_mortar') {
+    muzzleX = ent.x + Math.cos(angle) * profile.muzzleLength;
+    muzzleY = turretY + Math.sin(angle) * profile.muzzleLength;
+  }
 
   // Read upgraded burstCount & spreadDeg from stats (not static profile!).
   const burstCount = ent.stats.burstCount;
@@ -629,7 +652,8 @@ export function tryFirePrimary(
   for (let i = 0; i < burstCount; i++) {
     const jitter = (ctx.rng() - 0.5) * 2 * spreadRad;
     const shotAngle = angle + jitter;
-    const speed = ent.stats.projectileSpeed * (burstCount > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
+    const baseSpeed = computedMortarSpeed ?? ent.stats.projectileSpeed;
+    const speed = baseSpeed * (burstCount > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
     const offsetPerp = burstCount > 1 ? (i - (burstCount - 1) / 2) * 7 : 0;
     const px = muzzleX - Math.sin(angle) * offsetPerp;
     const py = muzzleY + Math.cos(angle) * offsetPerp;
@@ -657,7 +681,7 @@ export function tryFirePrimary(
         profile.projectileKind === 'rail'
           ? 1400
           : profile.projectileKind === 'mortar'
-            ? 3200
+            ? 4200
             : profile.projectileKind === 'shell'
               ? 2400
               : 1800,
@@ -671,12 +695,19 @@ export function tryFirePrimary(
           ? 0.45
           : profile.projectileKind === 'rail'
             ? 0.55
-            : profile.projectileKind === 'plasma'
-              ? 0.2
-              : mortarConcuss
-                ? 0.35
-                : 0,
-      knockback: profile.projectileKind === 'shell' || profile.projectileKind === 'mortar' ? 160 : 85,
+            : mortarConcuss
+              ? 0.4
+              : primary.id === 'primary_howitzer'
+                ? 0.15
+                : profile.projectileKind === 'plasma'
+                  ? 0.2
+                  : 0,
+      knockback:
+        profile.projectileKind === 'shell'
+          ? 220
+          : profile.projectileKind === 'mortar'
+            ? 175
+            : 85,
       pullForce: 0,
       empShieldDrainMs: railSuperEmp
         ? 720
@@ -693,7 +724,7 @@ export function tryFirePrimary(
       ...(primary.id === 'primary_howitzer' && primaryM1 ? { splitKind: 'howitzer_frag' as const } : {}),
       ...(primary.id === 'primary_mortar' && primaryM1 ? { splitKind: 'mortar_cluster' as const } : {}),
       ...(howitzerThermo ? { igniteOnBlast: true, blastBurnDps: 18 } : {}),
-      ...(mortarConcuss ? { concussionStunMs: 380 } : railSuperEmp ? { concussionStunMs: 220 } : {}),
+      ...(mortarConcuss ? { concussionStunMs: 420 } : railSuperEmp ? { concussionStunMs: 220 } : {}),
       ...(primary.id === 'primary_railgun' && primaryM1
         ? { chainLightningDamage: ent.stats.primaryDamage * dmgScale * 0.45 }
         : {}),
@@ -721,8 +752,10 @@ export function tryFirePrimary(
       durationMs: railSuperEmp ? 180 : 140,
     });
     ctx.requestCameraShake(railSuperEmp ? 7 : 5);
-  } else if (profile.projectileKind === 'shell' || profile.projectileKind === 'mortar') {
-    ctx.requestCameraShake(3.5);
+  } else if (profile.projectileKind === 'mortar') {
+    ctx.requestCameraShake(5.5);
+  } else if (profile.projectileKind === 'shell') {
+    ctx.requestCameraShake(4);
   }
   ctx.events.emitAudio(getPrimaryFireAudio(primary.id), { volume: 0.68 });
   return true;
@@ -980,8 +1013,7 @@ function tryApplyFlamerHit(
   burnDps: number,
   onHit: () => void,
 ): void {
-  if (!source) {
-    onHit();
+  if (!source || !source.alive) {
     return;
   }
   const cd = source.meleeHitCooldowns.get(targetId) ?? 0;
@@ -2108,46 +2140,59 @@ function spawnSubmunitions(
   proj: RuntimeProjectile,
   x: number,
   y: number,
+  excludeTargetId?: string,
 ): void {
   if (proj.isSubmunition || !proj.splitKind) return;
   if (proj.splitKind === 'howitzer_frag') {
-    const offsets = [-180, 180];
-    for (const vx of offsets) {
+    // Directional forward fan of 3 high-velocity AP shrapnel flechettes sweeping behind the target.
+    const baseAngle = Math.atan2(proj.vy, proj.vx);
+    const fanAngles = [-0.24, 0, 0.24];
+    const fragSpeed = 760;
+    for (const offset of fanAngles) {
+      const a = baseAngle + offset;
       ctx.projectiles.push({
         id: ctx.nextProjectileId(),
         ownerId: proj.ownerId,
         sourceRefId: proj.sourceRefId,
         team: proj.team,
         ownerTeam: proj.ownerTeam,
-        kind: 'shell',
+        kind: 'bullet',
         x,
-        y: y - 10,
+        y,
         prevX: x,
-        prevY: y - 10,
-        vx: vx + (ctx.rng() - 0.5) * 40,
-        vy: -285 - ctx.rng() * 45,
-        radius: 5.5,
-        angle: -Math.PI * 0.5,
-        damage: proj.damage * 0.35,
-        blastRadius: 36,
+        prevY: y,
+        vx: Math.cos(a) * fragSpeed,
+        vy: Math.sin(a) * fragSpeed,
+        radius: 4.5,
+        angle: a,
+        damage: proj.damage * 0.28,
+        blastRadius: 0,
         color: '#ffba42',
         ageMs: 0,
-        maxLifeMs: 1100,
+        maxLifeMs: 380,
         piercing: false,
-        gravityScale: 0.88,
-        trail: [{ x, y: y - 10 }],
-        hitIds: new Set<string>(),
-        armorBypass: proj.armorBypass,
-        knockback: 90,
+        gravityScale: 0.12,
+        trail: [{ x, y }],
+        hitIds: excludeTargetId ? new Set<string>([excludeTargetId]) : new Set<string>(),
+        armorBypass: Math.max(proj.armorBypass, 0.25),
+        knockback: 80,
         pullForce: 0,
         isSubmunition: true,
         igniteOnBlast: proj.igniteOnBlast,
         blastBurnDps: proj.blastBurnDps,
       });
     }
+    ctx.events.emitVfx('spark', x, y, {
+      angle: baseAngle,
+      radius: 26,
+      color: '#ffba42',
+      intensity: 1.1,
+    });
   } else if (proj.splitKind === 'mortar_cluster') {
-    const spreads = [-210, 0, 210];
-    for (const vx of spreads) {
+    // Airburst drops 3 diving cluster bomblets fanning down over the target zone.
+    const spreadVx = [proj.vx * 0.65 - 65, proj.vx, proj.vx * 1.35 + 65];
+    const baseVy = Math.max(120, proj.vy + 130);
+    for (const vx of spreadVx) {
       ctx.projectiles.push({
         id: ctx.nextProjectileId(),
         ownerId: proj.ownerId,
@@ -2156,24 +2201,24 @@ function spawnSubmunitions(
         ownerTeam: proj.ownerTeam,
         kind: 'mortar',
         x,
-        y: y - 12,
+        y,
         prevX: x,
-        prevY: y - 12,
-        vx: vx + (ctx.rng() - 0.5) * 30,
-        vy: vx === 0 ? -360 : -295,
-        radius: 6,
-        angle: -Math.PI * 0.5,
-        damage: proj.damage * 0.4,
-        blastRadius: 48,
-        color: '#ff9038',
+        prevY: y,
+        vx,
+        vy: baseVy,
+        radius: 6.5,
+        angle: Math.atan2(baseVy, vx),
+        damage: proj.damage * 0.52,
+        blastRadius: 68,
+        color: '#ff7034',
         ageMs: 0,
-        maxLifeMs: 1350,
+        maxLifeMs: 2200,
         piercing: false,
-        gravityScale: 1.0,
-        trail: [{ x, y: y - 12 }],
+        gravityScale: 1.35,
+        trail: [{ x, y }],
         hitIds: new Set<string>(),
         armorBypass: proj.armorBypass,
-        knockback: 110,
+        knockback: 130,
         pullForce: 0,
         isSubmunition: true,
         concussionStunMs: proj.concussionStunMs,
@@ -2182,7 +2227,13 @@ function spawnSubmunitions(
   }
 }
 
-function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y: number): void {
+function triggerBlast(
+  ctx: CombatContext,
+  proj: RuntimeProjectile,
+  x: number,
+  y: number,
+  excludeTargetId?: string,
+): void {
   const radius = proj.blastRadius;
   const source = ctx.entities.find((e) => e.id === proj.ownerId) ?? null;
   ctx.events.emitVfx('explosion', x, y, {
@@ -2218,7 +2269,12 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
       applyDamageToEntity(ctx, target, proj.damage * falloff, source, {
         armorBypass: proj.armorBypass,
         knockX: dir * proj.knockback * falloff,
-        knockY: proj.concussionStunMs ? -220 * falloff : -120 * falloff,
+        knockY:
+          proj.kind === 'mortar'
+            ? -260 * falloff
+            : proj.concussionStunMs
+              ? -220 * falloff
+              : -120 * falloff,
         stunMs: proj.concussionStunMs,
       });
       if (proj.igniteOnBlast && !target.flags.shielding) {
@@ -2265,8 +2321,8 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
     damagePropsAndScaffoldsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
   }
 
-  // Spawn Howitzer Lv.3 frag or Mortar Lv.3 cluster submunitions (non-recursive).
-  spawnSubmunitions(ctx, proj, x, y);
+  // Spawn Howitzer Lv.3 directional frag or Mortar Lv.3 fallback cluster submunitions (non-recursive).
+  spawnSubmunitions(ctx, proj, x, y, excludeTargetId);
 }
 
 function projectileHitsRect(
@@ -2304,12 +2360,38 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       continue;
     }
 
+    const prevVy = proj.vy;
     proj.prevX = proj.x;
     proj.prevY = proj.y;
     proj.vy += GRAVITY * proj.gravityScale * dtSec;
     proj.x += proj.vx * dtSec;
     proj.y += proj.vy * dtSec;
     proj.angle = Math.atan2(proj.vy, proj.vx);
+
+    // Mortar Lv.3 airburst: split into 3 diving cluster bomblets right at trajectory apex.
+    if (
+      proj.splitKind === 'mortar_cluster' &&
+      !proj.isSubmunition &&
+      prevVy < 0 &&
+      proj.vy >= 0
+    ) {
+      ctx.events.emitVfx('explosion', proj.x, proj.y, {
+        radius: 44,
+        color: '#ff7034',
+        secondaryColor: '#fff08a',
+        intensity: 1.05,
+      });
+      ctx.events.emitVfx('hit_text', proj.x, proj.y - 16, {
+        text: 'AIRBURST!',
+        color: '#ffbd59',
+        intensity: 1.0,
+      });
+      ctx.events.emitAudio('explosion_sm', { volume: 0.65, pitch: 1.12 });
+      spawnSubmunitions(ctx, proj, proj.x, proj.y);
+      const airIdx = ctx.projectiles.indexOf(proj);
+      if (airIdx >= 0) ctx.projectiles.splice(airIdx, 1);
+      continue;
+    }
 
     const stepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
     const useSweep = proj.kind === 'rail' || stepDist > proj.radius * 1.5;
@@ -2322,8 +2404,9 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     const source = ctx.entities.find((e) => e.id === proj.ownerId) ?? null;
     let shouldRemove = false;
 
-    // Out of horizontal world bounds.
-    if (proj.x < -80 || proj.x > ctx.bounds.worldWidth + 80 || proj.y < -260) {
+    // Out of horizontal world bounds (allow high-arc mortar rounds to soar well above viewport).
+    const minTopY = proj.kind === 'mortar' ? -950 : -260;
+    if (proj.x < -80 || proj.x > ctx.bounds.worldWidth + 80 || proj.y < minTopY) {
       const removeIdx = ctx.projectiles.indexOf(proj);
       if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
@@ -2428,6 +2511,15 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         for (const prop of ctx.props) {
           if (!prop.alive || proj.ownerId === prop.id) continue;
           if (proj.kind !== 'flame' && proj.hitIds.has(prop.id)) continue;
+          // Rising mortar shells clear low sandbag barricades cleanly (true indirect fire!).
+          if (
+            proj.kind === 'mortar' &&
+            !proj.isSubmunition &&
+            proj.vy < 0 &&
+            prop.kind === 'barricade'
+          ) {
+            continue;
+          }
           // Bunkers ignore allied enemy/boss projectiles; barricades & barrels react to both sides.
           if (
             (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') &&
@@ -2653,10 +2745,11 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         }
 
         const dir = proj.vx >= 0 ? 1 : -1;
-        applyDamageToEntity(ctx, target, proj.damage, source, {
+        const directDmgMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
+        applyDamageToEntity(ctx, target, proj.damage * directDmgMult, source, {
           armorBypass: proj.armorBypass,
           knockX: dir * proj.knockback,
-          knockY: proj.kind === 'shell' || proj.kind === 'mortar' ? -130 : -45,
+          knockY: proj.kind === 'mortar' ? -220 : proj.kind === 'shell' ? -110 : -45,
           stunMs: proj.concussionStunMs,
         });
 
@@ -2689,7 +2782,7 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         }
 
         if (proj.blastRadius >= 32) {
-          triggerBlast(ctx, proj, hitX, hitY);
+          triggerBlast(ctx, proj, hitX, hitY, target.id);
         }
 
         // Plasma Lv.3: bounce off first enemy hit toward nearby foe or reflect back.
@@ -2788,7 +2881,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           shouldRemove = true;
         } else {
           proj.hitIds.add(ctx.boss.id);
-          applyDamageToBoss(ctx, ctx.boss, proj.damage, source, hitX, hitY, proj.armorBypass);
+          const bossDirectMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
+          applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult, source, hitX, hitY, proj.armorBypass);
           if (proj.overheatedShot && proj.burnDps) {
             ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 1200);
             ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.burnDps);
@@ -2813,7 +2907,7 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             });
           }
           if (proj.blastRadius >= 32) {
-            triggerBlast(ctx, proj, hitX, hitY);
+            triggerBlast(ctx, proj, hitX, hitY, ctx.boss.id);
           }
           if (!proj.piercing) {
             shouldRemove = true;

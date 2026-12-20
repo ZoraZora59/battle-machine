@@ -25,6 +25,7 @@ import {
   drawGroundDeck,
   drawHazard,
   drawJumpPads,
+  drawMortarImpactMarker,
   drawPickup,
   drawPlatform,
   drawProjectile,
@@ -532,6 +533,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
         }
       }
 
+      // Mortar ground impact warning reticles & high-arc apex arrows
+      for (const proj of snapshot.projectiles) {
+        if (proj.kind === 'mortar') {
+          drawMortarImpactMarker(ctx, proj, snapshot.groundY, battleTimeSec);
+        }
+      }
+
       // Projectiles
       for (const proj of snapshot.projectiles) {
         drawProjectile(ctx, proj, battleTimeSec, paused);
@@ -621,6 +629,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
       const firePulse = options?.fireDemo ? Math.max(0, Math.sin(timeSec * 14)) : 0;
       const recoil = options?.fireDemo ? firePulse * 9 : 0;
       const meleeDemo = Boolean(options?.meleeDemo);
+      const previewElev = blueprint.primaryId === 'primary_mortar' ? -0.62 : -0.04;
+      const previewSway = Math.sin(timeSec * 1.8) * 0.08;
 
       drawVehicle(ctx, {
         blueprint,
@@ -630,7 +640,10 @@ export function createCanvasRenderer(): CanvasRendererLike {
         facing,
         wheelAngle: timeSec * (meleeDemo ? 3.2 : 0.9),
         legPhase: timeSec * (meleeDemo ? 6.5 : 2.2),
-        aimAngle: facing === 1 ? -0.04 + Math.sin(timeSec * 1.8) * 0.08 : Math.PI + 0.04,
+        aimAngle:
+          facing === 1
+            ? previewElev + previewSway
+            : Math.PI - (previewElev + previewSway),
         recoilOffset: recoil,
         muzzleFlash: firePulse > 0.35 ? firePulse : 0,
         meleeActive: meleeDemo,

@@ -166,7 +166,7 @@ export function createEnemyEntity(
     guardTimerMs: archetype === 'shield_bruiser' ? 1200 : 0,
     guardCooldownMs: archetype === 'shield_bruiser' ? 2200 : 0,
     firePauseTimerMs: 500 + (x % 600),
-    damageScale: damageScale * 0.52,
+    damageScale: damageScale * (archetype === 'mortar_buggy' ? 0.42 : 0.48),
     preferredRangeMin: cfg.preferredRangeMin,
     preferredRangeMax: cfg.preferredRangeMax,
     aggression: cfg.aggression,
@@ -426,9 +426,11 @@ export function computeEnemyInput(
       }
       break;
     case 'mortar_buggy':
-      if (canShoot && absDx >= 180 && absDx < 760) {
+      if (canShoot && absDx >= 220 && absDx < 640) {
         input.firePrimary = true;
-        meta.firePauseTimerMs = 1900 + rng() * 800;
+        input.aimX = player.x + (rng() - 0.5) * 220;
+        input.aimY = player.y + player.height;
+        meta.firePauseTimerMs = 2300 + rng() * 900;
       }
       input.fireSecondary = absDx < 95 && meta.firePauseTimerMs <= 0;
       break;

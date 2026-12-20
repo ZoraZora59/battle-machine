@@ -9,7 +9,6 @@ import {
   type PlatformDef,
 } from '@shared/index';
 import {
-  GRAVITY,
   clamp,
   type RuntimeEntity,
   type RuntimeHazard,
@@ -348,17 +347,10 @@ export function computeAiInput(
 
   let aimAngle: number;
   if (primary.id === 'primary_mortar') {
-    const g = GRAVITY * primary.profile.gravityScale;
-    const dxLead = leadX - self.x;
-    const dyBallistic = leadY - originY - 0.5 * g * travelTime * travelTime;
-    const rawMortar = Math.atan2(dyBallistic, Math.abs(dxLead) < 10 ? dirToOpp * 10 : dxLead);
-    // Keep angle in reasonable lob range.
-    const elev = clamp(
-      Math.atan2(Math.sin(rawMortar), Math.abs(Math.cos(rawMortar))),
-      -0.95,
-      -0.08,
-    );
-    aimAngle = (dirToOpp === 1 ? elev : Math.PI - elev) + aimError * 0.75;
+    input.aimX = leadX + (rng() - 0.5) * 2 * profile.aimErrorRad * 260;
+    input.aimY = leadY;
+    const elev = -clamp(0.72 + absDx / 1600, 0.72, 1.12);
+    aimAngle = (dirToOpp === 1 ? elev : Math.PI - elev) + aimError * 0.4;
   } else {
     aimAngle = Math.atan2(leadY - originY, leadX - self.x) + aimError;
   }

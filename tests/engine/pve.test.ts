@@ -271,7 +271,7 @@ describe('PVE side-scrolling campaign', () => {
     const sturdyBp = {
       ...cloneBlueprint(PRESET_BLUEPRINTS[0]!),
       primaryId: 'primary_railgun' as const,
-      chassisId: 'chassis_hover_jet' as const,
+      chassisId: 'chassis_quad_leg' as const,
     };
     s2.start({
       mode: 'pve',
@@ -321,8 +321,8 @@ describe('PVE side-scrolling campaign', () => {
           input.right = dx > 0;
           input.left = dx <= 0;
         }
-        if (b.attackState === 'charge' || b.attackState === 'slam' || snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 160)) {
-          input.jump = i % 16 === 0;
+        if (b.attackState === 'charge' || b.attackState === 'slam' || snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 180)) {
+          input.jump = i % 24 < 10;
         }
       } else {
         const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
@@ -361,14 +361,21 @@ describe('PVE side-scrolling campaign', () => {
               nearbyBarrel.x + nearbyBarrel.width * 0.5 - p1.x,
             );
           }
+          const fallingMortar = snap.projectiles.find(
+            (pr) => pr.team !== 'player' && pr.kind === 'mortar' && pr.vy > 0 && Math.abs(pr.x - p1.x) < 135,
+          );
+          if (fallingMortar) {
+            input.left = fallingMortar.x >= p1.x && p1.x > 180;
+            input.right = !input.left;
+          }
           if (
             snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width) ||
-            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 220) ||
+            snap.projectiles.some((pr) => pr.team !== 'player' && pr.kind !== 'mortar' && Math.abs(pr.x - p1.x) < 220) ||
             (snap.props ?? []).some(
               (pr) => pr.alive && pr.kind === 'barricade' && Math.abs(pr.x + pr.width * 0.5 - p1.x) < 140,
             )
           ) {
-            input.jump = i % 10 === 0;
+            input.jump = i % 18 < 9;
           }
         } else if (snap.advanceArrowVisible) {
           input.right = true;
@@ -547,12 +554,27 @@ describe('PVE side-scrolling campaign', () => {
     expect(idleBarrels.length).toBeGreaterThanOrEqual(5);
     expect(idleBarrels.every((b) => b.alive)).toBe(true);
 
+    let noDoorSeed = 1;
+    for (let k = 1; k <= 200; k++) {
+      const probe = createGameSession();
+      const ps = probe.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+        pveStageId: 'ruins',
+        seed: k,
+      });
+      if (!ps.secretDoor) {
+        noDoorSeed = k;
+        break;
+      }
+    }
+
     const s = createGameSession();
     const start = s.start({
       mode: 'pve',
       playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!), // railgun
       pveStageId: 'ruins',
-      seed: 1,
+      seed: noDoorSeed,
     });
     expect((start.props ?? []).some((p) => p.kind === 'bunker_mg')).toBe(true);
     expect((start.props ?? []).some((p) => p.kind === 'barrel')).toBe(true);

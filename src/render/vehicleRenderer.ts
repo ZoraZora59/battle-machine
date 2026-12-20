@@ -881,7 +881,10 @@ function drawPrimaryWeapon(
   timeSec = 0,
 ): void {
   const def = getPrimaryById(weaponId);
-  const clampedAngle = Math.max(-1.05, Math.min(0.6, localAimAngle));
+  const clampedAngle =
+    weaponId === 'primary_mortar'
+      ? Math.max(-1.25, Math.min(0.45, localAimAngle))
+      : Math.max(-1.05, Math.min(0.6, localAimAngle));
   const heat = Math.max(0, Math.min(1, weaponHeat));
   const trim = paint.trimColor || INK;
   // Blend heat glow tint over barrels as weaponHeat climbs
@@ -901,16 +904,22 @@ function drawPrimaryWeapon(
 
   switch (weaponId) {
     case 'primary_howitzer': {
-      drawSteelPlate(ctx, -10, -10, 26, 20, paint.secondaryColor, '#2b251f', 5, 2.8, 0.25, trim);
+      // Sleek elongated direct-fire assault cannon with dual-baffle muzzle brake & reinforcing ribs
+      drawSteelPlate(ctx, -12, -10, 24, 20, paint.secondaryColor, '#2b251f', 4, 2.8, 0.24, trim);
       ctx.save();
       ctx.translate(-recoil, 0);
-      drawSteelPlate(ctx, 12, -8, 28, 16, '#6f6c66', '#3d3a35', 3, 2.8, 0.34, trim);
-      drawHeatTint(14, -7, 24, 14);
-      drawSteelPlate(ctx, 36, -11, 10, 22, '#56524b', '#2b2824', 3, 2.8, 0.35, trim);
-      drawHeatTint(37, -10, 8, 20);
-      drawRivet(ctx, 18, 0, 1.8, '#e3ba5a');
+      drawSteelPlate(ctx, 10, -7, 38, 14, '#7a766e', '#3d3a35', 2, 2.6, 0.36, trim);
+      drawHeatTint(14, -6, 30, 12);
+      // Mid reinforcing collar rib
+      drawSteelPlate(ctx, 20, -9, 7, 18, '#55514b', '#26231f', 2, 2.2, 0.3, trim);
+      // Dual-baffle slotted muzzle brake
+      drawSteelPlate(ctx, 44, -10, 13, 20, '#5a564f', '#282521', 2, 2.6, 0.36, trim);
+      ctx.fillStyle = '#181410';
+      ctx.fillRect(46.5, -7, 3, 14);
+      ctx.fillRect(51.5, -7, 3, 14);
+      drawRivet(ctx, 15, 0, 1.7, '#e3ba5a');
       if (muzzleFlash > 0.05) {
-        drawMuzzleFlash(ctx, 48, 0, 0.8 + muzzleFlash * 0.55, '#ff8e24');
+        drawMuzzleFlash(ctx, 58, 0, 0.85 + muzzleFlash * 0.55, '#ffb338');
       }
       ctx.restore();
       break;
@@ -977,16 +986,33 @@ function drawPrimaryWeapon(
       break;
     }
     case 'primary_mortar': {
-      // Removed extra -0.28 double elevation; aims strictly along localAim!
-      drawSteelPlate(ctx, -10, -12, 22, 24, paint.secondaryColor, '#26201a', 5, 2.8, 0.22, trim);
+      // Stubby ultra-wide siege mortar tube with twin hydraulic recoil cylinders & flared bell muzzle
+      drawSteelPlate(ctx, -11, -14, 22, 28, paint.secondaryColor, '#26201a', 5, 2.8, 0.22, trim);
       ctx.save();
       ctx.translate(-recoil, 0);
-      drawSteelPlate(ctx, 8, -13, 28, 26, '#696054', '#38322b', 4, 3, 0.3, trim);
-      drawHeatTint(10, -11, 22, 22);
-      drawHazardStripes(ctx, 14, -12, 10, 24, 4, '#f2a43b', '#1c1712');
-      drawSteelPlate(ctx, 30, -15, 8, 30, '#4d463e', '#26211c', 3, 2.8, 0.35, trim);
+      // Twin side recoil pistons
+      drawSteelPlate(ctx, 4, -17, 16, 5.5, '#9d9589', '#4c463f', 2, 2, 0.3, trim);
+      drawSteelPlate(ctx, 4, 11.5, 16, 5.5, '#9d9589', '#4c463f', 2, 2, 0.3, trim);
+      // Short massive barrel
+      drawSteelPlate(ctx, 6, -14, 24, 28, '#696054', '#342e28', 4, 3, 0.3, trim);
+      drawHeatTint(8, -12, 20, 24);
+      drawHazardStripes(ctx, 12, -13, 11, 26, 4, '#ff6d24', '#1c1712');
+      // Flared wide bell muzzle ring
+      tracePolygon(ctx, [
+        [27, -14],
+        [36, -19],
+        [38, -19],
+        [38, 19],
+        [36, 19],
+        [27, 14],
+      ]);
+      ctx.fillStyle = '#48413a';
+      ctx.fill();
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
       if (muzzleFlash > 0.05) {
-        drawMuzzleFlash(ctx, 40, 0, 0.95 + muzzleFlash * 0.5, '#ff7726');
+        drawMuzzleFlash(ctx, 40, 0, 1.05 + muzzleFlash * 0.55, '#ff5e2b');
       }
       ctx.restore();
       break;

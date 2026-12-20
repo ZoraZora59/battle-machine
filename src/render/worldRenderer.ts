@@ -2252,16 +2252,22 @@ export function drawProjectile(
 
   switch (p.kind) {
     case 'shell': {
-      // Heavy riveted artillery shell
-      traceRoundRect(ctx, -p.radius * 1.4, -p.radius * 0.72, p.radius * 2.8, p.radius * 1.44, p.radius * 0.6);
+      // Elongated sleek armor-piercing howitzer shell with bright golden tail core
+      tracePolygon(ctx, [
+        [-p.radius * 1.9, -p.radius * 0.52],
+        [p.radius * 0.8, -p.radius * 0.62],
+        [p.radius * 2.05, 0],
+        [p.radius * 0.8, p.radius * 0.62],
+        [-p.radius * 1.9, p.radius * 0.52],
+      ]);
       ctx.fillStyle = p.color;
       ctx.fill();
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.2;
       ctx.stroke();
-      ctx.fillStyle = '#fff5b8';
+      ctx.fillStyle = '#fff9c4';
       ctx.beginPath();
-      ctx.arc(-p.radius * 1.2, 0, p.radius * 0.42, 0, Math.PI * 2);
+      ctx.ellipse(-p.radius * 1.5, 0, p.radius * 0.65, p.radius * 0.32, 0, 0, Math.PI * 2);
       ctx.fill();
       break;
     }
@@ -2289,28 +2295,33 @@ export function drawProjectile(
       break;
     }
     case 'mortar': {
-      // Chunky finned aerial bomb with glowing fuse
+      // Plump finned aerial siege bomb with blinking crimson-orange nose fuse
       tracePolygon(ctx, [
-        [-p.radius * 1.4, -p.radius * 0.9],
-        [-p.radius * 0.7, 0],
-        [-p.radius * 1.4, p.radius * 0.9],
+        [-p.radius * 1.55, -p.radius * 1.0],
+        [-p.radius * 0.65, 0],
+        [-p.radius * 1.55, p.radius * 1.0],
       ]);
-      ctx.fillStyle = '#52493f';
+      ctx.fillStyle = '#4e443b';
       ctx.fill();
       ctx.strokeStyle = INK;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.ellipse(0, 0, p.radius * 1.15, p.radius * 0.92, 0, 0, Math.PI * 2);
-      ctx.fillStyle = '#3d3731';
+      ctx.ellipse(0, 0, p.radius * 1.28, p.radius * 1.04, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#332d27';
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#ff6d24';
+      // Blinking hazard fuse cone
+      const blink = paused ? 1 : 0.6 + Math.sin(timeSec * 36) * 0.4;
+      ctx.fillStyle = blink > 0.75 ? '#ffeb70' : '#ff5221';
       ctx.beginPath();
-      ctx.arc(p.radius * 0.6, 0, p.radius * 0.42, 0, Math.PI * 2);
+      ctx.arc(p.radius * 0.72, 0, p.radius * 0.46, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
       break;
     }
     case 'plasma': {
@@ -2418,6 +2429,85 @@ export function drawProjectile(
     }
   }
   ctx.restore();
+}
+
+const MORTAR_GRAVITY_BASE = 1350;
+
+/**
+ * Draws a real-time ground impact warning reticle + off-screen apex arrow for mortar bombs.
+ */
+export function drawMortarImpactMarker(
+  ctx: CanvasRenderingContext2D,
+  p: ProjectileSnapshot,
+  groundY: number,
+  timeSec: number,
+): void {
+  if (p.kind !== 'mortar') return;
+
+  // Solve p.y + p.vy*t + 0.5*g*t^2 = groundY for positive impact time t.
+  const g = MORTAR_GRAVITY_BASE * Math.max(0.2, p.gravityScale);
+  const a = 0.5 * g;
+  const b = p.vy;
+  const c = p.y - groundY;
+  const disc = b * b - 4 * a * c;
+  if (disc >= 0) {
+    const t = (-b + Math.sqrt(disc)) / (2 * a);
+    if (t > 0 && t < 3.5) {
+      const impactX = p.x + p.vx * t;
+      const urgency = Math.max(0, Math.min(1, 1 - t / 1.6));
+      const baseRx = Math.max(24, Math.min(125, p.blastRadius * 0.85));
+      const ringRx = baseRx * (1.28 - urgency * 0.28);
+      const pulse = 0.55 + Math.sin(timeSec * (14 + urgency * 18)) * 0.35;
+
+      ctx.save();
+      ctx.translate(impactX, groundY - 2);
+      // Translucent blast zone fill
+      ctx.beginPath();
+      ctx.ellipse(0, 0, baseRx, 12, 0, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha('#ff5724', 0.14 + urgency * 0.18);
+      ctx.fill();
+
+      // Shrinking timing ring
+      ctx.strokeStyle = withAlpha('#ff8c3a', 0.55 + urgency * 0.45);
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, ringRx, 12 * (1.28 - urgency * 0.28), 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Crisp inner crosshair
+      ctx.strokeStyle = withAlpha('#ffe066', 0.75 * pulse + 0.2);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-12, 0);
+      ctx.lineTo(12, 0);
+      ctx.moveTo(0, -6);
+      ctx.lineTo(0, 6);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Off-screen high-arc indicator arrow pinned at top edge of world viewport.
+  if (p.y < 12) {
+    const pulseY = Math.sin(timeSec * 22) * 3;
+    ctx.save();
+    ctx.translate(p.x, 24 + pulseY);
+    tracePolygon(ctx, [
+      [-10, -10],
+      [10, -10],
+      [0, 6],
+    ]);
+    ctx.fillStyle = '#ff5e2b';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fff394';
+    ctx.beginPath();
+    ctx.arc(0, -4, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 export function drawEntityWorldHud(

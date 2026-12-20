@@ -271,7 +271,7 @@ describe('shared upgrade tracks, storage & budgets', () => {
 });
 
 describe('primary weapon milestone mechanics', () => {
-  it('howitzer Lv.3 spawns frag submunitions and Lv.6 ignites targets', () => {
+  it('howitzer Lv.3 fires 3 forward AP shrapnel flechettes and Lv.6 ignites direct hits', () => {
     const p1 = createRuntimeEntity({
       id: 'p1',
       team: 'player',
@@ -302,13 +302,19 @@ describe('primary weapon milestone mechanics', () => {
     foe.maxHp = 800;
     foe.hp = 800;
     const { ctx, events } = makeContext('pve', [p1, foe]);
-    let sawFrag = false;
+    let fragCount = 0;
+    let fragLowGravity = false;
     runCombatTicks(ctx, events, 1, { p1: { ...createNeutralInput(), firePrimary: true, aimAngle: 0 } });
     for (let i = 0; i < 40; i++) {
       runCombatTicks(ctx, events, 1);
-      if (ctx.projectiles.some((p) => p.isSubmunition)) sawFrag = true;
+      const frags = ctx.projectiles.filter((p) => p.isSubmunition && p.kind === 'bullet');
+      if (frags.length >= 3) {
+        fragCount = frags.length;
+        fragLowGravity = frags.every((f) => f.gravityScale <= 0.2 && f.vx > 400);
+      }
     }
-    expect(sawFrag).toBe(true);
+    expect(fragCount).toBe(3);
+    expect(fragLowGravity).toBe(true);
     expect(foe.flags.burningTimerMs).toBeGreaterThan(0);
   });
 
@@ -422,7 +428,7 @@ describe('primary weapon milestone mechanics', () => {
     expect(shielded.flags.shielding).toBe(false);
   });
 
-  it('mortar Lv.3 splits cluster bombs and Lv.6 concusses/stuns enemies', () => {
+  it('mortar Lv.3 airbursts 3 diving cluster bombs at apex and Lv.6 concusses/stuns enemies', () => {
     const p1 = createRuntimeEntity({
       id: 'p1',
       team: 'player',
@@ -444,30 +450,106 @@ describe('primary weapon milestone mechanics', () => {
       team: 'enemy',
       isPlayer: false,
       blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_saw_wheel', 'hull_scout'),
-      x: 340,
+      x: 520,
       groundY: 600,
       facing: -1,
       reserveAmmo: 0,
       maxShieldCharges: 0,
     });
     const { ctx, events } = makeContext('pve', [p1, foe]);
-    let sawCluster = false;
+    let airburstClusterCount = 0;
+    let sawAirburstMidair = false;
     let sawStun = false;
     runCombatTicks(ctx, events, 1, {
-      p1: { ...createNeutralInput(), firePrimary: true, aimAngle: -0.6 },
+      p1: { ...createNeutralInput(), firePrimary: true, aimAngle: 0 },
     });
-    for (let i = 0; i < 80; i++) {
-      // Align foe beneath descending mortar shell to verify concussion stun on impact
-      const activeMortar = ctx.projectiles.find((p) => p.kind === 'mortar' && p.vy > 0);
-      if (activeMortar && !sawStun) {
-        foe.x = activeMortar.x;
+    for (let i = 0; i < 120; i++) {
+      const activeSub = ctx.projectiles.find((p) => p.isSubmunition && p.kind === 'mortar');
+      if (activeSub && !sawStun) {
+        foe.x = activeSub.x;
       }
       runCombatTicks(ctx, events, 1);
-      if (ctx.projectiles.some((p) => p.isSubmunition)) sawCluster = true;
+      const subs = ctx.projectiles.filter((p) => p.isSubmunition && p.kind === 'mortar');
+      if (subs.length === 3 && subs.every((s) => s.y < 420 && s.vy > 0)) {
+        airburstClusterCount = 3;
+        sawAirburstMidair = true;
+      }
       if (foe.flags.stunnedTimerMs > 0) sawStun = true;
     }
-    expect(sawCluster).toBe(true);
+    expect(airburstClusterCount).toBe(3);
+    expect(sawAirburstMidair).toBe(true);
     expect(sawStun).toBe(true);
+  });
+
+  it('differentiates flat direct-fire howitzer from high-arc indirect-fire mortar clearing barricades', () => {
+    const howitzerStats = computeCombatStats(
+      makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+    );
+    const mortarStats = computeCombatStats(
+      makeBp('primary_mortar', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+    );
+    expect(howitzerStats.fireRate).toBeGreaterThan(mortarStats.fireRate * 1.6);
+    expect(mortarStats.blastRadius).toBeGreaterThanOrEqual(110);
+    expect(mortarStats.blastRadius).toBeGreaterThan(howitzerStats.blastRadius * 1.9);
+
+    const howEnt = createRuntimeEntity({
+      id: 'hw',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const morEnt = createRuntimeEntity({
+      id: 'mr',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_mortar', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c1 = makeContext('pve', [howEnt]);
+    tryFirePrimary(c1.ctx, howEnt, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c1.projectiles[0]!.gravityScale).toBeLessThan(0.25);
+
+    const c2 = makeContext('pve', [morEnt]);
+    // Place a sandbag barricade directly in front of the mortar to prove rising shell clears it cleanly.
+    c2.ctx.props.push({
+      id: 'cover_1',
+      kind: 'barricade',
+      x: 290,
+      y: 520,
+      width: 44,
+      height: 80,
+      hp: 100,
+      maxHp: 100,
+      hitFlash: 0,
+      facing: 1,
+      aimAngle: 0,
+      muzzleFlash: 0,
+      alive: true,
+      vy: 0,
+      grounded: true,
+      standingPlatformIdx: -1,
+      fireCooldownMs: 0,
+      telegraphTimerMs: 0,
+      burstLeft: 0,
+      burstTimerMs: 0,
+      chainDetonateTimerMs: null,
+      detonated: false,
+      destroyAgeMs: 0,
+    });
+    tryFirePrimary(c2.ctx, morEnt, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c2.projectiles[0]!.vy).toBeLessThan(-450);
+    runCombatTicks(c2.ctx, c2.events, 18);
+    expect(c2.ctx.props[0]!.hp).toBe(100);
+    expect(c2.projectiles.some((p) => p.kind === 'mortar' && p.x > 334)).toBe(true);
   });
 
   it('plasma Lv.3 bounces off ground and Lv.6 pulls nearby enemies inward', () => {

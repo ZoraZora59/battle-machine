@@ -34,8 +34,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_howitzer: {
     partId: 'primary_howitzer',
     slot: 'primary',
-    perLevelChip: '伤+4.5 爆+4 装填-35',
-    perLevel: { primaryDamage: 4.5, blastRadius: 4, ammoRegenMs: -35 },
+    perLevelChip: '伤+4.5 速+0.08 装填-35',
+    perLevel: { primaryDamage: 4.5, fireRate: 0.08, blastRadius: 3, ammoRegenMs: -35 },
     atLevels: {
       2: { magSize: 1 },
       4: { magSize: 1 },
@@ -44,8 +44,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
     milestone1: {
       level: 3,
       id: 'howitzer_frag',
-      name: '裂变破片',
-      chip: '爆炸分裂×2',
+      name: '定向破片',
+      chip: '前向穿扫×3',
     },
     milestone2: {
       level: 6,
@@ -100,8 +100,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_mortar: {
     partId: 'primary_mortar',
     slot: 'primary',
-    perLevelChip: '伤+6 爆+6 装填-50',
-    perLevel: { primaryDamage: 6, blastRadius: 6, ammoRegenMs: -50 },
+    perLevelChip: '伤+6.5 爆+6 装填-55',
+    perLevel: { primaryDamage: 6.5, blastRadius: 6, ammoRegenMs: -55 },
     atLevels: {
       3: { magSize: 1 },
       6: { magSize: 1 },
@@ -109,14 +109,14 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
     milestone1: {
       level: 3,
       id: 'mortar_cluster',
-      name: '集束齐落',
-      chip: '散射子雷×3',
+      name: '空爆弹雨',
+      chip: '顶峰分裂×3',
     },
     milestone2: {
       level: 6,
       id: 'mortar_concussion',
-      name: '震荡轰击',
-      chip: '眩晕0.38s · 破甲',
+      name: '震荡地裂',
+      chip: '眩晕0.42s · 破甲',
     },
   },
   primary_plasma: {
