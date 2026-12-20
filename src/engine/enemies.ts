@@ -5,6 +5,7 @@ import {
   type BossDef,
   type EnemyArchetype,
   type InputState,
+  type PlatformDef,
   type VehicleBlueprint,
 } from '@shared/index';
 import { applyDamageToBoss, applyDamageToEntity, BURN_TICK_MS } from './weapons';
@@ -17,7 +18,9 @@ import {
   type RuntimeBoss,
   type RuntimeEntity,
   type RuntimeHazard,
+  type RuntimeJumpPad,
   type RuntimeProjectile,
+  type RuntimeProp,
   type WorldBounds,
 } from './runtime';
 
@@ -209,6 +212,44 @@ function isHazardAhead(
   return false;
 }
 
+function findBarricadeAhead(
+  enemy: RuntimeEntity,
+  moveDir: number,
+  props: readonly RuntimeProp[],
+): RuntimeProp | null {
+  if (moveDir === 0 || props.length === 0) return null;
+  const eTop = enemy.y;
+  const eBottom = enemy.y + enemy.height;
+  for (const prop of props) {
+    if (!prop.alive || prop.kind !== 'barricade') continue;
+    if (eBottom <= prop.y + 8 || eTop >= prop.y + prop.height - 6) continue;
+    const dist = moveDir === 1 ? prop.x - (enemy.x + enemy.width * 0.5) : enemy.x - enemy.width * 0.5 - (prop.x + prop.width);
+    if (dist >= -12 && dist <= 115) {
+      return prop;
+    }
+  }
+  return null;
+}
+
+function findCriticalBarrelNearby(
+  enemy: RuntimeEntity,
+  props: readonly RuntimeProp[],
+): RuntimeProp | null {
+  if (props.length === 0) return null;
+  const ey = enemy.y + enemy.height * 0.5;
+  for (const prop of props) {
+    if (!prop.alive || prop.kind !== 'barrel') continue;
+    const isCritical = prop.hp <= prop.maxHp * 0.5 || prop.chainDetonateTimerMs !== null;
+    if (!isCritical) continue;
+    const bx = prop.x + prop.width * 0.5;
+    const by = prop.y + prop.height * 0.5;
+    if (Math.hypot(bx - enemy.x, by - ey) <= 150) {
+      return prop;
+    }
+  }
+  return null;
+}
+
 export function computeEnemyInput(
   enemy: RuntimeEntity,
   player: RuntimeEntity | undefined,
@@ -216,6 +257,9 @@ export function computeEnemyInput(
   rng: () => number,
   hazards: readonly RuntimeHazard[] = [],
   bounds?: WorldBounds,
+  platforms: readonly PlatformDef[] = [],
+  props: readonly RuntimeProp[] = [],
+  jumpPads: readonly RuntimeJumpPad[] = [],
 ): InputState {
   const input = createNeutralInput();
   if (!enemy.alive || !player || !player.alive || !enemy.enemyMeta) {
@@ -283,8 +327,61 @@ export function computeEnemyInput(
     moveDir = meta.strafeDir;
   }
 
+  // Avoid hugging low-health / chain-detonating barrels.
+  const dangerBarrel = findCriticalBarrelNearby(enemy, props);
+  if (dangerBarrel) {
+    const barrelCx = dangerBarrel.x + dangerBarrel.width * 0.5;
+    moveDir = enemy.x >= barrelCx ? (nearRightWall ? -1 : 1) : nearLeftWall ? 1 : -1;
+  } else if (dy < -75 && enemy.archetype !== 'plasma_drone' && jumpPads.length > 0) {
+    // Steer toward a nearby ready jump pad when chasing an elevated player.
+    const feetY = enemy.y + enemy.height;
+    let bestPad: RuntimeJumpPad | null = null;
+    let bestDist = 145;
+    for (const pad of jumpPads) {
+      if (pad.cooldownTimerMs > 0 || Math.abs(feetY - pad.y) > 40) continue;
+      const dist = Math.abs(pad.x + pad.width * 0.5 - enemy.x);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPad = pad;
+      }
+    }
+    if (bestPad) {
+      const padCx = bestPad.x + bestPad.width * 0.5;
+      moveDir = Math.abs(padCx - enemy.x) > 10 ? (padCx > enemy.x ? 1 : -1) : moveDir;
+    }
+  } else if (dy < -75 && enemy.archetype !== 'plasma_drone' && platforms.length > 0 && absDx > 120) {
+    // Prefer climbing a nearby upward ramp toward an elevated player.
+    const ramp = platforms.find(
+      (p) =>
+        !p.broken &&
+        p.yEnd !== undefined &&
+        p.yEnd !== p.y &&
+        enemy.x >= p.x - 80 &&
+        enemy.x <= p.x + p.width + 80,
+    );
+    if (ramp && ramp.yEnd !== undefined) {
+      moveDir = ramp.yEnd < ramp.y ? 1 : -1;
+    }
+  }
+
   if (moveDir === 1) input.right = true;
   else if (moveDir === -1) input.left = true;
+
+  // Barricade handling: jump over or blast through cover blocking forward movement.
+  const barricadeAhead = findBarricadeAhead(enemy, moveDir, props);
+  if (barricadeAhead && enemy.archetype !== 'plasma_drone') {
+    if (meta.jumpCooldownMs <= 0 && enemy.flags.grounded && rng() < 0.65) {
+      meta.jumpHoldMs = 260;
+      meta.jumpCooldownMs = 1350;
+    } else if (meta.firePauseTimerMs <= 0 && enemy.fireCooldownMs <= 0) {
+      input.aimAngle = Math.atan2(
+        barricadeAhead.y + barricadeAhead.height * 0.5 - (enemy.y + enemy.height * 0.45),
+        barricadeAhead.x + barricadeAhead.width * 0.5 - enemy.x,
+      );
+      input.firePrimary = true;
+      meta.firePauseTimerMs = 1000 + rng() * 500;
+    }
+  }
 
   // Jump over upcoming active/warning hazards or chase elevated players.
   if (

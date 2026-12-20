@@ -11,6 +11,7 @@ import {
   type GameMode,
   type HazardDef,
   type HazardSnapshot,
+  type JumpPadSnapshot,
   type MatchStats,
   type PickupKind,
   type PickupSnapshot,
@@ -18,6 +19,7 @@ import {
   type ProjectileKind,
   type ProjectileSnapshot,
   type SecretDoorSnapshot,
+  type StagePropSnapshot,
   type TeamSide,
   type VehicleBlueprint,
   type VfxEvent,
@@ -264,6 +266,7 @@ export interface RuntimeEntity extends EntitySnapshot {
   weaponHeat: number;
   landingSquash: number;
   shieldParryFlash: number;
+  standingPlatformIdx: number;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -293,15 +296,43 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
 export interface RuntimePickup extends PickupSnapshot {
   ageMs: number;
   maxLifeMs: number;
+  standingPlatformIdx: number;
 }
 
 export interface RuntimeCrate extends CrateSnapshot {
   guaranteed?: PickupKind;
+  vy: number;
+  grounded: boolean;
+  standingPlatformIdx: number;
 }
 
 export interface RuntimeHazard extends HazardSnapshot {
   def: HazardDef;
   timerMs: number;
+}
+
+export interface RuntimeJumpPad extends JumpPadSnapshot {
+  cooldownTimerMs: number;
+}
+
+export interface RuntimeProp extends StagePropSnapshot {
+  vy: number;
+  grounded: boolean;
+  standingPlatformIdx: number;
+  fireCooldownMs: number;
+  telegraphTimerMs: number;
+  burstLeft: number;
+  burstTimerMs: number;
+  chainDetonateTimerMs: number | null;
+  detonated: boolean;
+  destroyAgeMs: number;
+}
+
+export interface PlatformRuntimeState {
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+  broken: boolean;
 }
 
 export interface RuntimeSecretDoor extends SecretDoorSnapshot {
@@ -327,6 +358,7 @@ export interface CombatContext {
   boss: RuntimeBoss | null;
   projectiles: RuntimeProjectile[];
   crates: RuntimeCrate[];
+  props: RuntimeProp[];
   secretDoor: RuntimeSecretDoor | null;
   platforms: PlatformDef[];
   bounds: WorldBounds;
@@ -342,6 +374,9 @@ export interface CombatContext {
   onSecretDoorBroken?: (door: RuntimeSecretDoor) => void;
   onEntityKilled?: (victim: RuntimeEntity, killerId: string | null) => void;
   onBossDamaged?: (boss: RuntimeBoss, dmg: number) => void;
+  onPlatformDamaged?: (platIdx: number, hp: number, hitFlash: number, broken: boolean) => void;
+  onPlatformBroken?: (platIdx: number) => void;
+  onPropDestroyed?: (prop: RuntimeProp, source: RuntimeEntity | null) => void;
 }
 
 export interface RuntimeBoss extends BossSnapshot {
@@ -505,6 +540,7 @@ export function createRuntimeEntity(options: {
     weaponHeat: 0,
     landingSquash: 0,
     shieldParryFlash: 0,
+    standingPlatformIdx: -1,
     enemyMeta: options.enemyMeta,
   };
 }
@@ -682,6 +718,42 @@ export function toHazardSnapshot(h: RuntimeHazard): HazardSnapshot {
     active: h.active,
     warning: h.warning,
     cycleProgress: h.cycleProgress,
+  };
+}
+
+export function toJumpPadSnapshot(p: RuntimeJumpPad): JumpPadSnapshot {
+  return {
+    id: p.id,
+    x: p.x,
+    y: p.y,
+    width: p.width,
+    launchVy: p.launchVy,
+    launchVx: p.launchVx,
+    cooldownMs: p.cooldownMs,
+    compression: p.compression,
+    cooldownRatio: p.cooldownRatio,
+  };
+}
+
+export function toPropSnapshot(p: RuntimeProp): StagePropSnapshot {
+  return {
+    id: p.id,
+    kind: p.kind,
+    x: p.x,
+    y: p.y,
+    width: p.width,
+    height: p.height,
+    hp: p.hp,
+    maxHp: p.maxHp,
+    hitFlash: p.hitFlash,
+    facing: p.facing,
+    aimAngle: p.aimAngle,
+    muzzleFlash: p.muzzleFlash,
+    alive: p.alive,
+    blastRadius: p.blastRadius,
+    blastDamage: p.blastDamage,
+    fireIntervalMs: p.fireIntervalMs,
+    dropGuaranteed: p.dropGuaranteed,
   };
 }
 

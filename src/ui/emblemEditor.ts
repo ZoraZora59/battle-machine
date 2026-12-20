@@ -883,33 +883,31 @@ export class EmblemEditorView {
     }
 
     if (this.tankCtx) {
-      const wrap = this.tankCanvas.parentElement;
-      if (wrap) {
-        const rect = wrap.getBoundingClientRect();
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.max(180, Math.round(rect.width));
-        const h = Math.max(110, Math.round(rect.height));
-        if (this.tankCanvas.width !== Math.round(w * dpr) || this.tankCanvas.height !== Math.round(h * dpr)) {
-          this.tankCanvas.width = Math.round(w * dpr);
-          this.tankCanvas.height = Math.round(h * dpr);
-        }
-        const previewBp: VehicleBlueprint = {
-          ...this.targetVehicle,
-          emblem: this.draft,
-        };
-        this.tankCtx.save();
-        this.tankCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        this.renderer.renderVehiclePreview(this.tankCtx, previewBp, w, h, {
-          scale: Math.min(w / 220, h / 145) * 1.15,
-          facing: 1,
-          timeSec: this.elapsedSec,
-          showGrid: false,
-          showGroundShadow: true,
-          showEmblem: true,
-          bgMode: 'blueprint',
-        });
-        this.tankCtx.restore();
+      const rect = this.tankCanvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(180, Math.round(rect.width));
+      const h = Math.max(106, Math.round(rect.height));
+      if (this.tankCanvas.width !== Math.round(w * dpr) || this.tankCanvas.height !== Math.round(h * dpr)) {
+        this.tankCanvas.width = Math.round(w * dpr);
+        this.tankCanvas.height = Math.round(h * dpr);
       }
+      const previewBp: VehicleBlueprint = {
+        ...this.targetVehicle,
+        emblem: this.draft,
+      };
+      this.tankCtx.save();
+      this.tankCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.renderer.renderVehiclePreview(this.tankCtx, previewBp, w, h, {
+        y: h * 0.86,
+        scale: Math.min(w / 220, h / 160),
+        facing: 1,
+        timeSec: this.elapsedSec,
+        showGrid: false,
+        showGroundShadow: true,
+        showEmblem: true,
+        bgMode: 'blueprint',
+      });
+      this.tankCtx.restore();
     }
   }
 }

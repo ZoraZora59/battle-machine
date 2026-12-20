@@ -3,6 +3,8 @@ import {
   LOGICAL_WIDTH,
   PVE_RULES,
   cloneBlueprint,
+  evaluatePlatforms,
+  getPlatformSurfaceY,
   getPveStage,
   rollSecretDoorSpawn,
   type AiDifficulty,
@@ -19,40 +21,57 @@ import {
   type PickupKind,
   type PlatformDef,
   type PveStageDef,
+  type StagePropDef,
   type TeamSide,
 } from '@shared/index';
 import { computeEnemyInput, createEnemyEntity, createRuntimeBoss, stepBoss } from './enemies';
-import { applyHorizontalMovement, resolveEntityCollisions, stepEntityPhysics, tryJump } from './physics';
+import {
+  applyHorizontalMovement,
+  createRuntimeJumpPads,
+  resolveEntityCollisions,
+  stepEntityPhysics,
+  stepJumpPads,
+  tryJump,
+} from './physics';
 import {
   EventQueue,
   GRAVITY,
+  MAX_FALL_SPEED,
   clamp,
   createEmptyMatchStats,
   createRng,
   createRuntimeEntity,
   getCenteredRect,
+  getTopLeftRect,
   lerp,
   rectsOverlap,
   toBossSnapshot,
   toCrateSnapshot,
   toEntitySnapshot,
   toHazardSnapshot,
+  toJumpPadSnapshot,
   toPickupSnapshot,
   toProjectileSnapshot,
+  toPropSnapshot,
   toSecretDoorSnapshot,
   type CombatContext,
+  type PlatformRuntimeState,
   type RuntimeBoss,
   type RuntimeCrate,
   type RuntimeEntity,
   type RuntimeHazard,
+  type RuntimeJumpPad,
   type RuntimePickup,
   type RuntimeProjectile,
+  type RuntimeProp,
   type RuntimeSecretDoor,
   type WorldBounds,
 } from './runtime';
 import {
   applyDamageToBoss,
   applyDamageToEntity,
+  damageProp,
+  detonateBarrel,
   stepActiveMelee,
   stepEntityTimers,
   stepProjectiles,
@@ -75,6 +94,76 @@ const BOSS_INTRO_MS = 1100;
 const HAZARD_WARNING_MS = 600;
 const HAZARD_INVULN_MS = 650;
 const LAVA_VENT_HEIGHT = 52;
+const BUNKER_RANGE_PX = 860;
+const BUNKER_MG_BURST_COUNT = 3;
+const BUNKER_MG_BURST_INTERVAL_MS = 120;
+const BUNKER_SCORE_REWARD = 220;
+const BUNKER_SCRAP_REWARD = 35;
+
+function findSupportPlatformIdx(
+  cx: number,
+  bottomY: number,
+  platforms: readonly PlatformDef[],
+): number {
+  for (let i = 0; i < platforms.length; i++) {
+    const plat = platforms[i]!;
+    if (plat.broken) continue;
+    if (cx < plat.x || cx > plat.x + plat.width) continue;
+    const surfY = getPlatformSurfaceY(plat, cx);
+    if (Math.abs(bottomY - surfY) <= 10) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function getPlatformKey(plat: PlatformDef, index: number): string {
+  return plat.id ?? `plat_${index}`;
+}
+
+function createRuntimeProps(
+  defs: readonly StagePropDef[] | undefined,
+  platforms: readonly PlatformDef[],
+  groundY: number,
+): RuntimeProp[] {
+  if (!defs || defs.length === 0) return [];
+  return defs.map((def) => {
+    const cx = def.x + def.width * 0.5;
+    const bottomY = def.y + def.height;
+    const platIdx = findSupportPlatformIdx(cx, bottomY, platforms);
+    const onGround = Math.abs(bottomY - groundY) <= 10;
+    const facing: 1 | -1 = def.facing ?? -1;
+    return {
+      id: def.id,
+      kind: def.kind,
+      x: def.x,
+      y: def.y,
+      width: def.width,
+      height: def.height,
+      hp: def.hp,
+      maxHp: def.hp,
+      hitFlash: 0,
+      facing,
+      aimAngle: facing === 1 ? 0 : Math.PI,
+      muzzleFlash: 0,
+      alive: true,
+      blastRadius: def.blastRadius,
+      blastDamage: def.blastDamage,
+      fireIntervalMs: def.fireIntervalMs,
+      dropGuaranteed: def.dropGuaranteed,
+      vy: 0,
+      grounded: platIdx >= 0 || onGround,
+      standingPlatformIdx: platIdx,
+      fireCooldownMs: (def.fireIntervalMs ?? (def.kind === 'bunker_mg' ? 1250 : 2100)) * 0.5,
+      telegraphTimerMs: 0,
+      burstLeft: 0,
+      burstTimerMs: 0,
+      chainDetonateTimerMs: null,
+      detonated: false,
+      destroyAgeMs: 0,
+    };
+  });
+}
 
 const PVE_DIFFICULTY_SCALE: Readonly<Record<AiDifficulty, { hp: number; dmg: number }>> = {
   easy: { hp: 0.85, dmg: 0.8 },
@@ -224,13 +313,18 @@ export class PveModeState {
   private zoneCleared = false;
   private advanceArrowVisible = false;
   private cameraX = 0;
+  private cameraY = 0;
   private cameraShake = 0;
   private hitstopMs = 0;
   private slowMoTimerMs = 0;
   private slowMoScale = 1;
   private difficultyScale: { hp: number; dmg: number };
 
+  private basePlatforms: PlatformDef[] = [];
+  private platformStates = new Map<string, PlatformRuntimeState>();
   private platforms: PlatformDef[] = [];
+  private jumpPads: RuntimeJumpPad[] = [];
+  private props: RuntimeProp[] = [];
   private hazards: RuntimeHazard[] = [];
   private entities: RuntimeEntity[] = [];
   private player!: RuntimeEntity;
@@ -336,6 +430,73 @@ export class PveModeState {
     p.jumpBufferTimerMs = 0;
   }
 
+  private initPlatforms(defs: readonly PlatformDef[]): void {
+    this.basePlatforms = defs.map((p) => ({ ...p }));
+    this.platformStates.clear();
+    for (let i = 0; i < this.basePlatforms.length; i++) {
+      const p = this.basePlatforms[i]!;
+      if (p.breakableHp && p.breakableHp > 0) {
+        this.platformStates.set(getPlatformKey(p, i), {
+          hp: p.breakableHp,
+          maxHp: p.breakableHp,
+          hitFlash: 0,
+          broken: false,
+        });
+      }
+    }
+    this.platforms = this.evaluateActivePlatforms(this.timeMs);
+  }
+
+  private evaluateActivePlatforms(timeMs: number): PlatformDef[] {
+    const evaluated = evaluatePlatforms(this.basePlatforms, timeMs);
+    for (let i = 0; i < evaluated.length; i++) {
+      const plat = evaluated[i]!;
+      const st = this.platformStates.get(getPlatformKey(plat, i));
+      if (st) {
+        plat.hp = st.hp;
+        plat.maxHp = st.maxHp;
+        plat.hitFlash = st.hitFlash;
+        plat.broken = st.broken;
+      }
+    }
+    return evaluated;
+  }
+
+  private decayPlatformFlashes(dtSec: number): void {
+    for (const st of this.platformStates.values()) {
+      if (st.hitFlash > 0) {
+        st.hitFlash = Math.max(0, st.hitFlash - dtSec * 6);
+      }
+    }
+  }
+
+  private releaseObjectsFromPlatform(platIdx: number): void {
+    for (const ent of this.entities) {
+      if (ent.standingPlatformIdx === platIdx) {
+        ent.standingPlatformIdx = -1;
+        ent.flags.grounded = false;
+      }
+    }
+    for (const crate of this.crates) {
+      if (crate.standingPlatformIdx === platIdx) {
+        crate.standingPlatformIdx = -1;
+        crate.grounded = false;
+      }
+    }
+    for (const pickup of this.pickups) {
+      if (pickup.standingPlatformIdx === platIdx) {
+        pickup.standingPlatformIdx = -1;
+        pickup.grounded = false;
+      }
+    }
+    for (const prop of this.props) {
+      if (prop.standingPlatformIdx === platIdx) {
+        prop.standingPlatformIdx = -1;
+        prop.grounded = false;
+      }
+    }
+  }
+
   private loadZone(index: number): void {
     const zone = this.stage.zones[index] ?? this.stage.zones[0]!;
     this.zoneIndex = index;
@@ -353,22 +514,31 @@ export class PveModeState {
       unlockRightWall: false,
     };
 
-    this.platforms = zone.platforms.map((p) => ({ ...p }));
+    this.initPlatforms(zone.platforms);
+    this.jumpPads = createRuntimeJumpPads(zone.jumpPads);
+    this.props = createRuntimeProps(zone.props, this.platforms, zone.groundY);
     this.hazards = createRuntimeHazards(zone.hazards);
     this.projectiles = [];
     this.pickups = [];
-    this.crates = zone.crateSpawns.map((cs) => ({
-      id: `crate_${this.crateSeq++}`,
-      x: cs.x,
-      y: cs.y,
-      width: CRATE_WIDTH,
-      height: CRATE_HEIGHT,
-      hp: CRATE_MAX_HP,
-      maxHp: CRATE_MAX_HP,
-      hitFlash: 0,
-      dropHint: cs.guaranteed ?? 'mystery',
-      guaranteed: cs.guaranteed,
-    }));
+    this.crates = zone.crateSpawns.map((cs) => {
+      const bottomY = cs.y + CRATE_HEIGHT;
+      const platIdx = findSupportPlatformIdx(cs.x, bottomY, this.platforms);
+      return {
+        id: `crate_${this.crateSeq++}`,
+        x: cs.x,
+        y: cs.y,
+        width: CRATE_WIDTH,
+        height: CRATE_HEIGHT,
+        hp: CRATE_MAX_HP,
+        maxHp: CRATE_MAX_HP,
+        hitFlash: 0,
+        dropHint: cs.guaranteed ?? 'mystery',
+        guaranteed: cs.guaranteed,
+        vy: 0,
+        grounded: platIdx >= 0 || Math.abs(bottomY - zone.groundY) <= 10,
+        standingPlatformIdx: platIdx,
+      };
+    });
 
     this.player.x = 160;
     this.player.y = zone.groundY - this.player.height;
@@ -376,6 +546,7 @@ export class PveModeState {
     this.player.vy = 0;
     this.player.facing = 1;
     this.player.flags.grounded = true;
+    this.player.standingPlatformIdx = -1;
     if (index > 0) {
       this.clearPlayerTransientStates();
     }
@@ -400,6 +571,7 @@ export class PveModeState {
     }
 
     this.cameraX = 0;
+    this.cameraY = 0;
   }
 
   private spawnEnemyFromDef(def: EnemySpawnDef): void {
@@ -445,26 +617,37 @@ export class PveModeState {
     };
 
     if (this.stage.bossArena) {
-      this.platforms = this.stage.bossArena.platforms.map((p) => ({ ...p }));
+      this.initPlatforms(this.stage.bossArena.platforms);
+      this.jumpPads = createRuntimeJumpPads(this.stage.bossArena.jumpPads);
+      this.props = createRuntimeProps(this.stage.bossArena.props, this.platforms, this.bounds.groundY);
       this.hazards = createRuntimeHazards(this.stage.bossArena.hazards);
-      this.crates = this.stage.bossArena.crateSpawns.map((cs) => ({
-        id: `crate_${this.crateSeq++}`,
-        x: cs.x,
-        y: cs.y,
-        width: CRATE_WIDTH,
-        height: CRATE_HEIGHT,
-        hp: CRATE_MAX_HP,
-        maxHp: CRATE_MAX_HP,
-        hitFlash: 0,
-        dropHint: cs.guaranteed ?? 'mystery',
-        guaranteed: cs.guaranteed,
-      }));
+      this.crates = this.stage.bossArena.crateSpawns.map((cs) => {
+        const bottomY = cs.y + CRATE_HEIGHT;
+        const platIdx = findSupportPlatformIdx(cs.x, bottomY, this.platforms);
+        return {
+          id: `crate_${this.crateSeq++}`,
+          x: cs.x,
+          y: cs.y,
+          width: CRATE_WIDTH,
+          height: CRATE_HEIGHT,
+          hp: CRATE_MAX_HP,
+          maxHp: CRATE_MAX_HP,
+          hitFlash: 0,
+          dropHint: cs.guaranteed ?? 'mystery',
+          guaranteed: cs.guaranteed,
+          vy: 0,
+          grounded: platIdx >= 0 || Math.abs(bottomY - this.bounds.groundY) <= 10,
+          standingPlatformIdx: platIdx,
+        };
+      });
     } else {
-      this.platforms = [
+      this.initPlatforms([
         { x: 180, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
         { x: 520, y: 422, width: 240, height: 22, oneWay: true, kind: 'bridge' },
         { x: 880, y: 486, width: 220, height: 22, oneWay: true, kind: 'steel' },
-      ];
+      ]);
+      this.jumpPads = [];
+      this.props = [];
       this.hazards = [];
       this.crates = [
         {
@@ -478,6 +661,9 @@ export class PveModeState {
           hitFlash: 0,
           dropHint: 'ammo',
           guaranteed: 'ammo',
+          vy: 0,
+          grounded: true,
+          standingPlatformIdx: 0,
         },
         {
           id: `crate_${this.crateSeq++}`,
@@ -490,6 +676,9 @@ export class PveModeState {
           hitFlash: 0,
           dropHint: 'repair',
           guaranteed: 'repair',
+          vy: 0,
+          grounded: true,
+          standingPlatformIdx: 1,
         },
       ];
     }
@@ -503,6 +692,7 @@ export class PveModeState {
     this.player.vy = 0;
     this.player.facing = 1;
     this.player.flags.grounded = true;
+    this.player.standingPlatformIdx = -1;
     this.clearPlayerTransientStates();
     this.entities = [this.player];
 
@@ -523,6 +713,7 @@ export class PveModeState {
       this.difficultyScale.dmg,
     );
     this.cameraX = 0;
+    this.cameraY = 0;
     this.cameraShake = 10;
 
     this.events.emitVfx('boss_roar', this.boss.x, this.boss.y + this.boss.height * 0.45, {
@@ -585,7 +776,336 @@ export class PveModeState {
       grounded: false,
       ageMs: 0,
       maxLifeMs: PICKUP_LIFE_MS,
+      standingPlatformIdx: -1,
     });
+  }
+
+  private stepCrates(dtSec: number): void {
+    const minX = this.bounds.wallInset + CRATE_WIDTH * 0.5;
+    const maxX = this.bounds.worldWidth - this.bounds.wallInset - CRATE_WIDTH * 0.5;
+    for (const c of this.crates) {
+      c.hitFlash = Math.max(0, c.hitFlash - dtSec * 6);
+      let carried = false;
+      if (c.grounded && c.standingPlatformIdx >= 0) {
+        const carrier = this.platforms[c.standingPlatformIdx];
+        if (carrier && !carrier.broken) {
+          c.x = clamp(c.x + ((carrier.vx ?? 0) + (carrier.conveyorSpeed ?? 0)) * dtSec, minX, maxX);
+          const surfY = getPlatformSurfaceY(carrier, c.x);
+          if (c.x >= carrier.x && c.x <= carrier.x + carrier.width) {
+            c.y = surfY - c.height;
+            c.vy = 0;
+            carried = true;
+          } else {
+            c.standingPlatformIdx = -1;
+            c.grounded = false;
+          }
+        } else {
+          c.standingPlatformIdx = -1;
+          c.grounded = false;
+        }
+      }
+
+      if (!carried && (!c.grounded || c.y + c.height < this.bounds.groundY - 1)) {
+        const prevBottom = c.y + c.height;
+        c.vy = Math.min(MAX_FALL_SPEED, c.vy + GRAVITY * dtSec);
+        c.y += c.vy * dtSec;
+        const newBottom = c.y + c.height;
+        for (let i = 0; i < this.platforms.length; i++) {
+          const plat = this.platforms[i]!;
+          if (plat.broken) continue;
+          if (c.x < plat.x || c.x > plat.x + plat.width) continue;
+          const surfY = getPlatformSurfaceY(plat, c.x);
+          if (c.vy >= 0 && prevBottom <= surfY + 12 && newBottom >= surfY) {
+            c.y = surfY - c.height;
+            c.vy = 0;
+            c.grounded = true;
+            c.standingPlatformIdx = i;
+            break;
+          }
+        }
+        if (c.y + c.height >= this.bounds.groundY) {
+          c.y = this.bounds.groundY - c.height;
+          c.vy = 0;
+          c.grounded = true;
+          c.standingPlatformIdx = -1;
+        }
+      }
+    }
+  }
+
+  private fireBunkerMgRound(prop: RuntimeProp, ctx: CombatContext): void {
+    const cx = prop.x + prop.width * 0.5;
+    const pivotY = prop.y + prop.height * 0.34;
+    const muzzleX = cx + Math.cos(prop.aimAngle) * (prop.width * 0.5 + 8);
+    const muzzleY = pivotY + Math.sin(prop.aimAngle) * 18;
+    const speed = 620;
+    const spread = (this.rng() - 0.5) * 0.08;
+    const shotAngle = prop.aimAngle + spread;
+    this.projectiles.push({
+      id: ctx.nextProjectileId(),
+      ownerId: prop.id,
+      sourceRefId: prop.id,
+      team: 'enemy',
+      ownerTeam: 'enemy',
+      kind: 'bullet',
+      x: muzzleX,
+      y: muzzleY,
+      prevX: muzzleX,
+      prevY: muzzleY,
+      vx: Math.cos(shotAngle) * speed,
+      vy: Math.sin(shotAngle) * speed,
+      radius: 5,
+      angle: shotAngle,
+      damage: 8 * this.difficultyScale.dmg,
+      blastRadius: 0,
+      color: '#ffcb5c',
+      ageMs: 0,
+      maxLifeMs: 1700,
+      piercing: false,
+      gravityScale: 0.02,
+      trail: [{ x: muzzleX, y: muzzleY }],
+      hitIds: new Set<string>(),
+      armorBypass: 0,
+      knockback: 50,
+      pullForce: 0,
+    });
+    prop.muzzleFlash = 1;
+    this.events.emitVfx('muzzle', muzzleX, muzzleY, {
+      angle: shotAngle,
+      radius: 16,
+      color: '#ffcb5c',
+      intensity: 0.9,
+    });
+    this.events.emitAudio('fire_mg', { volume: 0.45, pitch: 0.92 });
+  }
+
+  private fireBunkerMortar(prop: RuntimeProp, ctx: CombatContext): void {
+    const cx = prop.x + prop.width * 0.5;
+    const pivotY = prop.y + prop.height * 0.28;
+    const targetX = this.player.x;
+    const targetY = this.player.y + this.player.height * 0.5;
+    const dx = targetX - cx;
+    const dy = targetY - pivotY;
+    const gScale = 0.78;
+    const g = GRAVITY * gScale;
+    const flightTime = clamp(Math.abs(dx) / 420 + 0.55, 0.8, 1.38);
+    const vx = clamp(dx / flightTime, -520, 520);
+    const vy = clamp((dy - 0.5 * g * flightTime * flightTime) / flightTime, -780, -240);
+    const shotAngle = Math.atan2(vy, vx);
+    prop.aimAngle = shotAngle;
+    const muzzleX = cx + Math.cos(shotAngle) * 28;
+    const muzzleY = pivotY + Math.sin(shotAngle) * 20;
+    this.projectiles.push({
+      id: ctx.nextProjectileId(),
+      ownerId: prop.id,
+      sourceRefId: prop.id,
+      team: 'enemy',
+      ownerTeam: 'enemy',
+      kind: 'mortar',
+      x: muzzleX,
+      y: muzzleY,
+      prevX: muzzleX,
+      prevY: muzzleY,
+      vx,
+      vy,
+      radius: 9,
+      angle: shotAngle,
+      damage: 18 * this.difficultyScale.dmg,
+      blastRadius: 56,
+      color: '#ff7b29',
+      ageMs: 0,
+      maxLifeMs: 3200,
+      piercing: false,
+      gravityScale: gScale,
+      trail: [{ x: muzzleX, y: muzzleY }],
+      hitIds: new Set<string>(),
+      armorBypass: 0.1,
+      knockback: 140,
+      pullForce: 0,
+    });
+    prop.muzzleFlash = 1;
+    this.events.emitVfx('muzzle', muzzleX, muzzleY, {
+      angle: shotAngle,
+      radius: 24,
+      color: '#ff7b29',
+      intensity: 1,
+    });
+    this.events.emitAudio('fire_mortar', { volume: 0.58, pitch: 0.88 });
+  }
+
+  private stepProps(ctx: CombatContext, dtSec: number, dtMs: number): void {
+    const canBunkersFire =
+      this.player.alive && (this.phase === 'playing' || this.phase === 'zone_clear');
+
+    for (const prop of this.props) {
+      prop.hitFlash = Math.max(0, prop.hitFlash - dtSec * 6);
+      prop.muzzleFlash = Math.max(0, prop.muzzleFlash - dtSec * 9);
+
+      if (!prop.alive) {
+        prop.destroyAgeMs += dtMs;
+        continue;
+      }
+
+      // Chain-detonation countdown for ignited barrels.
+      if (prop.kind === 'barrel' && prop.chainDetonateTimerMs !== null) {
+        prop.chainDetonateTimerMs -= dtMs;
+        prop.hitFlash = 1;
+        if (prop.chainDetonateTimerMs <= 0) {
+          detonateBarrel(ctx, prop, null);
+          continue;
+        }
+      }
+
+      // Platform carry & gravity for dynamic props (barrels & barricades; bunkers follow moving deck if mounted).
+      const minX = this.bounds.wallInset;
+      const maxX = Math.max(minX, this.bounds.worldWidth - this.bounds.wallInset - prop.width);
+      let carried = false;
+      if (prop.grounded && prop.standingPlatformIdx >= 0) {
+        const carrier = this.platforms[prop.standingPlatformIdx];
+        if (carrier && !carrier.broken) {
+          const carryX = ((carrier.vx ?? 0) + (carrier.conveyorSpeed ?? 0)) * dtSec;
+          prop.x = clamp(prop.x + carryX, minX, maxX);
+          const cx = prop.x + prop.width * 0.5;
+          if (cx >= carrier.x && cx <= carrier.x + carrier.width) {
+            prop.y = getPlatformSurfaceY(carrier, cx) - prop.height;
+            prop.vy = 0;
+            carried = true;
+          } else {
+            prop.standingPlatformIdx = -1;
+            prop.grounded = false;
+          }
+        } else {
+          prop.standingPlatformIdx = -1;
+          prop.grounded = false;
+        }
+      }
+
+      if (
+        !carried &&
+        (prop.kind === 'barrel' || prop.kind === 'barricade') &&
+        (!prop.grounded || prop.y + prop.height < this.bounds.groundY - 1)
+      ) {
+        const prevBottom = prop.y + prop.height;
+        prop.vy = Math.min(MAX_FALL_SPEED, prop.vy + GRAVITY * dtSec);
+        prop.y += prop.vy * dtSec;
+        const newBottom = prop.y + prop.height;
+        const cx = prop.x + prop.width * 0.5;
+        for (let i = 0; i < this.platforms.length; i++) {
+          const plat = this.platforms[i]!;
+          if (plat.broken) continue;
+          if (cx < plat.x || cx > plat.x + plat.width) continue;
+          const surfY = getPlatformSurfaceY(plat, cx);
+          if (prop.vy >= 0 && prevBottom <= surfY + 12 && newBottom >= surfY) {
+            prop.y = surfY - prop.height;
+            prop.vy = 0;
+            prop.grounded = true;
+            prop.standingPlatformIdx = i;
+            break;
+          }
+        }
+        if (prop.y + prop.height >= this.bounds.groundY) {
+          prop.y = this.bounds.groundY - prop.height;
+          prop.vy = 0;
+          prop.grounded = true;
+          prop.standingPlatformIdx = -1;
+        }
+      }
+
+      if (prop.kind === 'barrel') {
+        const bRect = getTopLeftRect(prop.x, prop.y, prop.width, prop.height);
+        // Active saw pits / lava vents ignite dropped barrels!
+        for (const h of this.hazards) {
+          if (!h.active) continue;
+          const isLava = h.def.kind === 'lava_vent';
+          const effectiveTop = isLava ? h.y + h.height - LAVA_VENT_HEIGHT : h.y;
+          const effectiveHeight = isLava ? LAVA_VENT_HEIGHT : h.height;
+          const hRect = getTopLeftRect(h.x, effectiveTop, h.width, effectiveHeight);
+          if (rectsOverlap(bRect, hRect)) {
+            damageProp(ctx, prop, Math.max(60, h.def.damage * 3) * dtSec, null);
+            break;
+          }
+        }
+        if (!prop.alive) continue;
+
+        // High-speed vehicle ram detonates/damages barrel.
+        for (const ent of this.entities) {
+          if (!ent.alive) continue;
+          if (Math.abs(ent.vx) < 185 && !ent.flags.dashing) continue;
+          const eRect = getCenteredRect(ent.x, ent.y, ent.width, ent.height);
+          if (rectsOverlap(eRect, bRect)) {
+            damageProp(ctx, prop, Math.max(prop.hp, 32), ent);
+            break;
+          }
+        }
+        if (!prop.alive) continue;
+
+        // Boss charge or slam ram detonates barrel right in the Boss's face!
+        if (this.boss && this.boss.alive) {
+          const bossRect = getCenteredRect(this.boss.x, this.boss.y, this.boss.width, this.boss.height);
+          if (
+            rectsOverlap(bossRect, bRect) &&
+            (this.boss.attackState === 'charge' ||
+              this.boss.attackState === 'slam' ||
+              Math.abs(this.boss.vx) >= 130)
+          ) {
+            damageProp(ctx, prop, prop.hp, null);
+          }
+        }
+        continue;
+      }
+
+      if (prop.kind !== 'bunker_mg' && prop.kind !== 'bunker_mortar') {
+        continue;
+      }
+
+      if (!canBunkersFire) {
+        prop.telegraphTimerMs = 0;
+        prop.burstLeft = 0;
+        continue;
+      }
+
+      const cx = prop.x + prop.width * 0.5;
+      const pivotY = prop.y + prop.height * 0.34;
+      const dx = this.player.x - cx;
+      const dy = this.player.y + this.player.height * 0.45 - pivotY;
+      const dist = Math.hypot(dx, dy);
+      prop.facing = dx < 0 ? -1 : 1;
+      if (prop.kind === 'bunker_mg') {
+        prop.aimAngle = Math.atan2(dy, dx);
+      } else {
+        prop.aimAngle = prop.facing === 1 ? -0.78 : Math.PI + 0.78;
+      }
+
+      const intervalMs = prop.fireIntervalMs ?? (prop.kind === 'bunker_mg' ? 1250 : 2100);
+      if (prop.burstLeft > 0) {
+        prop.burstTimerMs -= dtMs;
+        if (prop.burstTimerMs <= 0) {
+          this.fireBunkerMgRound(prop, ctx);
+          prop.burstLeft -= 1;
+          prop.burstTimerMs = BUNKER_MG_BURST_INTERVAL_MS;
+        }
+      } else if (prop.telegraphTimerMs > 0) {
+        prop.telegraphTimerMs -= dtMs;
+        prop.hitFlash = Math.max(prop.hitFlash, 0.55);
+        if (prop.telegraphTimerMs <= 0) {
+          prop.telegraphTimerMs = 0;
+          prop.fireCooldownMs = intervalMs;
+          if (prop.kind === 'bunker_mg') {
+            this.fireBunkerMgRound(prop, ctx);
+            prop.burstLeft = BUNKER_MG_BURST_COUNT - 1;
+            prop.burstTimerMs = BUNKER_MG_BURST_INTERVAL_MS;
+          } else {
+            this.fireBunkerMortar(prop, ctx);
+          }
+        }
+      } else {
+        prop.fireCooldownMs = Math.max(0, prop.fireCooldownMs - dtMs);
+        if (prop.fireCooldownMs <= 0 && dist <= BUNKER_RANGE_PX) {
+          prop.telegraphTimerMs = prop.kind === 'bunker_mg' ? 320 : 480;
+          prop.hitFlash = 0.75;
+        }
+      }
+    }
   }
 
   private stepPickups(dtSec: number): void {
@@ -600,16 +1120,40 @@ export class PveModeState {
         continue;
       }
 
+      if (p.grounded && p.standingPlatformIdx >= 0) {
+        const carrier = this.platforms[p.standingPlatformIdx];
+        if (carrier && !carrier.broken) {
+          p.x = clamp(
+            p.x + ((carrier.vx ?? 0) + (carrier.conveyorSpeed ?? 0)) * dtSec,
+            48,
+            this.bounds.worldWidth - 48,
+          );
+          if (p.x >= carrier.x && p.x <= carrier.x + carrier.width) {
+            p.y = getPlatformSurfaceY(carrier, p.x) - p.radius;
+          } else {
+            p.standingPlatformIdx = -1;
+            p.grounded = false;
+          }
+        } else {
+          p.standingPlatformIdx = -1;
+          p.grounded = false;
+        }
+      }
+
       if (!p.grounded) {
         const prevBottom = p.y + p.radius;
         p.vy = Math.min(720, p.vy + GRAVITY * 0.8 * dtSec);
         p.y += p.vy * dtSec;
         const newBottom = p.y + p.radius;
-        for (const plat of this.platforms) {
-          if (p.x >= plat.x && p.x <= plat.x + plat.width && p.vy >= 0 && prevBottom <= plat.y + 8 && newBottom >= plat.y) {
-            p.y = plat.y - p.radius;
+        for (let pIdx = 0; pIdx < this.platforms.length; pIdx++) {
+          const plat = this.platforms[pIdx]!;
+          if (plat.broken) continue;
+          const surfY = getPlatformSurfaceY(plat, p.x);
+          if (p.x >= plat.x && p.x <= plat.x + plat.width && p.vy >= 0 && prevBottom <= surfY + 10 && newBottom >= surfY) {
+            p.y = surfY - p.radius;
             p.vy = 0;
             p.grounded = true;
+            p.standingPlatformIdx = pIdx;
             break;
           }
         }
@@ -617,6 +1161,7 @@ export class PveModeState {
           p.y = this.bounds.groundY - p.radius;
           p.vy = 0;
           p.grounded = true;
+          p.standingPlatformIdx = -1;
         }
       }
 
@@ -710,6 +1255,7 @@ export class PveModeState {
       boss: this.boss,
       projectiles: this.projectiles,
       crates: this.crates,
+      props: this.props,
       secretDoor: this.secretDoor,
       platforms: this.platforms,
       bounds: this.bounds,
@@ -742,6 +1288,34 @@ export class PveModeState {
           this.spawnPickup(victim.x, victim.y + victim.height * 0.45, rollPickupKind(this.rng));
         }
       },
+      onPlatformDamaged: (platIdx, hp, hitFlash, broken) => {
+        const basePlat = this.basePlatforms[platIdx];
+        if (!basePlat) return;
+        const key = getPlatformKey(basePlat, platIdx);
+        const st = this.platformStates.get(key);
+        if (st) {
+          st.hp = hp;
+          st.hitFlash = hitFlash;
+          st.broken = broken;
+        }
+      },
+      onPlatformBroken: (platIdx) => {
+        this.releaseObjectsFromPlatform(platIdx);
+      },
+      onPropDestroyed: (prop) => {
+        const cx = prop.x + prop.width * 0.5;
+        if (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') {
+          this.stats.enemiesDestroyed += 1;
+          this.player.score += BUNKER_SCORE_REWARD;
+          this.stats.score = Math.round(this.player.score);
+          this.stats.scrapEarned += BUNKER_SCRAP_REWARD;
+          if (prop.dropGuaranteed) {
+            this.spawnPickup(cx, prop.y + prop.height * 0.4, prop.dropGuaranteed);
+          }
+        } else if (prop.kind === 'barricade' && prop.dropGuaranteed) {
+          this.spawnPickup(cx, prop.y + prop.height * 0.4, prop.dropGuaranteed);
+        }
+      },
     };
   }
 
@@ -770,6 +1344,8 @@ export class PveModeState {
     this.timeMs += dtMs;
     this.stats.durationSec = Math.round(this.timeMs / 100) / 10;
     this.cameraShake = Math.max(0, this.cameraShake - (dtMs / 1000) * 28);
+    this.decayPlatformFlashes(dtSec);
+    this.platforms = this.evaluateActivePlatforms(this.timeMs);
 
     // During boss_intro (1100ms), lock player & boss movement and attacks.
     if (this.phase === 'boss_intro') {
@@ -780,6 +1356,7 @@ export class PveModeState {
       const maxCamX = Math.max(0, this.bounds.worldWidth - LOGICAL_WIDTH);
       const targetCamX = clamp(this.player.x - LOGICAL_WIDTH * 0.42, 0, maxCamX);
       this.cameraX = lerp(this.cameraX, targetCamX, clamp(dtSec * 7.5, 0, 1));
+      this.cameraY = lerp(this.cameraY, 0, clamp(dtSec * 6.5, 0, 1));
       if (this.phaseTimerMs <= 0) {
         this.phase = 'playing';
         this.phaseTimerMs = 0;
@@ -799,10 +1376,8 @@ export class PveModeState {
 
     const ctx = this.buildCombatContext();
 
-    // Update crate & door hit flashes.
-    for (const c of this.crates) {
-      c.hitFlash = Math.max(0, c.hitFlash - dtSec * 6);
-    }
+    // Update crate gravity/carry & door hit flashes.
+    this.stepCrates(dtSec);
     if (this.secretDoor && this.secretDoor.active && !this.secretDoor.triggered) {
       this.secretDoor.pulsePhase += dtSec * 4;
       this.secretDoor.hitFlash = Math.max(0, this.secretDoor.hitFlash - dtSec * 6);
@@ -829,7 +1404,17 @@ export class PveModeState {
       if (!ent.alive) continue;
       const input = ent.isPlayer
         ? p1Input
-        : computeEnemyInput(ent, this.player, simDtMs, this.rng, this.hazards, this.bounds);
+        : computeEnemyInput(
+            ent,
+            this.player,
+            simDtMs,
+            this.rng,
+            this.hazards,
+            this.bounds,
+            this.platforms,
+            this.props,
+            this.jumpPads,
+          );
       const canControl = ent.flags.stunnedTimerMs <= 0 && !ent.flags.flipped;
       const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
@@ -850,8 +1435,10 @@ export class PveModeState {
       if (!wasBossZone && this.isBossZone) {
         return;
       }
-      stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events);
+      stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events, this.props);
     }
+
+    stepJumpPads(this.jumpPads, this.entities, simDtMs, this.events);
 
     // Remove dead enemy corpses promptly after spawning explosion VFX.
     this.entities = this.entities.filter((e) => e.isPlayer || e.alive);
@@ -903,6 +1490,7 @@ export class PveModeState {
     if (doorBroken) {
       return;
     }
+    this.stepProps(ctx, dtSec, simDtMs);
     stepHazards(ctx, this.hazards, this.entities, simDtMs);
     this.stepPickups(dtSec);
 
@@ -924,10 +1512,13 @@ export class PveModeState {
       return;
     }
 
-    // Zone clear & GO! progression logic (non-boss zones).
+    // Zone clear & GO! progression logic (non-boss zones; bunkers count as clear targets!).
     if (!this.isBossZone) {
       const aliveEnemies = this.entities.filter((e) => e.team === 'enemy' && e.alive).length;
-      if (!this.zoneCleared && aliveEnemies === 0 && this.pendingSpawns.length === 0) {
+      const aliveBunkers = this.props.filter(
+        (p) => p.alive && (p.kind === 'bunker_mg' || p.kind === 'bunker_mortar'),
+      ).length;
+      if (!this.zoneCleared && aliveEnemies === 0 && aliveBunkers === 0 && this.pendingSpawns.length === 0) {
         this.zoneCleared = true;
         this.advanceArrowVisible = true;
         this.bounds.unlockRightWall = true;
@@ -951,10 +1542,12 @@ export class PveModeState {
       }
     }
 
-    // Smooth camera tracking clamped to world bounds.
+    // Smooth camera tracking clamped to world bounds (with vertical elevation follow).
     const maxCamX = Math.max(0, this.bounds.worldWidth - LOGICAL_WIDTH);
     const targetCamX = clamp(this.player.x - LOGICAL_WIDTH * 0.42, 0, maxCamX);
     this.cameraX = lerp(this.cameraX, targetCamX, clamp(dtSec * 7.5, 0, 1));
+    const targetCamY = this.player.y < 290 ? clamp(this.player.y - 290, -90, 0) : 0;
+    this.cameraY = lerp(this.cameraY, targetCamY, clamp(dtSec * 6.5, 0, 1));
   }
 
   getSnapshot(overridePhase?: GamePhase): GameSnapshot {
@@ -982,7 +1575,7 @@ export class PveModeState {
       zoneCleared: this.zoneCleared,
       advanceArrowVisible: this.advanceArrowVisible,
       cameraX: this.cameraX,
-      cameraY: 0,
+      cameraY: this.cameraY,
       cameraShake: this.cameraShake,
       hitstopMs: this.hitstopMs,
       slowMoScale: this.slowMoScale,
@@ -992,6 +1585,8 @@ export class PveModeState {
       wallInset: this.bounds.wallInset,
       platforms: this.platforms.map((p) => ({ ...p })),
       hazards: this.hazards.map(toHazardSnapshot),
+      jumpPads: this.jumpPads.map(toJumpPadSnapshot),
+      props: this.props.map(toPropSnapshot),
       entities: this.entities.map(toEntitySnapshot),
       boss: this.boss ? toBossSnapshot(this.boss) : null,
       projectiles: this.projectiles.map(toProjectileSnapshot),

@@ -499,7 +499,8 @@ export function createAudioController(): AudioControllerLike {
       event.type === 'hit_armor' ||
       event.type === 'melee_saw' ||
       event.type === 'melee_flame' ||
-      event.type === 'explosion_sm'
+      event.type === 'explosion_sm' ||
+      event.type === 'explosion_lg'
         ? 0.95 + Math.random() * 0.1
         : 1;
     const pitch = basePitch * jitter;
@@ -564,10 +565,11 @@ export function createAudioController(): AudioControllerLike {
         playNoiseAt(now, 0.34, 0.36 * vol, 'lowpass', 1750 * pitch, 130, sfxGain, 'sfx', pan);
         break;
       case 'explosion_lg':
-        // Sub-bass shockwave punch + heavy metal overdriven roar + trailing rubble crackle
-        playToneAt(now, 92 * pitch, 22, 0.68, 'sine', 0.48 * vol, sfxGain, 'sfx', pan);
-        playToneAt(now, 128 * pitch, 26, 0.56, 'sawtooth', 0.26 * vol, driveOut, 'sfx', pan);
-        playNoiseAt(now, 0.68, 0.48 * vol, 'lowpass', 2200 * pitch, 88, sfxGain, 'sfx', pan);
+        // Layered arcade chain-blast: sub-bass punch + overdriven roar + delayed shrapnel crackle tail
+        playToneAt(now, 96 * pitch, 22, 0.72, 'sine', 0.48 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 136 * pitch, 26, 0.56, 'sawtooth', 0.26 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.66, 0.46 * vol, 'lowpass', 2350 * pitch, 92, sfxGain, 'sfx', pan);
+        playNoiseAt(now + 0.085, 0.38, 0.24 * vol, 'bandpass', 1650 * pitch, 320, sfxGain, 'sfx', pan, 1.4);
         break;
       case 'shield_up':
         playToneAt(now, 320 * pitch, 780 * pitch, 0.16, 'sine', 0.22 * vol, sfxGain, 'sfx', pan);
@@ -587,11 +589,19 @@ export function createAudioController(): AudioControllerLike {
         playToneAt(now + 0.06, 659 * pitch, 880 * pitch, 0.12, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
         break;
       case 'crate_break':
-        playNoiseAt(now, 0.18, 0.28 * vol, 'bandpass', 1100 * pitch, 240, sfxGain, 'sfx', pan);
-        playToneAt(now, 180 * pitch, 58, 0.14, 'triangle', 0.24 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.2, 0.28 * vol, 'bandpass', 1150 * pitch, 240, sfxGain, 'sfx', pan, 1.1);
+        playNoiseAt(now + 0.04, 0.14, 0.18 * vol, 'highpass', 1800 * pitch, 680, sfxGain, 'sfx', pan);
+        playToneAt(now, 180 * pitch, 56, 0.16, 'triangle', 0.24 * vol, sfxGain, 'sfx', pan);
         break;
       case 'jump':
-        playToneAt(now, 180 * pitch, 420 * pitch, 0.12, 'triangle', 0.18 * vol, sfxGain, 'sfx', pan);
+        if (basePitch >= 1.2) {
+          // Hydraulic pneumatic jump pad launch (high-pressure steam hiss + dual rising piston chirp)
+          playToneAt(now, 210 * pitch, 680 * pitch, 0.18, 'triangle', 0.24 * vol, sfxGain, 'sfx', pan);
+          playToneAt(now + 0.02, 320 * pitch, 880 * pitch, 0.14, 'square', 0.09 * vol, sfxGain, 'sfx', pan);
+          playNoiseAt(now, 0.24, 0.26 * vol, 'bandpass', 1400 * pitch, 3200 * pitch, sfxGain, 'sfx', pan, 1.2);
+        } else {
+          playToneAt(now, 180 * pitch, 420 * pitch, 0.12, 'triangle', 0.18 * vol, sfxGain, 'sfx', pan);
+        }
         break;
       case 'land':
         playToneAt(now, 112 * pitch, 38, 0.12, 'sine', 0.24 * vol, sfxGain, 'sfx', pan);

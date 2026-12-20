@@ -1,9 +1,12 @@
 import {
+  getPlatformSlopeAngle,
+  getPlatformSurfaceY,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   type CanvasRendererLike,
   type EmblemConfig,
   type GameSnapshot,
+  type PlatformDef,
   type TitleShowcaseOptions,
   type VehicleBlueprint,
   type VehiclePreviewOptions,
@@ -18,13 +21,16 @@ import {
   drawBackground,
   drawCrate,
   drawEntityWorldHud,
+  drawForegroundParallax,
   drawGroundDeck,
   drawHazard,
+  drawJumpPads,
   drawPickup,
   drawPlatform,
   drawProjectile,
   drawScreenOverlays,
   drawSecretDoor,
+  drawStageProps,
   drawZoneGate,
 } from './worldRenderer';
 
@@ -180,20 +186,26 @@ export function createCanvasRenderer(): CanvasRendererLike {
     }
   }
 
-  function findSupportSurfaceY(
+  function findSupportSurfaceInfo(
     x: number,
     feetY: number,
-    platforms: readonly { x: number; y: number; width: number }[],
+    platforms: readonly PlatformDef[],
     groundY: number,
-  ): number {
+  ): { y: number; slopeAngle: number } {
     let bestY = groundY;
+    let bestSlope = 0;
     for (let i = 0; i < platforms.length; i++) {
       const p = platforms[i]!;
-      if (x >= p.x - 18 && x <= p.x + p.width + 18 && p.y >= feetY - 12 && p.y < bestY) {
-        bestY = p.y;
+      if (p.broken) continue;
+      if (x >= p.x - 18 && x <= p.x + p.width + 18) {
+        const surfY = getPlatformSurfaceY(p, x);
+        if (surfY >= feetY - 16 && surfY < bestY) {
+          bestY = surfY;
+          bestSlope = getPlatformSlopeAngle(p);
+        }
       }
     }
-    return bestY;
+    return { y: bestY, slopeAngle: bestSlope };
   }
 
   function drawHookTether(
@@ -321,6 +333,23 @@ export function createCanvasRenderer(): CanvasRendererLike {
               battleVfx.spawnSawSparks(ent.x + ent.facing * 52, ent.y + ent.height * 0.62, ent.facing);
             }
           }
+          if (snapshot.props && snapshot.props.length > 0) {
+            for (const prop of snapshot.props) {
+              if (!prop.alive) continue;
+              const pRatio = prop.maxHp > 0 ? prop.hp / prop.maxHp : 1;
+              if ((prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') && pRatio < 0.65) {
+                battleVfx.spawnAmbientSmoke(
+                  prop.x + prop.width * (0.25 + Math.random() * 0.5),
+                  prop.y + 16,
+                  pRatio < 0.35 ? 12 : 8,
+                  '#261f1a',
+                  -52,
+                );
+              } else if (prop.kind === 'barrel' && pRatio < 0.5) {
+                battleVfx.spawnSawSparks(prop.x + prop.width * 0.65, prop.y, Math.random() < 0.5 ? -1 : 1);
+              }
+            }
+          }
           if (snapshot.boss && (snapshot.boss.alive || (snapshot.boss.deathProgress ?? 0) > 0)) {
             const bRatio = snapshot.boss.maxHp > 0 ? snapshot.boss.hp / snapshot.boss.maxHp : 1;
             const dyingBoss = !snapshot.boss.alive || (snapshot.boss.deathProgress ?? 0) > 0;
@@ -353,7 +382,7 @@ export function createCanvasRenderer(): CanvasRendererLike {
           lastShakeX = 0;
           lastShakeY = 0;
         } else {
-          // Clamped strictly inside 1.035x background overscan margin (±22px X, ±12px Y)
+          // Clamped strictly inside 1.07x background overscan margin (±44px X, ±25px Y)
           lastShakeX = Math.max(-18, Math.min(18, (Math.random() - 0.5) * 2 * fusedShake));
           lastShakeY = Math.max(-12, Math.min(12, (Math.random() - 0.5) * 1.4 * fusedShake));
         }
@@ -361,7 +390,7 @@ export function createCanvasRenderer(): CanvasRendererLike {
       const totalShakeX = Math.round(lastShakeX);
       const totalShakeY = Math.round(lastShakeY);
 
-      // 1) Parallax Background (screen space with 1.035x overscan & synced shake)
+      // 1) Parallax Background (screen space with 1.07x overscan, cameraY*0.25 linkage & synced shake)
       ctx.save();
       const hasBgArt = Boolean(imageCache.get(snapshot.bgArt));
       drawBackground(
@@ -377,6 +406,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
         snapshot.mode === 'pvp' ? 0 : 0.28,
         totalShakeX,
         totalShakeY,
+        snapshot.cameraY,
+        snapshot.mode === 'pvp' ? 0 : 0.25,
       );
 
       // 2) World Space Layer
@@ -407,9 +438,9 @@ export function createCanvasRenderer(): CanvasRendererLike {
         );
       }
 
-      // One-way elevated platforms
+      // One-way elevated platforms (ramps, elevators, conveyors, destructible scaffolds)
       for (const plat of snapshot.platforms) {
-        drawPlatform(ctx, plat);
+        drawPlatform(ctx, plat, snapshot.groundY, battleTimeSec, snapshot.timeMs);
       }
 
       // Ground scorch marks underneath entities & props
@@ -419,6 +450,9 @@ export function createCanvasRenderer(): CanvasRendererLike {
       for (const hazard of snapshot.hazards) {
         drawHazard(ctx, hazard, battleTimeSec);
       }
+
+      // Hydraulic launch jump pads
+      drawJumpPads(ctx, snapshot.jumpPads, battleTimeSec);
 
       // Random secret door blast hatch (PVE only)
       if (snapshot.secretDoor && snapshot.secretDoor.active) {
@@ -435,19 +469,28 @@ export function createCanvasRenderer(): CanvasRendererLike {
         drawPickup(ctx, pickup, battleTimeSec);
       }
 
-      // Contact shadows projected directly onto ground or supporting platform beneath each vehicle!
+      // Explosive barrels, sandbag barricades & fixed armored turret bunkers
+      drawStageProps(ctx, snapshot.props, battleTimeSec);
+
+      // Slope-aware contact shadows projected directly onto ground, ramp, or moving platform beneath each vehicle!
       const entityGroundDists = new Map<string, number>();
       for (const ent of snapshot.entities) {
         if (!ent.alive) continue;
         const feetY = ent.y + ent.height;
-        const supportY = findSupportSurfaceY(ent.x, feetY, snapshot.platforms, snapshot.groundY);
-        const distFromSupport = Math.max(0, supportY - feetY);
+        const support = findSupportSurfaceInfo(ent.x, feetY, snapshot.platforms, snapshot.groundY);
+        const distFromSupport = Math.max(0, support.y - feetY);
         entityGroundDists.set(ent.id, distFromSupport);
         const shadowScale = Math.max(0.35, 1 - distFromSupport / 280);
+        ctx.save();
+        ctx.translate(ent.x, support.y + 2);
+        if (support.slopeAngle !== 0) {
+          ctx.rotate(support.slopeAngle);
+        }
         ctx.fillStyle = `rgba(12, 9, 6, ${(0.42 * shadowScale).toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(ent.x, supportY + 2, 42 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, 42 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
       }
 
       // Boss (kept visible while alive OR during 1.5s death explosion wreckage!)
@@ -508,6 +551,18 @@ export function createCanvasRenderer(): CanvasRendererLike {
       }
 
       ctx.restore(); // end world space
+
+      // Subtle 1.12x foreground framing girders/hooks for PVE depth (keeps sightlines & HUD clear)
+      if (snapshot.mode === 'pve') {
+        drawForegroundParallax(
+          ctx,
+          LOGICAL_WIDTH,
+          LOGICAL_HEIGHT,
+          snapshot.cameraX,
+          snapshot.cameraY,
+          battleTimeSec,
+        );
+      }
 
       // 3) Screen space overlays (GO! arrow, Boss warning banner, sudden death vignette)
       drawScreenOverlays(ctx, snapshot, battleTimeSec);

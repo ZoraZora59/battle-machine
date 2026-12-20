@@ -307,7 +307,7 @@ function drawChassis(
           ctx.strokeStyle = withAlpha('#73f1ff', (0.48 + Math.sin(timeSec * 16 + px) * 0.18) * hoverFade);
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.ellipse(px, -2 + Math.min(28, groundDist * 0.3), (16 + Math.sin(timeSec * 12) * 3) * (0.65 + hoverFade * 0.35), 3.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(px, Math.max(-2, Math.min(92, groundDist)), (16 + Math.sin(timeSec * 12) * 3) * (0.65 + hoverFade * 0.35), 3.5, 0, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();

@@ -2,6 +2,7 @@ import {
   PRESET_BLUEPRINTS,
   PVP_RULES,
   cloneBlueprint,
+  evaluatePlatforms,
   getPvpArena,
   type AiDifficulty,
   type GameConfig,
@@ -15,7 +16,14 @@ import {
   type TeamSide,
 } from '@shared/index';
 import { computeAiInput } from './ai';
-import { applyHorizontalMovement, resolveEntityCollisions, stepEntityPhysics, tryJump } from './physics';
+import {
+  applyHorizontalMovement,
+  createRuntimeJumpPads,
+  resolveEntityCollisions,
+  stepEntityPhysics,
+  stepJumpPads,
+  tryJump,
+} from './physics';
 import { stepHazards, createRuntimeHazards } from './pveMode';
 import {
   EventQueue,
@@ -25,10 +33,13 @@ import {
   createRuntimeEntity,
   toEntitySnapshot,
   toHazardSnapshot,
+  toJumpPadSnapshot,
   toProjectileSnapshot,
   type CombatContext,
+  type PlatformRuntimeState,
   type RuntimeEntity,
   type RuntimeHazard,
+  type RuntimeJumpPad,
   type RuntimeProjectile,
   type WorldBounds,
 } from './runtime';
@@ -74,7 +85,10 @@ export class PvpModeState {
   private slowMoScale = 1;
   private pendingRoundOutcome: { winner: TeamSide | 'draw'; reason: MatchEndReason; delayMs: number } | null = null;
 
+  private basePlatforms: PlatformDef[];
+  private platformStates = new Map<string, PlatformRuntimeState>();
   private platforms: PlatformDef[];
+  private jumpPads: RuntimeJumpPad[];
   private hazards: RuntimeHazard[];
   private p1: RuntimeEntity;
   private p2: RuntimeEntity;
@@ -104,7 +118,9 @@ export class PvpModeState {
       unlockRightWall: false,
     };
 
-    this.platforms = this.arena.platforms.map((p) => ({ ...p }));
+    this.basePlatforms = this.arena.platforms.map((p) => ({ ...p }));
+    this.platforms = this.evaluateActivePlatforms(0);
+    this.jumpPads = createRuntimeJumpPads(this.arena.jumpPads);
     this.hazards = createRuntimeHazards(this.arena.hazards);
 
     const bp1 = cloneBlueprint(config.playerBlueprint);
@@ -139,6 +155,21 @@ export class PvpModeState {
     if (!this.skipCountdown) {
       this.startCountdown();
     }
+  }
+
+  private evaluateActivePlatforms(timeMs: number): PlatformDef[] {
+    const evaluated = evaluatePlatforms(this.basePlatforms, timeMs);
+    for (let i = 0; i < evaluated.length; i++) {
+      const plat = evaluated[i]!;
+      const st = this.platformStates.get(plat.id ?? `plat_${i}`);
+      if (st) {
+        plat.hp = st.hp;
+        plat.maxHp = st.maxHp;
+        plat.hitFlash = st.hitFlash;
+        plat.broken = st.broken;
+      }
+    }
+    return evaluated;
   }
 
   private startCountdown(): void {
@@ -196,6 +227,7 @@ export class PvpModeState {
     ent.weaponHeat = 0;
     ent.landingSquash = 0;
     ent.shieldParryFlash = 0;
+    ent.standingPlatformIdx = -1;
     ent.hitFlash = 0;
     ent.recoilOffset = 0;
     ent.muzzleFlash = 0;
@@ -227,6 +259,9 @@ export class PvpModeState {
     this.hitstopMs = 0;
     this.pendingRoundOutcome = null;
     this.projectiles = [];
+    this.platformStates.clear();
+    this.platforms = this.evaluateActivePlatforms(this.timeMs);
+    this.jumpPads = createRuntimeJumpPads(this.arena.jumpPads);
     this.hazards = createRuntimeHazards(this.arena.hazards);
     this.resetFighterForRound(this.p1, this.arena.p1SpawnX, 1);
     this.resetFighterForRound(this.p2, this.arena.p2SpawnX, -1);
@@ -253,6 +288,7 @@ export class PvpModeState {
       boss: null,
       projectiles: this.projectiles,
       crates: [],
+      props: [],
       secretDoor: null,
       platforms: this.platforms,
       bounds: this.bounds,
@@ -374,6 +410,7 @@ export class PvpModeState {
     }
     this.stats.durationSec = Math.round(this.timeMs / 100) / 10;
     this.cameraShake = Math.max(0, this.cameraShake - (dtMs / 1000) * 28);
+    this.platforms = this.evaluateActivePlatforms(this.timeMs);
 
     const ctx = this.buildCombatContext();
     const resolvedP2Input =
@@ -388,6 +425,7 @@ export class PvpModeState {
             simDtMs,
             this.rng,
             this.hazards,
+            this.jumpPads,
           );
 
     const pairs: Array<[RuntimeEntity, InputState]> = [
@@ -419,6 +457,10 @@ export class PvpModeState {
       }
       stepActiveMelee(ctx, ent, simDtMs);
       stepEntityPhysics(ent, dtSec, this.bounds, this.platforms, this.events);
+    }
+
+    if (!this.pendingRoundOutcome) {
+      stepJumpPads(this.jumpPads, this.entities, simDtMs, this.events);
     }
 
     resolveEntityCollisions(this.entities, null, dtSec, this.bounds, {
@@ -543,6 +585,8 @@ export class PvpModeState {
       wallInset: this.bounds.wallInset,
       platforms: this.platforms.map((p) => ({ ...p })),
       hazards: this.hazards.map(toHazardSnapshot),
+      jumpPads: this.jumpPads.map(toJumpPadSnapshot),
+      props: [],
       entities: this.entities.map(toEntitySnapshot),
       boss: null,
       projectiles: this.projectiles.map(toProjectileSnapshot),

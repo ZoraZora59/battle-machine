@@ -75,7 +75,7 @@ interface DebrisParticle {
   maxLife: number;
   color: string;
   size: number;
-  kind: 'shard' | 'casing' | 'gear' | 'wood';
+  kind: 'shard' | 'casing' | 'gear' | 'wood' | 'concrete' | 'steel';
   bounces: number;
 }
 
@@ -111,6 +111,8 @@ interface RingFx {
   maxLife: number;
   color: string;
   lineWidth: number;
+  vy?: number;
+  scaleY?: number;
 }
 
 interface SlashFx {
@@ -610,19 +612,21 @@ export class VfxSystem {
         if (!ev.text) return;
         const upper = ev.text.toUpperCase();
         const isComicWord =
-          /^(BAM|BOOM|CRUSH|PARRY|BREAK|KO|FLIP|SMASH|CRIT|BLOCK|GUARD|SUDDEN|FIGHT|GO)!*$/i.test(
+          /^(BAM|BOOM|CRUSH|PARRY|BREAK|KO|FLIP|SMASH|CRIT|BLOCK|GUARD|SUDDEN|FIGHT|GO|BOOST)!*$/i.test(
             upper.replace(/\s+/g, ''),
           ) ||
           upper.includes('PARRY') ||
           upper.includes('BREAK') ||
           upper.includes('CRUSH') ||
+          upper.includes('BOOST') ||
+          upper.includes('弹射') ||
           upper.includes('KO!');
         const isCrit =
           upper.includes('!') ||
           upper.includes('CRIT') ||
           (intensity >= 1.25 && /^\d+$/.test(upper));
         const life = (ev.durationMs ?? (isComicWord ? 860 : 760)) / 1000;
-        const bubbleFill = upper.includes('PARRY')
+        const bubbleFill = upper.includes('PARRY') || upper.includes('BOOST') || upper.includes('弹射')
           ? '#40d8ff'
           : upper.includes('BREAK')
             ? '#ff4d2e'
@@ -832,6 +836,140 @@ export class VfxSystem {
           },
           MAX_LIGHTNING,
         );
+        break;
+      }
+      case 'boost': {
+        // High-pressure cyan-white steam cone & rising hydraulic speed rings
+        const ringCol = ev.color ?? '#6ef4ff';
+        for (let r = 0; r < 2; r++) {
+          pushCapped(
+            this.rings,
+            {
+              x: ev.x,
+              y: ev.y - 6 - r * 14,
+              startR: 16 + r * 6,
+              endR: (ev.radius ?? 56) + r * 12,
+              life: 0.34 + r * 0.08,
+              maxLife: 0.34 + r * 0.08,
+              color: r === 0 ? '#ffffff' : ringCol,
+              lineWidth: r === 0 ? 4.8 : 3.4,
+              vy: -210 - r * 70,
+              scaleY: 0.32,
+            },
+            MAX_RING_FX,
+          );
+        }
+        // Upward jetting steam cone puffs
+        const puffCount = Math.round(7 * intensity);
+        for (let i = 0; i < puffCount; i++) {
+          const life = 0.28 + Math.random() * 0.18;
+          const spreadX = (Math.random() - 0.5) * 44;
+          pushCapped(
+            this.smoke,
+            {
+              x: ev.x + spreadX * 0.55,
+              y: ev.y - 4 - Math.random() * 14,
+              vx: spreadX * 1.6,
+              vy: -220 - Math.random() * 210 * intensity,
+              radius: 7 + Math.random() * 7,
+              grow: 20,
+              life,
+              maxLife: life,
+              color: i % 2 === 0 ? '#f4fdff' : '#b8f3ff',
+              outline: 0.42,
+              highlight: true,
+              cluster: false,
+              lobeAngle: Math.random() * Math.PI * 2,
+            },
+            MAX_SMOKE,
+          );
+        }
+        // Vertical high-speed cyan/white spark needles
+        for (let i = 0; i < 8; i++) {
+          const life = 0.22 + Math.random() * 0.14;
+          pushCapped(
+            this.sparks,
+            {
+              x: ev.x + (Math.random() - 0.5) * 42,
+              y: ev.y - Math.random() * 8,
+              vx: (Math.random() - 0.5) * 65,
+              vy: -260 - Math.random() * 220,
+              life,
+              maxLife: life,
+              color: i % 2 === 0 ? '#ffffff' : ringCol,
+              size: 2.4 + Math.random() * 1.8,
+              gravity: 120,
+            },
+            MAX_SPARKS,
+          );
+        }
+        this.addShake(3.2 * intensity);
+        break;
+      }
+      case 'rubble': {
+        // Rotating wood slats, cracked concrete blocks & riveted steel plates
+        const count = Math.round(14 * intensity);
+        const kinds: Array<'wood' | 'concrete' | 'steel' | 'gear'> = ['wood', 'concrete', 'steel'];
+        for (let i = 0; i < count; i++) {
+          const a = -Math.PI * (0.08 + Math.random() * 0.84);
+          const sp = 115 + Math.random() * 250 * intensity;
+          const life = 0.8 + Math.random() * 0.5;
+          const kind = i === 0 ? 'gear' : kinds[i % kinds.length]!;
+          const color =
+            kind === 'wood'
+              ? i % 2 === 0
+                ? '#ab7c42'
+                : '#6e4923'
+              : kind === 'concrete'
+                ? i % 2 === 0
+                  ? '#909188'
+                  : '#61625b'
+                : kind === 'gear'
+                  ? '#d69738'
+                  : ev.color ?? '#5e656b';
+          pushCapped(
+            this.debris,
+            {
+              x: ev.x + (Math.random() - 0.5) * 38,
+              y: ev.y + (Math.random() - 0.5) * 20,
+              vx: Math.cos(a) * sp,
+              vy: Math.sin(a) * sp - 70,
+              angle: Math.random() * Math.PI * 2,
+              vAngle: (Math.random() - 0.5) * 18,
+              life,
+              maxLife: life,
+              color,
+              size: kind === 'concrete' ? 6.5 + Math.random() * 5 : 5.5 + Math.random() * 5,
+              kind,
+              bounces: 0,
+            },
+            MAX_DEBRIS,
+          );
+        }
+        // Billowing dust cloud puffs
+        for (let i = 0; i < 5; i++) {
+          const life = 0.55 + Math.random() * 0.3;
+          pushCapped(
+            this.smoke,
+            {
+              x: ev.x + (Math.random() - 0.5) * 48,
+              y: ev.y + (Math.random() - 0.5) * 18,
+              vx: (Math.random() - 0.5) * 58,
+              vy: -32 - Math.random() * 44,
+              radius: 15 + Math.random() * 10,
+              grow: 24,
+              life,
+              maxLife: life,
+              color: i % 2 === 0 ? '#9c9282' : '#6c655b',
+              outline: 0.52,
+              highlight: false,
+              cluster: true,
+              lobeAngle: Math.random() * Math.PI * 2,
+            },
+            MAX_SMOKE,
+          );
+        }
+        this.addShake(5.5 * intensity);
         break;
       }
     }
@@ -1073,8 +1211,15 @@ export class VfxSystem {
       if (this.explosions[i]!.life <= 0) this.explosions.splice(i, 1);
     }
     for (let i = this.rings.length - 1; i >= 0; i--) {
-      this.rings[i]!.life -= dt;
-      if (this.rings[i]!.life <= 0) this.rings.splice(i, 1);
+      const r = this.rings[i]!;
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.rings.splice(i, 1);
+        continue;
+      }
+      if (r.vy) {
+        r.y += r.vy * dt;
+      }
     }
     for (let i = this.slashes.length - 1; i >= 0; i--) {
       this.slashes[i]!.life -= dt;
@@ -1183,7 +1328,11 @@ export class VfxSystem {
       ctx.strokeStyle = r.color;
       ctx.lineWidth = Math.max(1.5, r.lineWidth * (1 - t * 0.7));
       ctx.beginPath();
-      ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
+      if (r.scaleY !== undefined && r.scaleY < 1) {
+        ctx.ellipse(r.x, r.y, radius, radius * r.scaleY, 0, 0, Math.PI * 2);
+      } else {
+        ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
+      }
       ctx.stroke();
       ctx.restore();
     }
@@ -1309,8 +1458,30 @@ export class VfxSystem {
         ctx.fillStyle = INK;
         ctx.fill();
       } else if (d.kind === 'wood') {
-        ctx.fillRect(-d.size * 0.8, -d.size * 0.34, d.size * 1.6, d.size * 0.68);
-        ctx.strokeRect(-d.size * 0.8, -d.size * 0.34, d.size * 1.6, d.size * 0.68);
+        ctx.fillRect(-d.size * 0.95, -d.size * 0.32, d.size * 1.9, d.size * 0.64);
+        ctx.strokeRect(-d.size * 0.95, -d.size * 0.32, d.size * 1.9, d.size * 0.64);
+        ctx.beginPath();
+        ctx.moveTo(-d.size * 0.6, 0);
+        ctx.lineTo(d.size * 0.6, 0);
+        ctx.stroke();
+      } else if (d.kind === 'concrete') {
+        ctx.beginPath();
+        ctx.moveTo(-d.size * 0.85, -d.size * 0.5);
+        ctx.lineTo(d.size * 0.3, -d.size * 0.8);
+        ctx.lineTo(d.size * 0.9, -d.size * 0.1);
+        ctx.lineTo(d.size * 0.55, d.size * 0.72);
+        ctx.lineTo(-d.size * 0.5, d.size * 0.68);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (d.kind === 'steel') {
+        ctx.fillRect(-d.size * 0.82, -d.size * 0.45, d.size * 1.64, d.size * 0.9);
+        ctx.strokeRect(-d.size * 0.82, -d.size * 0.45, d.size * 1.64, d.size * 0.9);
+        ctx.fillStyle = '#d4cab8';
+        ctx.beginPath();
+        ctx.arc(-d.size * 0.48, 0, Math.max(1.1, d.size * 0.14), 0, Math.PI * 2);
+        ctx.arc(d.size * 0.48, 0, Math.max(1.1, d.size * 0.14), 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.beginPath();
         ctx.moveTo(-d.size, -d.size * 0.4);

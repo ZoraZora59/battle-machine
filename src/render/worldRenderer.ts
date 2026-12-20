@@ -1,15 +1,19 @@
 import {
+  DEFAULT_GROUND_Y,
   getHullById,
+  getPlatformSurfaceY,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   type CrateSnapshot,
   type EntitySnapshot,
   type GameSnapshot,
   type HazardSnapshot,
+  type JumpPadSnapshot,
   type PickupSnapshot,
   type PlatformDef,
   type ProjectileSnapshot,
   type SecretDoorSnapshot,
+  type StagePropSnapshot,
 } from '@shared/index';
 import {
   drawDamageCracks,
@@ -21,6 +25,8 @@ import {
   drawSteelPlate,
   hash01,
   INK,
+  mixColor,
+  shadeColor,
   tracePolygon,
   traceRoundRect,
   withAlpha,
@@ -137,13 +143,15 @@ export function drawProceduralBackground(
   cameraX: number,
   timeSec: number,
   skyTint?: string,
+  cameraY = 0,
 ): void {
   const isFoundry = themeKey.includes('foundry');
   const isFortress = themeKey.includes('fortress');
   const isArena = themeKey.includes('arena') || themeKey.includes('pit') || themeKey.includes('dock');
+  const vertShift = Math.max(-28, Math.min(28, -cameraY * 0.25));
 
-  // Atmospheric gradient sky
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, groundY);
+  // Atmospheric gradient sky (overscanned vertically so upward cameraY never reveals bare gap)
+  const skyGrad = ctx.createLinearGradient(0, -40, 0, groundY + vertShift + 40);
   if (isFoundry) {
     skyGrad.addColorStop(0, '#1e1210');
     skyGrad.addColorStop(0.55, '#4c261c');
@@ -163,7 +171,10 @@ export function drawProceduralBackground(
     skyGrad.addColorStop(1, '#9c7858');
   }
   ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(-40, -40, width + 80, height + 80);
+
+  ctx.save();
+  ctx.translate(0, Math.round(vertShift));
 
   // Far parallax smoke plumes / storm clouds (world-indexed to prevent scroll flicker!)
   const farSpan = 210;
@@ -313,6 +324,7 @@ export function drawProceduralBackground(
       }
     }
   }
+  ctx.restore();
 }
 
 export function drawAtmosphereOverlay(
@@ -454,23 +466,27 @@ export function drawBackground(
   parallaxFactor = 0.28,
   shakeX = 0,
   shakeY = 0,
+  cameraY = 0,
+  verticalParallax = 0.25,
 ): void {
   const img = cache.get(bgArt);
   if (!img) {
     ctx.save();
     ctx.translate(shakeX, shakeY);
-    drawProceduralBackground(ctx, bgArt, width, height, groundY, cameraX, timeSec, skyTint);
+    drawProceduralBackground(ctx, bgArt, width, height, groundY, cameraX, timeSec, skyTint, cameraY);
     drawAtmosphereOverlay(ctx, bgArt, width, height, groundY, timeSec, cameraX);
     ctx.restore();
     return;
   }
 
-  // 1.035x overscan scale + synced camera shake eliminates black border gaps & ground line tearing!
-  const overscan = 1.035;
+  // 1.07x overscan scale + clamped vertical cameraY*0.25 linkage guarantees zero black border gaps even when camera tilts up onto high bridges!
+  const overscan = 1.07;
   const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight) * overscan;
   const drawW = Math.ceil(img.naturalWidth * scale);
   const drawH = Math.ceil(img.naturalHeight * scale);
-  const offsetY = Math.round((height - drawH) * 0.5 + shakeY);
+  const minOffsetY = height - drawH;
+  const rawOffsetY = Math.round((height - drawH) * 0.5 - cameraY * verticalParallax + shakeY);
+  const offsetY = Math.max(minOffsetY, Math.min(0, rawOffsetY));
   const period = drawW * 2;
   const rawScroll = Math.round(cameraX * parallaxFactor - shakeX);
   const scroll = ((rawScroll % period) + period) % period;
@@ -492,11 +508,12 @@ export function drawBackground(
   }
 
   // Subtle atmospheric darkening scrim so bold ink foreground vehicles pop effortlessly
-  const scrim = ctx.createLinearGradient(0, 0, 0, groundY);
+  const scrimBottom = Math.min(height, Math.max(120, groundY - cameraY * verticalParallax + shakeY));
+  const scrim = ctx.createLinearGradient(0, 0, 0, scrimBottom);
   scrim.addColorStop(0, 'rgba(18, 14, 10, 0.14)');
   scrim.addColorStop(1, 'rgba(18, 14, 10, 0.28)');
   ctx.fillStyle = scrim;
-  ctx.fillRect(0, 0, width, groundY);
+  ctx.fillRect(0, 0, width, scrimBottom);
 
   // Dynamic living atmosphere layered on top of real PNG art!
   drawAtmosphereOverlay(ctx, bgArt, width, height, groundY, timeSec, cameraX);
@@ -588,7 +605,565 @@ export function drawGroundDeck(
   }
 }
 
-export function drawPlatform(ctx: CanvasRenderingContext2D, p: PlatformDef): void {
+function drawArrowLamp(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  dir: 'up' | 'down' | 'left' | 'right',
+  litColor: string | null,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (dir === 'down') ctx.rotate(Math.PI);
+  else if (dir === 'right') ctx.rotate(Math.PI * 0.5);
+  else if (dir === 'left') ctx.rotate(-Math.PI * 0.5);
+
+  if (litColor) {
+    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 11);
+    glow.addColorStop(0, withAlpha(litColor, 0.72));
+    glow.addColorStop(1, withAlpha(litColor, 0));
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  tracePolygon(ctx, [
+    [0, -5.2],
+    [5.2, 1.5],
+    [2.1, 1.5],
+    [2.1, 5.2],
+    [-2.1, 5.2],
+    [-2.1, 1.5],
+    [-5.2, 1.5],
+  ]);
+  ctx.fillStyle = litColor ?? '#2a2e30';
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawRampPlatform(
+  ctx: CanvasRenderingContext2D,
+  p: PlatformDef,
+  groundY: number,
+): void {
+  const { x, width: w, height: h } = p;
+  const yL = p.y;
+  const yR = p.yEnd ?? p.y;
+
+  ctx.save();
+
+  // 1) Industrial triangular truss support struts extending strictly down to groundY
+  const bays = Math.max(2, Math.round(w / 78));
+  const bayW = w / bays;
+  const baseLimit = groundY;
+
+  // Diagonal truss web lines behind vertical columns
+  ctx.lineCap = 'round';
+  for (let i = 0; i < bays; i++) {
+    const x0 = x + i * bayW;
+    const x1 = x0 + bayW;
+    const top0 = getPlatformSurfaceY(p, x0) + h - 2;
+    const top1 = getPlatformSurfaceY(p, x1) + h - 2;
+    const h0 = baseLimit - top0;
+    const h1 = baseLimit - top1;
+    if (h0 > 18 || h1 > 18) {
+      // Dark ink border stroke
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 7.5;
+      ctx.beginPath();
+      ctx.moveTo(x0, top0);
+      ctx.lineTo(x1, baseLimit - 4);
+      if (h1 > 28 && h0 > 28) {
+        ctx.moveTo(x1, top1);
+        ctx.lineTo(x0, baseLimit - 4);
+      }
+      ctx.stroke();
+
+      // Steel truss fill highlight
+      ctx.strokeStyle = '#504b44';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+    }
+  }
+
+  // Vertical steel column posts & bolted floor anchor shoes
+  for (let i = 0; i <= bays; i++) {
+    const cx = x + i * bayW;
+    const topY = getPlatformSurfaceY(p, cx) + h - 4;
+    const colH = baseLimit - topY;
+    if (colH > 6) {
+      drawSteelPlate(ctx, cx - 5, topY, 10, colH, '#5c5851', '#2d2a25', 2, 2.2, 0.22);
+      if (baseLimit <= groundY + 4 && colH > 12) {
+        drawSteelPlate(ctx, cx - 11, baseLimit - 8, 22, 8, '#4f4a43', '#24201c', 2, 2, 0.18);
+        drawRivet(ctx, cx - 7, baseLimit - 4, 1.3, '#c8bca6');
+        drawRivet(ctx, cx + 7, baseLimit - 4, 1.3, '#c8bca6');
+      }
+    }
+  }
+
+  // 2) Sloped riveted steel girder beam
+  const beamGrad = ctx.createLinearGradient(x, Math.min(yL, yR), x, Math.max(yL, yR) + h);
+  beamGrad.addColorStop(0, '#8d887e');
+  beamGrad.addColorStop(0.35, '#666159');
+  beamGrad.addColorStop(1, '#312e29');
+
+  tracePolygon(ctx, [
+    [x, yL],
+    [x + w, yR],
+    [x + w, yR + h],
+    [x, yL + h],
+  ]);
+  ctx.fillStyle = beamGrad;
+  ctx.fill();
+
+  // Clip interior details inside sloped beam
+  ctx.save();
+  ctx.clip();
+
+  // Warm upper bevel specular strip running along the ramp deck
+  ctx.strokeStyle = 'rgba(255, 240, 200, 0.34)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x, yL + 2.5);
+  ctx.lineTo(x + w, yR + 2.5);
+  ctx.stroke();
+
+  // Lower shadow lip
+  ctx.strokeStyle = 'rgba(10, 8, 6, 0.42)';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x, yL + h - 2);
+  ctx.lineTo(x + w, yR + h - 2);
+  ctx.stroke();
+
+  // Cross girder plate seams
+  ctx.strokeStyle = withAlpha(INK, 0.38);
+  ctx.lineWidth = 2;
+  for (let i = 1; i < bays; i++) {
+    const sx = x + i * bayW;
+    const sy = getPlatformSurfaceY(p, sx);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx, sy + h);
+    ctx.stroke();
+  }
+
+  // Yellow-black hazard stripe end plates spanning full vertical height of sloped end caps
+  const capTop = Math.min(yL, yR) - 4;
+  const capH = Math.max(yL, yR) - Math.min(yL, yR) + h + 8;
+  drawHazardStripes(ctx, x, capTop, 24, capH, 5, '#f2b138', '#1e1915');
+  drawHazardStripes(ctx, x + w - 24, capTop, 24, capH, 5, '#f2b138', '#1e1915');
+  ctx.restore();
+
+  // Bold comic ink outer stroke
+  tracePolygon(ctx, [
+    [x, yL],
+    [x + w, yR],
+    [x + w, yR + h],
+    [x, yL + h],
+  ]);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Running-surface curb grip highlight
+  ctx.strokeStyle = '#d1c7b4';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x + 2, yL + 1.5);
+  ctx.lineTo(x + w - 2, yR + 1.5);
+  ctx.stroke();
+
+  // Rivet line along sloped web centerline
+  drawRivetRow(
+    ctx,
+    x + 32,
+    getPlatformSurfaceY(p, x + 32) + h * 0.56,
+    x + w - 32,
+    getPlatformSurfaceY(p, x + w - 32) + h * 0.56,
+    Math.max(2, Math.floor(w / 52)),
+    1.85,
+  );
+  ctx.restore();
+}
+
+function drawElevatorPlatform(
+  ctx: CanvasRenderingContext2D,
+  p: PlatformDef,
+  groundY: number,
+  timeSec: number,
+  timeMs?: number,
+): void {
+  const { x, y, width: w, height: h } = p;
+  const isHorizontal = p.motion?.axis === 'x';
+  const vx = p.vx ?? 0;
+  const vy = p.vy ?? 0;
+
+  ctx.save();
+
+  if (isHorizontal) {
+    // Compute world-locked stationary horizontal I-beam track when timeMs is available
+    let trackX = x - 18;
+    let trackW = w + 36;
+    if (p.motion && p.motion.periodMs > 0) {
+      const amp = Math.abs(p.motion.amplitude);
+      if (timeMs !== undefined) {
+        const omega = (Math.PI * 2) / p.motion.periodMs;
+        const offset = p.motion.amplitude * Math.sin(omega * timeMs + (p.motion.phase ?? 0));
+        const baseX = x - offset;
+        trackX = baseX - amp - 18;
+        trackW = w + amp * 2 + 36;
+      } else {
+        trackX = x - amp * 0.25 - 16;
+        trackW = w + amp * 0.5 + 32;
+      }
+    }
+
+    const railY = y + h + 8;
+    // Overhead/under-deck steel I-beam rail
+    drawSteelPlate(ctx, trackX, railY, trackW, 12, '#4a4e52', '#232629', 2, 2.6, 0.22);
+    ctx.strokeStyle = 'rgba(255, 240, 200, 0.22)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(trackX + 4, railY + 2.5);
+    ctx.lineTo(trackX + trackW - 4, railY + 2.5);
+    ctx.stroke();
+    // Recessed web notches along rail
+    ctx.fillStyle = '#1b1e20';
+    for (let rx = trackX + 16; rx < trackX + trackW - 18; rx += 28) {
+      ctx.fillRect(rx, railY + 4, 12, 4);
+    }
+    // End bumper stops with amber hazard caps
+    drawHazardStripes(ctx, trackX - 8, railY - 4, 12, 20, 4, '#f2a930', '#1c1713');
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(trackX - 8, railY - 4, 12, 20);
+    drawHazardStripes(ctx, trackX + trackW - 4, railY - 4, 12, 20, 4, '#f2a930', '#1c1713');
+    ctx.strokeRect(trackX + trackW - 4, railY - 4, 12, 20);
+
+    // Dual trolley bogie roller brackets clinging under the platform
+    const spin = timeSec * (vx * 0.14);
+    for (const bx of [x + 26, x + w - 26]) {
+      drawSteelPlate(ctx, bx - 14, y + h - 2, 28, 13, '#63686d', '#2e3134', 3, 2.2, 0.2);
+      for (const wx of [bx - 7, bx + 7]) {
+        drawSerratedWheel(ctx, wx, railY + 2, 5.5, 6, spin, '#adb3b8', '#42464a', 1.5, 1.8);
+      }
+    }
+  } else {
+    // Vertical guide rails & thick iron hoist chains extending cleanly up to rafters
+    const topReach = Math.min(-200, y - 420);
+    const botReach = Math.max(y + h, groundY);
+    for (const rx of [x + 10, x + w - 10]) {
+      // Guide rail channel running from ceiling to ground behind deck
+      ctx.fillStyle = '#25292b';
+      ctx.fillRect(rx - 4, topReach, 8, botReach - topReach);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx - 4, topReach, 8, botReach - topReach);
+
+      // Subtle guide slot ticks
+      ctx.fillStyle = '#474c50';
+      for (let ty = topReach + 12; ty < botReach - 8; ty += 22) {
+        ctx.fillRect(rx - 1.5, ty, 3, 8);
+      }
+
+      // Thick alternating iron hoist chain running upward from deck bracket
+      const chainX = rx < x + w * 0.5 ? rx + 11 : rx - 11;
+      for (let cy = y - 6; cy > topReach - 14; cy -= 11) {
+        const even = Math.abs(Math.round(cy / 11)) % 2 === 0;
+        ctx.fillStyle = even ? '#6b6760' : '#4a4641';
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.8;
+        traceRoundRect(ctx, chainX - (even ? 3.2 : 2.2), cy - 6, even ? 6.4 : 4.4, 9, 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      // Pulley clamp collar attached to top of elevator deck
+      drawSteelPlate(ctx, rx - 7, y - 6, 14, 12, '#73797e', '#363b3e', 3, 2, 0.28);
+      drawRivet(ctx, rx, y, 1.6, '#d6ccb8');
+    }
+  }
+
+  // Heavy steel moving deck body
+  drawSteelPlate(ctx, x, y, w, h, '#6d7880', '#343c42', 4, 3, 0.34);
+  drawHazardStripes(ctx, x + 3, y + 2, 22, 6, 4, '#f2b138', '#1e1915');
+  drawHazardStripes(ctx, x + w - 25, y + 2, 22, 6, 4, '#f2b138', '#1e1915');
+  drawRivetRow(ctx, x + 44, y + h * 0.56, x + w - 44, y + h * 0.56, Math.max(2, Math.floor((w - 50) / 48)), 1.9);
+
+  // Glowing cyan/amber directional indicator arrow lamps responding live to vx / vy!
+  const lampY = y + h * 0.52;
+  const pulse = 0.78 + Math.sin(timeSec * 12) * 0.22;
+  if (isHorizontal) {
+    const leftLit = vx < -6 ? withAlpha('#5eeeff', pulse) : null;
+    const rightLit = vx > 6 ? withAlpha('#ffb838', pulse) : null;
+    drawArrowLamp(ctx, x + 18, lampY + 2, 'left', leftLit);
+    drawArrowLamp(ctx, x + w - 18, lampY + 2, 'right', rightLit);
+  } else {
+    const upLit = vy < -6 ? withAlpha('#5eeeff', pulse) : null;
+    const downLit = vy > 6 ? withAlpha('#ffb838', pulse) : null;
+    drawArrowLamp(ctx, x + 18, lampY + 2, 'up', upLit);
+    drawArrowLamp(ctx, x + w - 18, lampY + 2, 'down', downLit);
+  }
+
+  ctx.restore();
+}
+
+function drawConveyorPlatform(
+  ctx: CanvasRenderingContext2D,
+  p: PlatformDef,
+  timeSec: number,
+): void {
+  const { x, y, width: w, height: h } = p;
+  const speed = p.conveyorSpeed ?? 0;
+  const dir = speed >= 0 ? 1 : -1;
+  const r = Math.max(9, h * 0.52);
+  const leftCx = x + r;
+  const rightCx = x + w - r;
+  const cy = y + h * 0.5;
+  const spacing = 28;
+  const scroll = ((timeSec * speed) % spacing + spacing) % spacing;
+
+  ctx.save();
+
+  // Inner dark rubberized belt body
+  traceRoundRect(ctx, x, y, w, h, h * 0.48);
+  ctx.fillStyle = '#24221f';
+  ctx.fill();
+
+  // Clipped moving tread cleats & amber directional arrows
+  ctx.save();
+  traceRoundRect(ctx, x + 2, y + 1, w - 4, h - 2, h * 0.46);
+  ctx.clip();
+
+  // Alternating metallic belt slats
+  ctx.fillStyle = '#383430';
+  for (let bx = x - spacing + scroll; bx < x + w + spacing; bx += spacing) {
+    ctx.fillRect(bx, y + 1, 8, h - 2);
+  }
+
+  // Scrolling crisp amber chevron arrows indicating conveyor push direction
+  ctx.strokeStyle = '#f2a830';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let ax = x - spacing + scroll + 14; ax < x + w + spacing; ax += spacing) {
+    ctx.beginPath();
+    ctx.moveTo(ax - 4 * dir, cy - 4.5);
+    ctx.lineTo(ax + 3.5 * dir, cy);
+    ctx.lineTo(ax - 4 * dir, cy + 4.5);
+    ctx.stroke();
+  }
+
+  // Subtle top glossy rim
+  ctx.fillStyle = 'rgba(255, 240, 200, 0.16)';
+  ctx.fillRect(x, y, w, 4);
+  ctx.restore();
+
+  // Top moving rubberized teeth bumps projecting cleanly above belt line
+  ctx.fillStyle = '#5c554c';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  for (let tx = x + r - spacing + scroll; tx < x + w - r + spacing; tx += spacing) {
+    if (tx < x + r || tx > x + w - r - 6) continue;
+    ctx.fillRect(tx, y - 2.5, 7, 3.5);
+    ctx.strokeRect(tx, y - 2.5, 7, 3.5);
+  }
+
+  // Belt frame heavy ink outline
+  traceRoundRect(ctx, x, y, w, h, h * 0.48);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Lower girder housing bar connecting rollers
+  drawSteelPlate(ctx, x + r, y + h - 4, Math.max(8, w - r * 2), 6, '#57534d', '#2b2824', 2, 1.8, 0.18);
+
+  // Rotating riveted end roller drums
+  const rollAngle = (timeSec * speed) / Math.max(4, r);
+  for (const rcx of [leftCx, rightCx]) {
+    ctx.save();
+    ctx.translate(rcx, cy);
+    ctx.rotate(rollAngle);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+    ctx.fillStyle = '#6f7370';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Inner hub ring & 4 rotating rivets
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+    ctx.fillStyle = '#3d3f3d';
+    ctx.fill();
+    ctx.stroke();
+
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * r * 0.36, Math.sin(a) * r * 0.36, 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = '#d4cab8';
+      ctx.fill();
+    }
+
+    // Center brass axle bolt
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(2.4, r * 0.2), 0, Math.PI * 2);
+    ctx.fillStyle = '#e5a438';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawScaffoldPlatform(
+  ctx: CanvasRenderingContext2D,
+  p: PlatformDef,
+  timeSec: number,
+): void {
+  const { x, y, width: w, height: h } = p;
+  const maxHp = p.maxHp ?? p.breakableHp ?? 50;
+  const hp = p.hp ?? maxHp;
+  const hpRatio = maxHp > 0 ? Math.max(0, Math.min(1, hp / maxHp)) : 1;
+  const flashing = (p.hitFlash ?? 0) > 0.08;
+  const jitterX = flashing ? Math.sin(timeSec * 85) * 2.2 : 0;
+  const sagY = hpRatio < 0.45 ? (0.45 - hpRatio) * 7 : 0;
+
+  ctx.save();
+  ctx.translate(jitterX, sagY);
+
+  // Under-deck crossed wood/steel X-bracing struts
+  const bays = Math.max(2, Math.round(w / 68));
+  const bayW = w / bays;
+  const strutDrop = 22;
+  for (let i = 0; i < bays; i++) {
+    const bx = x + i * bayW;
+    const intact = hpRatio > 0.35 || i % 2 === 0;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx + 4, y + h - 2);
+    ctx.lineTo(bx + bayW - 4, y + h + strutDrop);
+    if (intact) {
+      ctx.moveTo(bx + bayW - 4, y + h - 2);
+      ctx.lineTo(bx + 4, y + h + strutDrop);
+    } else {
+      // Splintered dangling broken brace
+      ctx.moveTo(bx + bayW - 4, y + h - 2);
+      ctx.lineTo(bx + bayW * 0.56, y + h + strutDrop * 0.58);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = i % 2 === 0 ? '#7d562d' : '#586066';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+  }
+
+  // Timber & steel hybrid plank deck
+  const baseCol = flashing ? '#fff2cc' : '#a8763e';
+  const darkCol = flashing ? '#ffd480' : '#5e3d1d';
+  drawSteelPlate(ctx, x, y, w, h, baseCol, darkCol, 3, 2.8, 0.24);
+
+  // Individual plank dividers & wood grain lines
+  ctx.strokeStyle = withAlpha(INK, 0.65);
+  ctx.lineWidth = 2;
+  for (let px = x + 36; px < x + w - 18; px += 38) {
+    ctx.beginPath();
+    ctx.moveTo(px, y + 2);
+    ctx.lineTo(px, y + h - 2);
+    ctx.stroke();
+    // Tiny loose nail rivets beside seam
+    drawRivet(ctx, px - 5, y + 6, 1.3, '#8f9499');
+    drawRivet(ctx, px + 5, y + h - 6, 1.3, '#8f9499');
+  }
+
+  // Bolted iron reinforcement corner gussets (tilted slightly loose when heavily damaged)
+  const looseRot = hpRatio < 0.55 ? 0.14 : 0;
+  for (const [cx, sign] of [
+    [x, 1],
+    [x + w - 16, -1],
+  ] as const) {
+    ctx.save();
+    ctx.translate(cx + 8, y + h * 0.5);
+    ctx.rotate(looseRot * sign);
+    drawSteelPlate(ctx, -8, -h * 0.5 - 1, 16, h + 2, '#5a6166', '#2e3336', 2, 2.2, 0.22);
+    drawRivet(ctx, 0, -4, 1.7, '#d1c7b4');
+    drawRivet(ctx, 0, 4, 1.7, '#d1c7b4');
+    ctx.restore();
+  }
+
+  // Hazard warning trim markers at ends
+  drawHazardStripes(ctx, x + 16, y + 2, 16, 5, 4, '#f2b138', '#1e1915');
+  drawHazardStripes(ctx, x + w - 32, y + 2, 16, 5, 4, '#f2b138', '#1e1915');
+
+  // Progressive splinter cracks as scaffold weakens
+  if (hpRatio < 0.9) {
+    const sev = 1 - hpRatio + 0.15;
+    drawDamageCracks(ctx, x + w * 0.32, y + h * 0.5, 22, sev, Math.round(x + 7), true);
+    drawDamageCracks(ctx, x + w * 0.68, y + h * 0.5, 24, sev, Math.round(x + 29), true);
+  }
+
+  // Compact durability bar when damaged
+  if (hpRatio < 0.99) {
+    const bw = Math.min(86, w * 0.42);
+    const bx = x + (w - bw) * 0.5;
+    const by = y - 10;
+    traceRoundRect(ctx, bx, by, bw, 5.5, 2);
+    ctx.fillStyle = '#181310';
+    ctx.fill();
+    if (hpRatio > 0) {
+      traceRoundRect(ctx, bx + 1, by + 1, (bw - 2) * hpRatio, 3.5, 1.5);
+      ctx.fillStyle = hpRatio > 0.45 ? '#f5a836' : '#ff4b36';
+      ctx.fill();
+    }
+    traceRoundRect(ctx, bx, by, bw, 5.5, 2);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function drawPlatform(
+  ctx: CanvasRenderingContext2D,
+  p: PlatformDef,
+  groundY = DEFAULT_GROUND_Y,
+  timeSec = 0,
+  timeMs?: number,
+): void {
+  if (p.broken) return;
+
+  if (p.kind === 'ramp' || (p.yEnd !== undefined && p.yEnd !== p.y)) {
+    drawRampPlatform(ctx, p, groundY);
+    return;
+  }
+  if (p.kind === 'elevator') {
+    drawElevatorPlatform(ctx, p, groundY, timeSec, timeMs);
+    return;
+  }
+  if (p.kind === 'conveyor') {
+    drawConveyorPlatform(ctx, p, timeSec);
+    return;
+  }
+  if (p.kind === 'scaffold') {
+    drawScaffoldPlatform(ctx, p, timeSec);
+    return;
+  }
+
   const { x, y, width, height } = p;
   if (p.kind === 'crate_stack') {
     drawSteelPlate(ctx, x, y, width, height, '#856037', '#4f371e', 4, 2.8, 0.25);
@@ -626,6 +1201,591 @@ export function drawPlatform(ctx: CanvasRenderingContext2D, p: PlatformDef): voi
   drawHazardStripes(ctx, x + 3, y + 2, 22, 6, 4, '#f2b138', '#1e1915');
   drawHazardStripes(ctx, x + width - 25, y + 2, 22, 6, 4, '#f2b138', '#1e1915');
   drawRivetRow(ctx, x + 34, y + height * 0.55, x + width - 34, y + height * 0.55, Math.max(2, Math.floor(width / 56)), 1.9);
+}
+
+export function drawJumpPads(
+  ctx: CanvasRenderingContext2D,
+  jumpPads: readonly JumpPadSnapshot[] | undefined,
+  timeSec: number,
+): void {
+  if (!jumpPads || jumpPads.length === 0) return;
+
+  for (const pad of jumpPads) {
+    const { x, y, width: w } = pad;
+    const cx = x + w * 0.5;
+    const comp = Math.max(0, Math.min(1, pad.compression ?? 0));
+    const ready = (pad.cooldownRatio ?? 0) <= 0.05;
+    const baseH = 9;
+    const plateH = 10;
+    const liftH = 18 - comp * 12;
+    const baseY = y - baseH;
+    const plateY = baseY - liftH - plateH;
+
+    ctx.save();
+
+    // Subtle upward ready aura
+    if (ready) {
+      const auraPulse = 0.24 + Math.sin(timeSec * 6.5 + x * 0.05) * 0.12;
+      const aura = ctx.createLinearGradient(cx, plateY - 30, cx, plateY);
+      aura.addColorStop(0, 'rgba(76, 236, 255, 0)');
+      aura.addColorStop(1, `rgba(76, 236, 255, ${auraPulse})`);
+      ctx.fillStyle = aura;
+      tracePolygon(ctx, [
+        [x + 6, plateY],
+        [x + w - 6, plateY],
+        [x + w - 12, plateY - 30],
+        [x + 12, plateY - 30],
+      ]);
+      ctx.fill();
+    }
+
+    // Center coiled steel hydraulic spring (visibly compresses as comp -> 1)
+    const coils = 4;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, baseY);
+    for (let i = 1; i <= coils; i++) {
+      const t = i / (coils + 1);
+      ctx.lineTo(i % 2 === 0 ? cx - 9 : cx + 9, baseY - t * liftH);
+    }
+    ctx.lineTo(cx, plateY + plateH);
+    ctx.stroke();
+    ctx.strokeStyle = '#9ea6ab';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Twin hydraulic telescoping pistons
+    for (const px of [x + 13, x + w - 13]) {
+      // Chrome inner rod rising into top launch plate
+      drawSteelPlate(ctx, px - 3.2, plateY + plateH - 2, 6.4, liftH + 4, '#dfe7eb', '#7d8a91', 2, 1.8, 0.35);
+      // Outer riveted dark steel cylinder jacket mounted to base
+      const cylH = Math.max(5, Math.min(12, liftH * 0.65));
+      drawSteelPlate(ctx, px - 5.5, baseY - cylH, 11, cylH + 2, '#5c6266', '#2a2e30', 2, 2, 0.25);
+    }
+
+    // Bolted deck base plate sitting directly on pad.y
+    drawSteelPlate(ctx, x, baseY, w, baseH, '#4f5254', '#26282a', 2.5, 2.4, 0.22);
+    drawRivet(ctx, x + 7, baseY + baseH * 0.5, 1.5, '#c8bca6');
+    drawRivet(ctx, x + w - 7, baseY + baseH * 0.5, 1.5, '#c8bca6');
+
+    // Warning launch top plate (amber hazard stripes + glowing cyan-blue center deck)
+    const accentCol = ready ? '#54eeff' : '#d69738';
+    drawSteelPlate(ctx, x - 2, plateY, w + 4, plateH, '#697075', '#34393d', 3.5, 2.6, 0.32);
+    drawHazardStripes(ctx, x, plateY + 1.5, 14, plateH - 3, 4, '#f2b138', '#1e1915');
+    drawHazardStripes(ctx, x + w - 14, plateY + 1.5, 14, plateH - 3, 4, '#f2b138', '#1e1915');
+    ctx.fillStyle = accentCol;
+    ctx.fillRect(x + 16, plateY + 2, Math.max(8, w - 32), 4.5);
+
+    // Animated upward chevron indicator just above the launch pad
+    if (ready) {
+      const bob = (timeSec * 22) % 10;
+      ctx.strokeStyle = withAlpha('#6af2ff', 0.85 - bob * 0.06);
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, plateY - 6 - bob);
+      ctx.lineTo(cx, plateY - 12 - bob);
+      ctx.lineTo(cx + 8, plateY - 6 - bob);
+      ctx.stroke();
+    }
+
+    // High-pressure white steam jet burst when compressed/triggered!
+    if (comp > 0.14) {
+      const steamAlpha = Math.min(1, comp * 1.1);
+      ctx.globalAlpha = steamAlpha;
+      for (const side of [-1, 1] as const) {
+        const sx = cx + side * (w * 0.42);
+        const plumeLen = 14 + comp * 24;
+        tracePolygon(ctx, [
+          [sx, baseY - 2],
+          [sx + side * plumeLen, baseY - 10 - comp * 14],
+          [sx + side * (plumeLen * 0.72), baseY + 2],
+        ]);
+        ctx.fillStyle = '#effcff';
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(INK, 0.42);
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      // Rising vertical steam blast streaks
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.6;
+      for (let i = -2; i <= 2; i++) {
+        const lx = cx + i * (w * 0.16);
+        const len = 14 + comp * 28;
+        ctx.beginPath();
+        ctx.moveTo(lx, plateY);
+        ctx.lineTo(lx, plateY - len);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawFlameDangerIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Outer dark-inked crimson-orange flame silhouette
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 1.1);
+  ctx.quadraticCurveTo(r * 0.65, -r * 0.3, r * 0.72, r * 0.32);
+  ctx.quadraticCurveTo(r * 0.68, r * 0.96, 0, r * 1.0);
+  ctx.quadraticCurveTo(-r * 0.68, r * 0.96, -r * 0.72, r * 0.32);
+  ctx.quadraticCurveTo(-r * 0.6, -r * 0.15, -r * 0.25, -r * 0.48);
+  ctx.quadraticCurveTo(-r * 0.12, -r * 0.08, -r * 0.08, -r * 0.32);
+  ctx.quadraticCurveTo(-r * 0.05, -r * 0.72, 0, -r * 1.1);
+  ctx.closePath();
+  ctx.fillStyle = '#e8381c';
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1.4, r * 0.22);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Inner bright yellow tongue
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 0.34);
+  ctx.quadraticCurveTo(r * 0.34, r * 0.14, r * 0.3, r * 0.56);
+  ctx.quadraticCurveTo(0, r * 0.85, -r * 0.3, r * 0.56);
+  ctx.quadraticCurveTo(-r * 0.34, r * 0.14, 0, -r * 0.34);
+  ctx.closePath();
+  ctx.fillStyle = '#ffe55c';
+  ctx.fill();
+  ctx.restore();
+}
+
+export function drawStageProps(
+  ctx: CanvasRenderingContext2D,
+  props: readonly StagePropSnapshot[] | undefined,
+  timeSec: number,
+): void {
+  if (!props || props.length === 0) return;
+
+  for (const prop of props) {
+    const { x, y, width: w, height: h } = prop;
+    const cx = x + w * 0.5;
+    const hpRatio = prop.maxHp > 0 ? Math.max(0, Math.min(1, prop.hp / prop.maxHp)) : 1;
+    const flashing = prop.hitFlash > 0.08;
+
+    if (prop.kind === 'barrel') {
+      if (!prop.alive) continue;
+      const dangerPulse = hpRatio < 0.6 ? 0.5 + Math.sin(timeSec * 24 + x * 0.1) * 0.5 : 0;
+      const jitter = hpRatio < 0.45 ? Math.sin(timeSec * 52 + y) * 1.2 : 0;
+
+      ctx.save();
+      ctx.translate(jitter, 0);
+
+      // Cylindrical red hazard drum gradient
+      const drumGrad = ctx.createLinearGradient(x, y, x + w, y);
+      if (flashing) {
+        drumGrad.addColorStop(0, '#fff7dc');
+        drumGrad.addColorStop(0.5, '#ffd080');
+        drumGrad.addColorStop(1, '#fff0c2');
+      } else {
+        const mainRed = dangerPulse > 0.35 ? mixColor('#b8241a', '#ff4d2e', dangerPulse) : '#b8241a';
+        drumGrad.addColorStop(0, shadeColor(mainRed, 0.25));
+        drumGrad.addColorStop(0.32, shadeColor(mainRed, 0.42));
+        drumGrad.addColorStop(0.75, mainRed);
+        drumGrad.addColorStop(1, shadeColor(mainRed, -0.42));
+      }
+
+      traceRoundRect(ctx, x + 2, y + 3, w - 4, h - 4, 5);
+      ctx.fillStyle = drumGrad;
+      ctx.fill();
+
+      // Yellow central warning band
+      const bandY = y + h * 0.34;
+      const bandH = h * 0.34;
+      ctx.fillStyle = flashing ? '#fffbe0' : '#f2b138';
+      ctx.fillRect(x + 2.5, bandY, w - 5, bandH);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + 2, bandY);
+      ctx.lineTo(x + w - 2, bandY);
+      ctx.moveTo(x + 2, bandY + bandH);
+      ctx.lineTo(x + w - 2, bandY + bandH);
+      ctx.stroke();
+
+      // Drum outer bold ink outline
+      traceRoundRect(ctx, x + 2, y + 3, w - 4, h - 4, 5);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+
+      // Raised steel chime rims & rolling ribs
+      for (const ry of [y + 3, y + h - 5]) {
+        drawSteelPlate(ctx, x, ry, w, 5, '#595550', '#2b2824', 2, 2.2, 0.25);
+      }
+      // Top screw bung cap
+      ctx.fillStyle = '#383430';
+      ctx.fillRect(x + w * 0.62, y - 1, 6, 4);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x + w * 0.62, y - 1, 6, 4);
+
+      // Hand-drawn flame danger icon (no emoji!)
+      drawFlameDangerIcon(ctx, cx, bandY + bandH * 0.5, Math.min(w, bandH) * 0.44);
+
+      // Progressive cracks & sizzling spark warning when damaged
+      if (hpRatio < 0.85) {
+        drawDamageCracks(ctx, cx, y + h * 0.24, w * 0.38, 1 - hpRatio + 0.15, Math.round(x + 13), true);
+      }
+      if (hpRatio < 0.6) {
+        // Pulsing danger glow halo & sizzling top fuse spark
+        const glowAlpha = 0.22 + dangerPulse * 0.28;
+        ctx.strokeStyle = `rgba(255, 72, 36, ${glowAlpha})`;
+        ctx.lineWidth = 3;
+        traceRoundRect(ctx, x - 2, y, w + 4, h + 1, 6);
+        ctx.stroke();
+
+        const spR = 3.5 + dangerPulse * 3;
+        ctx.fillStyle = dangerPulse > 0.5 ? '#fff7a8' : '#ff7b24';
+        ctx.beginPath();
+        ctx.arc(x + w * 0.65, y - 3, spR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      continue;
+    }
+
+    if (prop.kind === 'barricade') {
+      if (!prop.alive) continue;
+
+      ctx.save();
+      // Jagged low barbed-wire coil along top ridge
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const loops = Math.max(3, Math.floor(w / 14));
+      for (let i = 0; i <= loops; i++) {
+        const bx = x + 6 + (i / loops) * (w - 12);
+        const by = y - 3 + (i % 2 === 0 ? -3 : 3);
+        if (i === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+      for (let i = 1; i < loops; i++) {
+        const bx = x + 6 + (i / loops) * (w - 12);
+        ctx.beginPath();
+        ctx.moveTo(bx - 3, y - 5);
+        ctx.lineTo(bx + 3, y - 1);
+        ctx.moveTo(bx + 3, y - 5);
+        ctx.lineTo(bx - 3, y - 1);
+        ctx.stroke();
+      }
+
+      // Layered olive-khaki combat sandbag stacks (missing chunks appear at low HP!)
+      const rows = 3;
+      const bagH = h / rows;
+      for (let row = 0; row < rows; row++) {
+        const by = y + row * bagH;
+        const cols = row === 1 ? 3 : 2;
+        const bagW = (w - (row === 1 ? 4 : 0)) / cols;
+        for (let col = 0; col < cols; col++) {
+          // Knock out top corner bag when damaged below thresholds
+          if (hpRatio < 0.7 && row === 0 && col === 0) continue;
+          if (hpRatio < 0.4 && row === 0 && col === cols - 1) continue;
+          const bx = x + (row === 1 ? 2 : 0) + col * bagW;
+          const colBase = flashing
+            ? '#fff3d4'
+            : (row + col) % 2 === 0
+              ? '#ad986e'
+              : '#99845c';
+          const colDark = flashing ? '#ffd888' : '#635337';
+          drawSteelPlate(ctx, bx + 0.5, by + 0.5, bagW - 1, bagH - 0.5, colBase, colDark, 7, 2.5, 0.22);
+          // Tied sack seam stitch line
+          ctx.strokeStyle = withAlpha(INK, 0.4);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(bx + 6, by + bagH * 0.5);
+          ctx.lineTo(bx + bagW - 6, by + bagH * 0.5);
+          ctx.stroke();
+        }
+      }
+
+      // Crossed bolted steel reinforcement X-bars pinned across front
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x + 8, y + 8);
+      ctx.lineTo(x + w - 8, y + h - 4);
+      ctx.moveTo(x + w - 8, y + 8);
+      ctx.lineTo(x + 8, y + h - 4);
+      ctx.stroke();
+      ctx.strokeStyle = flashing ? '#fffbe6' : '#586066';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      drawRivet(ctx, cx, y + h * 0.54, 2.2, '#d1c7b4');
+
+      // Progressive cracks & breach marks
+      if (hpRatio < 0.85) {
+        drawDamageCracks(ctx, cx, y + h * 0.55, Math.min(w, h) * 0.55, 1 - hpRatio + 0.15, Math.round(x + 21), true);
+      }
+
+      if (hpRatio < 0.99) {
+        const bw = Math.min(54, w * 0.82);
+        const bx = cx - bw * 0.5;
+        const by = y - 12;
+        traceRoundRect(ctx, bx, by, bw, 5, 2);
+        ctx.fillStyle = '#181310';
+        ctx.fill();
+        if (hpRatio > 0) {
+          traceRoundRect(ctx, bx + 1, by + 1, (bw - 2) * hpRatio, 3, 1.2);
+          ctx.fillStyle = '#f2b138';
+          ctx.fill();
+        }
+        traceRoundRect(ctx, bx, by, bw, 5, 2);
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // Armored fixed turret bunkers ('bunker_mg' | 'bunker_mortar')
+    const isMortar = prop.kind === 'bunker_mortar';
+    const baseY = y + h;
+
+    if (!prop.alive) {
+      // Charred ruined bunker plinth so cleared emplacement remains readable
+      ctx.save();
+      tracePolygon(ctx, [
+        [x + 2, baseY],
+        [x + 12, baseY - 18],
+        [x + w * 0.36, baseY - 13],
+        [x + w * 0.52, baseY - 22],
+        [x + w * 0.72, baseY - 14],
+        [x + w - 10, baseY - 17],
+        [x + w - 2, baseY],
+      ]);
+      ctx.fillStyle = '#26211d';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.6;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Glowing ember crack inside rubble
+      ctx.fillStyle = `rgba(255, 108, 28, ${0.42 + Math.sin(timeSec * 5 + x) * 0.22})`;
+      ctx.fillRect(cx - 10, baseY - 10, 20, 4);
+      ctx.restore();
+      continue;
+    }
+
+    ctx.save();
+    // Sloped concrete/steel armored casemate body
+    const concreteTop = flashing ? '#fff4d6' : '#85857c';
+    const concreteBot = flashing ? '#ffd280' : '#4a4b45';
+    const hullGrad = ctx.createLinearGradient(x, y, x, baseY);
+    hullGrad.addColorStop(0, concreteTop);
+    hullGrad.addColorStop(0.55, concreteBot);
+    hullGrad.addColorStop(1, '#2d2e29');
+
+    tracePolygon(ctx, [
+      [x, baseY],
+      [x + 10, y + h * 0.34],
+      [x + 22, y + h * 0.2],
+      [x + w - 22, y + h * 0.2],
+      [x + w - 10, y + h * 0.34],
+      [x + w, baseY],
+    ]);
+    ctx.fillStyle = hullGrad;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 3.2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Riveted steel foundation skirt + hazard trim
+    drawSteelPlate(ctx, x + 2, baseY - 12, w - 4, 12, '#4d4e4a', '#242522', 2, 2.4, 0.2);
+    drawHazardStripes(ctx, x + 8, baseY - 9, w - 16, 5, 5, '#e89d2c', '#1c1814');
+
+    // Armored dark embrasure viewing slit
+    const slitY = y + h * 0.44;
+    traceRoundRect(ctx, x + 16, slitY, w - 32, 12, 3);
+    ctx.fillStyle = prop.muzzleFlash > 0.1 ? '#ff9d2e' : '#120e0b';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Corner armor rivets
+    drawRivet(ctx, x + 16, y + h * 0.32, 2, '#ccc2b0');
+    drawRivet(ctx, x + w - 16, y + h * 0.32, 2, '#ccc2b0');
+    drawRivet(ctx, x + 12, baseY - 20, 2, '#ccc2b0');
+    drawRivet(ctx, x + w - 12, baseY - 20, 2, '#ccc2b0');
+
+    // Rotating gun turret cupola & barrels driven by prop.aimAngle
+    const pivotX = cx;
+    const pivotY = isMortar ? y + h * 0.24 : y + h * 0.49;
+
+    // Cupola armored dome collar on top
+    ctx.beginPath();
+    ctx.arc(cx, y + h * 0.24, isMortar ? 24 : 18, Math.PI, 0, false);
+    ctx.closePath();
+    ctx.fillStyle = flashing ? '#fff4d6' : isMortar ? '#5d4a3a' : '#565c61';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(pivotX, pivotY);
+    ctx.rotate(prop.aimAngle);
+    if (isMortar) {
+      // Heavy squat siege mortar tube + recoil sleeve
+      drawSteelPlate(ctx, -10, -11, 44, 22, '#695443', '#30251c', 4, 2.8, 0.32);
+      drawHazardStripes(ctx, 24, -10, 8, 20, 4, '#f2a830', '#1c1612');
+      // Reinforced flared muzzle collar
+      drawSteelPlate(ctx, 30, -13, 10, 26, '#878b8e', '#3e4142', 2, 2.4, 0.34);
+
+      if (prop.muzzleFlash > 0.05) {
+        const fScale = 0.7 + prop.muzzleFlash * 0.65;
+        ctx.fillStyle = '#ff9824';
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(46, 0, 14 * fScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff9c4';
+        ctx.beginPath();
+        ctx.arc(44, 0, 7 * fScale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Twin heavy machine-gun barrels with perforated cooling shrouds
+      drawSteelPlate(ctx, -10, -9, 20, 18, '#535a5f', '#272b2e', 4, 2.2, 0.28);
+      for (const oy of [-5.5, 5.5]) {
+        drawSteelPlate(ctx, 6, oy - 3, 36, 6, '#767d82', '#35393d', 2, 2, 0.34);
+        // Cooling jacket vents
+        ctx.fillStyle = '#1d2022';
+        for (let vx = 14; vx <= 30; vx += 6) {
+          ctx.fillRect(vx, oy - 1.2, 3, 2.4);
+        }
+      }
+      if (prop.muzzleFlash > 0.05) {
+        const len = 12 + prop.muzzleFlash * 16;
+        for (const oy of [-5.5, 5.5]) {
+          tracePolygon(ctx, [
+            [42, oy - 5],
+            [42 + len, oy],
+            [42, oy + 5],
+          ]);
+          ctx.fillStyle = '#ffe966';
+          ctx.fill();
+          ctx.strokeStyle = '#ff7d1c';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+
+    // Progressive structural battle cracks
+    if (hpRatio < 0.78) {
+      drawDamageCracks(ctx, cx, y + h * 0.68, w * 0.34, 1 - hpRatio + 0.15, Math.round(x + 41), true);
+    }
+
+    // Compact overhead bunker HP bar (always visible while alive since bunkers count toward zone clear!)
+    const bw = 60;
+    const bh = 7;
+    const bx = cx - bw * 0.5;
+    const by = y - 14;
+    traceRoundRect(ctx, bx, by, bw, bh, 2.5);
+    ctx.fillStyle = '#181310';
+    ctx.fill();
+    if (hpRatio > 0) {
+      traceRoundRect(ctx, bx + 1.5, by + 1.5, (bw - 3) * hpRatio, bh - 3, 1.5);
+      ctx.fillStyle = hpRatio > 0.35 ? '#ff7d2e' : '#ff3d2e';
+      ctx.fill();
+    }
+    traceRoundRect(ctx, bx, by, bw, bh, 2.5);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+export function drawForegroundParallax(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cameraX: number,
+  cameraY: number,
+  timeSec: number,
+): void {
+  // Subtle 1.12x parallax silhouettes tucked strictly to extreme left/right margins & far upper corners
+  ctx.save();
+  const topShift = Math.max(-10, Math.min(8, -cameraY * 0.12));
+  const span = 820;
+  const scroll = ((Math.round(cameraX * 1.12) % span) + span) % span;
+
+  // Ultra-restrained top corner diagonal girder gussets (keeps center HUD 100% clear)
+  ctx.fillStyle = 'rgba(13, 10, 8, 0.68)';
+  tracePolygon(ctx, [
+    [0, 0],
+    [130, 0],
+    [0, 62 + topShift],
+  ]);
+  ctx.fill();
+  tracePolygon(ctx, [
+    [width, 0],
+    [width - 130, 0],
+    [width, 62 + topShift],
+  ]);
+  ctx.fill();
+
+  // Outer-edge passing heavy steel pillars & occasional distant hanging crane hook
+  for (let px = -scroll; px < width + span; px += span) {
+    const drawEdgeBeam = (bx: number) => {
+      const dist = Math.min(Math.abs(bx), Math.abs(width - bx));
+      if (dist > 46) return;
+      const fade = Math.max(0, Math.min(1, (46 - dist) / 30));
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = 'rgba(14, 11, 8, 0.62)';
+      ctx.fillRect(bx - 16, 0, 32, height);
+      ctx.strokeStyle = 'rgba(255, 224, 168, 0.08)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bx + (bx < width * 0.5 ? 15 : -15), 0);
+      ctx.lineTo(bx + (bx < width * 0.5 ? 15 : -15), height);
+      ctx.stroke();
+
+      // Occasional swaying silhouette hook near extreme corner
+      const sway = Math.sin(timeSec * 0.9 + bx * 0.01) * 4;
+      const hookX = bx + (bx < width * 0.5 ? 24 : -24) + sway;
+      ctx.strokeStyle = 'rgba(14, 11, 8, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(hookX, 0);
+      ctx.lineTo(hookX, 92 + topShift);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(hookX + (bx < width * 0.5 ? 5 : -5), 100 + topShift, 8, Math.PI * 0.1, Math.PI * 1.15);
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawEdgeBeam(px);
+  }
+  ctx.restore();
 }
 
 export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, timeSec: number): void {

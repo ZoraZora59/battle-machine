@@ -1,17 +1,29 @@
-import { getChassisById, getHullById, type PlatformDef } from '@shared/index';
+import {
+  getChassisById,
+  getHullById,
+  getPlatformSlopeAngle,
+  getPlatformSurfaceY,
+  type JumpPadDef,
+  type PlatformDef,
+} from '@shared/index';
 import {
   GRAVITY,
   MAX_FALL_SPEED,
   clamp,
   getCenteredRect,
+  getTopLeftRect,
   isHostileTeam,
   lerp,
   rectsOverlap,
   type EventQueue,
   type RuntimeBoss,
   type RuntimeEntity,
+  type RuntimeJumpPad,
+  type RuntimeProp,
   type WorldBounds,
 } from './runtime';
+
+export const DEFAULT_JUMP_PAD_COOLDOWN_MS = 650;
 
 export const PLATFORM_DROP_MS = 230;
 export const FLIP_DURATION_MS = 680;
@@ -111,16 +123,18 @@ export function tryJump(
     ent.flags.grounded &&
     platforms.some(
       (p) =>
+        !p.broken &&
         p.oneWay !== false &&
-        Math.abs(feetY - p.y) <= 6 &&
         ent.x + ent.width * 0.42 > p.x &&
-        ent.x - ent.width * 0.42 < p.x + p.width,
+        ent.x - ent.width * 0.42 < p.x + p.width &&
+        Math.abs(feetY - getPlatformSurfaceY(p, ent.x)) <= 12,
     );
 
-  // Drop through one-way platform immediately on down + jump press.
+  // Drop through one-way platform (including slopes and moving elevators) immediately on down + jump press.
   if (jumpPressed && downHeld && standingOnOneWay) {
     ent.dropThroughTimerMs = PLATFORM_DROP_MS;
     ent.flags.grounded = false;
+    ent.standingPlatformIdx = -1;
     ent.coyoteTimerMs = 0;
     ent.jumpBufferTimerMs = 0;
     ent.vy = 115;
@@ -137,8 +151,18 @@ export function tryJump(
 
   // Ground jump or coyote-time jump (110ms window after walking off a ledge).
   if (ent.jumpBufferTimerMs > 0 && (ent.flags.grounded || ent.coyoteTimerMs > 0)) {
-    ent.vy = -ent.stats.jumpPower;
+    let slopeBoost = 0;
+    if (ent.flags.grounded && ent.standingPlatformIdx >= 0) {
+      const stood = platforms[ent.standingPlatformIdx];
+      if (stood && !stood.broken) {
+        const slopeAngle = getPlatformSlopeAngle(stood);
+        const uphillSpeed = Math.max(0, -ent.vx * Math.sin(slopeAngle));
+        slopeBoost = Math.min(115, uphillSpeed * 0.65);
+      }
+    }
+    ent.vy = -(ent.stats.jumpPower + slopeBoost);
     ent.flags.grounded = false;
+    ent.standingPlatformIdx = -1;
     ent.coyoteTimerMs = 0;
     ent.jumpBufferTimerMs = 0;
     ent.airJumpsLeft = chassis.profile.airJumps;
@@ -211,6 +235,7 @@ export function stepEntityPhysics(
   bounds: WorldBounds,
   platforms: readonly PlatformDef[],
   events: EventQueue,
+  props: readonly RuntimeProp[] = [],
 ): void {
   const dtMs = dtSec * 1000;
   const chassis = getChassisById(ent.blueprint.chassisId);
@@ -222,8 +247,7 @@ export function stepEntityPhysics(
     ent.jumpBufferTimerMs = Math.max(0, ent.jumpBufferTimerMs - dtMs);
   }
 
-  const prevBottom = ent.y + ent.height;
-  const prevTop = ent.y;
+  const prevStandingIdx = ent.standingPlatformIdx;
   const wasGrounded = ent.flags.grounded;
   const prevVy = ent.vy;
 
@@ -233,6 +257,20 @@ export function stepEntityPhysics(
     ent.alive &&
     !ent.flags.flipped &&
     ent.flags.stunnedTimerMs <= 0;
+
+  // Carry entity with moving elevator / horizontal bridge and conveyor belt beneath its feet.
+  let carryX = 0;
+  let carryY = 0;
+  if (wasGrounded && prevStandingIdx >= 0 && ent.dropThroughTimerMs <= 0 && ent.vy >= 0 && !isActiveDrone) {
+    const carrier = platforms[prevStandingIdx];
+    if (carrier && !carrier.broken) {
+      carryX = ((carrier.vx ?? 0) + (carrier.conveyorSpeed ?? 0)) * dtSec;
+      carryY = (carrier.vy ?? 0) * dtSec;
+    }
+  }
+
+  const prevBottom = ent.y + ent.height + carryY;
+  const prevTop = ent.y + carryY;
 
   if (isActiveDrone) {
     const hoverTargetY = clamp(
@@ -252,8 +290,8 @@ export function stepEntityPhysics(
     ent.vy = Math.min(MAX_FALL_SPEED, ent.vy + GRAVITY * gravityFactor * dtSec);
   }
 
-  ent.x += ent.vx * dtSec;
-  ent.y += ent.vy * dtSec;
+  ent.x += ent.vx * dtSec + carryX;
+  ent.y += ent.vy * dtSec + carryY;
 
   // Ceiling clamp.
   if (ent.y < 24) {
@@ -265,44 +303,65 @@ export function stepEntityPhysics(
   const halfW = ent.width / 2;
   clampEntityX(ent, bounds);
 
-  // Platform & ground landing resolution.
+  // Platform & ground landing resolution (supports ramps, moving platforms, and broken scaffolds).
   ent.flags.grounded = false;
+  ent.standingPlatformIdx = -1;
   const newBottom = ent.y + ent.height;
 
-  for (const plat of platforms) {
+  let bestOneWayIdx = -1;
+  let bestOneWaySurfY = Infinity;
+
+  for (let idx = 0; idx < platforms.length; idx++) {
+    const plat = platforms[idx]!;
+    if (plat.broken) continue;
     if (isActiveDrone && plat.oneWay !== false) continue;
+
     const footLeft = ent.x - halfW * 0.84;
     const footRight = ent.x + halfW * 0.84;
     const horizOverlap = footRight > plat.x && footLeft < plat.x + plat.width;
     if (!horizOverlap && plat.oneWay !== false) continue;
 
+    const surfY = getPlatformSurfaceY(plat, ent.x);
+
     if (plat.oneWay !== false) {
-      if (ent.dropThroughTimerMs > 0) continue;
-      if (ent.vy >= 0 && prevBottom <= plat.y + 10 && newBottom >= plat.y) {
-        ent.y = plat.y - ent.height;
-        ent.vy = 0;
-        ent.flags.grounded = true;
-        break;
+      if (ent.dropThroughTimerMs > 0 || ent.vy < 0) continue;
+      const stickingToSame = wasGrounded && prevStandingIdx === idx;
+      const climbingRamp =
+        wasGrounded &&
+        plat.yEnd !== undefined &&
+        plat.yEnd !== plat.y &&
+        Math.abs(prevBottom - surfY) <= 18;
+      const canSnap = stickingToSame
+        ? Math.abs(newBottom - surfY) <= 18
+        : climbingRamp
+          ? prevBottom <= surfY + 18 && newBottom >= surfY - 18
+          : prevBottom <= surfY + 12 && newBottom >= surfY;
+      if (canSnap && surfY < bestOneWaySurfY) {
+        bestOneWaySurfY = surfY;
+        bestOneWayIdx = idx;
       }
     } else {
       const entityRect = getCenteredRect(ent.x, ent.y, ent.width, ent.height);
+      const platTop = Math.min(plat.y, plat.yEnd ?? plat.y);
+      const platBottom = Math.max(plat.y, plat.yEnd ?? plat.y) + plat.height;
       const platRect = {
         left: plat.x,
         right: plat.x + plat.width,
-        top: plat.y,
-        bottom: plat.y + plat.height,
+        top: platTop,
+        bottom: platBottom,
         cx: plat.x + plat.width / 2,
-        cy: plat.y + plat.height / 2,
+        cy: (platTop + platBottom) / 2,
       };
       if (!rectsOverlap(entityRect, platRect)) continue;
 
       const ovX = Math.min(entityRect.right, platRect.right) - Math.max(entityRect.left, platRect.left);
       const ovY = Math.min(entityRect.bottom, platRect.bottom) - Math.max(entityRect.top, platRect.top);
 
-      if (ent.vy >= 0 && prevBottom <= platRect.top + 12) {
-        ent.y = platRect.top - ent.height;
+      if (ent.vy >= 0 && prevBottom <= surfY + 14) {
+        ent.y = surfY - ent.height;
         ent.vy = 0;
         ent.flags.grounded = true;
+        ent.standingPlatformIdx = idx;
       } else if (ent.vy < 0 && prevTop >= platRect.bottom - 12) {
         ent.y = platRect.bottom;
         ent.vy = 0;
@@ -316,12 +375,57 @@ export function stepEntityPhysics(
         }
         clampEntityX(ent, bounds);
       } else if (entityRect.cy < platRect.cy) {
-        ent.y = platRect.top - ent.height;
+        ent.y = surfY - ent.height;
         ent.vy = Math.min(0, ent.vy);
         ent.flags.grounded = true;
+        ent.standingPlatformIdx = idx;
       } else {
         ent.y = platRect.bottom;
         ent.vy = Math.max(0, ent.vy);
+      }
+    }
+  }
+
+  if (bestOneWayIdx >= 0 && !ent.flags.grounded) {
+    ent.y = bestOneWaySurfY - ent.height;
+    ent.vy = 0;
+    ent.flags.grounded = true;
+    ent.standingPlatformIdx = bestOneWayIdx;
+  }
+
+  // Solid barricades (and armored bunkers) block horizontal ground passage; tops remain standable.
+  if (props.length > 0 && !isActiveDrone) {
+    for (const prop of props) {
+      if (!prop.alive) continue;
+      if (prop.kind !== 'barricade' && prop.kind !== 'bunker_mg' && prop.kind !== 'bunker_mortar') {
+        continue;
+      }
+      const entityRect = getCenteredRect(ent.x, ent.y, ent.width, ent.height);
+      const pRect = getTopLeftRect(prop.x, prop.y, prop.width, prop.height);
+      if (!rectsOverlap(entityRect, pRect)) continue;
+
+      const ovX = Math.min(entityRect.right, pRect.right) - Math.max(entityRect.left, pRect.left);
+      const ovY = Math.min(entityRect.bottom, pRect.bottom) - Math.max(entityRect.top, pRect.top);
+
+      if (ent.vy >= 0 && prevBottom <= pRect.top + 14) {
+        ent.y = pRect.top - ent.height;
+        ent.vy = 0;
+        ent.flags.grounded = true;
+        ent.standingPlatformIdx = -1;
+      } else if (ovX <= ovY + 4) {
+        if (ent.x < pRect.cx) {
+          ent.x = pRect.left - halfW;
+          ent.vx = Math.min(0, ent.vx);
+        } else {
+          ent.x = pRect.right + halfW;
+          ent.vx = Math.max(0, ent.vx);
+        }
+        clampEntityX(ent, bounds);
+      } else if (entityRect.cy < pRect.cy) {
+        ent.y = pRect.top - ent.height;
+        ent.vy = Math.min(0, ent.vy);
+        ent.flags.grounded = true;
+        ent.standingPlatformIdx = -1;
       }
     }
   }
@@ -330,6 +434,7 @@ export function stepEntityPhysics(
     ent.y = bounds.groundY - ent.height;
     ent.vy = 0;
     ent.flags.grounded = true;
+    ent.standingPlatformIdx = -1;
   }
 
   if (ent.flags.grounded) {
@@ -370,8 +475,14 @@ export function stepEntityPhysics(
       ent.tiltAngle = 0;
     }
   } else {
-    const targetTilt = clamp(ent.vx / Math.max(180, ent.stats.moveSpeed), -1, 1) * 0.085;
-    ent.tiltAngle = lerp(ent.tiltAngle, targetTilt, clamp(dtSec * 12, 0, 1));
+    const stoodPlat =
+      ent.flags.grounded && ent.standingPlatformIdx >= 0 ? platforms[ent.standingPlatformIdx] : undefined;
+    const slopeAngle = stoodPlat && !stoodPlat.broken ? getPlatformSlopeAngle(stoodPlat) : 0;
+    const targetTilt =
+      Math.abs(slopeAngle) > 0.005
+        ? slopeAngle
+        : clamp(ent.vx / Math.max(180, ent.stats.moveSpeed), -1, 1) * 0.085;
+    ent.tiltAngle = lerp(ent.tiltAngle, targetTilt, clamp(dtSec * 14, 0, 1));
   }
 
   // Decay visual timers.
@@ -615,6 +726,72 @@ export function resolveEntityCollisions(
         callbacks.onBossContact(boss, ent, dmg, pushDir * knock);
         boss.contactDamageCooldownMs = boss.attackState === 'charge' ? 420 : 620;
       }
+    }
+  }
+}
+
+export function createRuntimeJumpPads(defs?: readonly JumpPadDef[]): RuntimeJumpPad[] {
+  if (!defs || defs.length === 0) return [];
+  return defs.map((d) => ({
+    ...d,
+    compression: 0,
+    cooldownRatio: 0,
+    cooldownTimerMs: 0,
+  }));
+}
+
+export function stepJumpPads(
+  pads: RuntimeJumpPad[],
+  entities: RuntimeEntity[],
+  dtMs: number,
+  events: EventQueue,
+): void {
+  const dtSec = dtMs / 1000;
+  for (const pad of pads) {
+    const maxCd = Math.max(1, pad.cooldownMs ?? DEFAULT_JUMP_PAD_COOLDOWN_MS);
+    if (pad.cooldownTimerMs > 0) {
+      pad.cooldownTimerMs = Math.max(0, pad.cooldownTimerMs - dtMs);
+    }
+    pad.cooldownRatio = clamp(pad.cooldownTimerMs / maxCd, 0, 1);
+    pad.compression = Math.max(0, pad.compression - dtSec * 4.5);
+
+    if (pad.cooldownTimerMs > 0) continue;
+
+    for (const ent of entities) {
+      if (!ent.alive) continue;
+      if (ent.vy < -140) continue;
+      const feetY = ent.y + ent.height;
+      const horizOverlap =
+        ent.x + ent.width * 0.4 > pad.x && ent.x - ent.width * 0.4 < pad.x + pad.width;
+      if (!horizOverlap || feetY < pad.y - 20 || feetY > pad.y + 8) continue;
+
+      const chassis = getChassisById(ent.blueprint.chassisId);
+      ent.vy = Math.min(ent.vy, pad.launchVy);
+      if (pad.launchVx) {
+        ent.vx += pad.launchVx;
+      }
+      ent.flags.grounded = false;
+      ent.standingPlatformIdx = -1;
+      ent.airJumpsLeft = chassis.profile.airJumps;
+
+      pad.compression = 1;
+      pad.cooldownTimerMs = pad.cooldownMs ?? DEFAULT_JUMP_PAD_COOLDOWN_MS;
+      pad.cooldownRatio = 1;
+
+      events.emitVfx('boost', pad.x + pad.width * 0.5, pad.y - 8, {
+        radius: Math.max(42, pad.width * 0.9),
+        color: '#5ee3ff',
+        secondaryColor: '#ffe066',
+        intensity: 1.15,
+        durationMs: 300,
+      });
+      events.emitVfx('hit_text', ent.x, ent.y - 18, {
+        text: 'BOOST!',
+        color: '#5ee3ff',
+        intensity: 1.15,
+      });
+      events.emitAudio('jump', { volume: 0.72, pitch: 1.35 });
+      break;
     }
   }
 }

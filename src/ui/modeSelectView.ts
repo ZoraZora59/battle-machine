@@ -9,6 +9,7 @@ import {
   type CanvasRendererLike,
   type EmblemConfig,
   type OnlineSeat,
+  type PveStageDef,
   type PveStageId,
   type PvpArenaDef,
   type PvpArenaId,
@@ -75,30 +76,152 @@ function renderDifficultyStars(level: number): string {
   return `<span class="stage-stars" aria-label="难度 ${clamped} 星">${'★'.repeat(clamped)}${'☆'.repeat(3 - clamped)}</span>`;
 }
 
+function getStageFeatureTag(stage: PveStageDef): string {
+  const counts = {
+    ramp: 0,
+    conveyor: 0,
+    elevX: 0,
+    elevY: 0,
+    jumpPad: 0,
+    bunker: 0,
+    scaffold: 0,
+  };
+
+  for (const zone of stage.zones) {
+    for (const p of zone.platforms) {
+      if (p.kind === 'ramp' || (p.yEnd !== undefined && p.yEnd !== p.y)) counts.ramp += 1;
+      if (p.kind === 'conveyor' || (p.conveyorSpeed !== undefined && p.conveyorSpeed !== 0)) {
+        counts.conveyor += 1;
+      }
+      if (p.motion?.axis === 'x') counts.elevX += 1;
+      if (p.motion?.axis === 'y') counts.elevY += 1;
+      if (p.kind === 'scaffold') counts.scaffold += 1;
+    }
+    counts.jumpPad += zone.jumpPads?.length ?? 0;
+    for (const prop of zone.props ?? []) {
+      if (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') counts.bunker += 1;
+    }
+  }
+
+  const picked: string[] = [];
+  const pick = (ok: boolean, label: string) => {
+    if (ok && picked.length < 2 && !picked.includes(label)) picked.push(label);
+  };
+
+  if (counts.ramp >= 2) pick(true, '斜坡');
+  if (counts.conveyor >= 2) pick(true, '传送带');
+  if (counts.elevX >= 2) pick(true, '吊桥');
+
+  if (picked.includes('斜坡')) pick(counts.bunker > 0, '碉堡');
+  if (picked.includes('传送带')) pick(counts.elevY > 0, '升降');
+  if (picked.includes('吊桥')) pick(counts.jumpPad > 0, '弹射');
+
+  pick(counts.ramp > 0, '斜坡');
+  pick(counts.conveyor > 0, '传送带');
+  pick(counts.elevX > 0, '吊桥');
+  pick(counts.elevY > 0, '升降');
+  pick(counts.jumpPad > 0, '弹射');
+  pick(counts.bunker > 0, '碉堡');
+  pick(counts.scaffold > 0, '脚手架');
+
+  return picked.join('·');
+}
+
 function renderArenaMiniMap(arena: PvpArenaDef): string {
   const w = arena.width || 1280;
-  const h = 140;
+  const svgH = 54;
   const scaleX = 180 / w;
-  const groundSvgY = 44;
-  const mapY = (y: number) => Math.max(8, groundSvgY - Math.round((arena.groundY - y) * 0.14));
+  const groundSvgY = 46;
+  const mapY = (y: number) => Math.max(6, Math.min(groundSvgY, groundSvgY - Math.round((arena.groundY - y) * 0.155)));
 
+  const motionGuides: string[] = [];
   const plats = arena.platforms
     .map((p) => {
-      const x = Math.round(p.x * scaleX);
+      const x1 = Math.round(p.x * scaleX);
       const pw = Math.max(10, Math.round(p.width * scaleX));
-      const py = mapY(p.y);
-      return `<rect x="${x}" y="${py}" width="${pw}" height="4" rx="1" fill="${arena.accentColor}" stroke="#0f0b08" stroke-width="1"/>`;
+      const x2 = x1 + pw;
+      const y1 = mapY(p.y);
+      const y2 = mapY(p.yEnd ?? p.y);
+      const isSlope = p.kind === 'ramp' || (p.yEnd !== undefined && p.yEnd !== p.y);
+      const speed = p.conveyorSpeed ?? 0;
+      const isConveyor = p.kind === 'conveyor' || speed !== 0;
+
+      if (p.motion) {
+        if (p.motion.axis === 'x') {
+          const ampPx = Math.max(8, Math.round(p.motion.amplitude * scaleX));
+          const tx1 = Math.max(9, x1 - ampPx);
+          const tx2 = Math.min(171, x2 + ampPx);
+          motionGuides.push(
+            `<line x1="${tx1}" y1="${y1}" x2="${tx2}" y2="${y1}" stroke="${arena.accentColor}" stroke-width="1.2" stroke-dasharray="2.5 2" opacity="0.85"/>` +
+              `<polygon points="${tx1 - 3},${y1} ${tx1 + 1.5},${y1 - 2.6} ${tx1 + 1.5},${y1 + 2.6}" fill="${arena.accentColor}"/>` +
+              `<polygon points="${tx2 + 3},${y1} ${tx2 - 1.5},${y1 - 2.6} ${tx2 - 1.5},${y1 + 2.6}" fill="${arena.accentColor}"/>`,
+          );
+        } else {
+          const cx = x1 + pw / 2;
+          const ty1 = Math.max(8, mapY(p.y - p.motion.amplitude));
+          const ty2 = Math.min(groundSvgY - 6, mapY(p.y + p.motion.amplitude));
+          motionGuides.push(
+            `<line x1="${cx}" y1="${ty1}" x2="${cx}" y2="${ty2}" stroke="${arena.accentColor}" stroke-width="1.2" stroke-dasharray="2.5 2" opacity="0.85"/>` +
+              `<polygon points="${cx},${ty1 - 3} ${cx - 2.6},${ty1 + 1.5} ${cx + 2.6},${ty1 + 1.5}" fill="${arena.accentColor}"/>` +
+              `<polygon points="${cx},${ty2 + 3} ${cx - 2.6},${ty2 - 1.5} ${cx + 2.6},${ty2 - 1.5}" fill="${arena.accentColor}"/>`,
+          );
+        }
+      }
+
+      if (isSlope) {
+        return (
+          `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#0f0b08" stroke-width="6" stroke-linecap="round"/>` +
+          `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${arena.accentColor}" stroke-width="3.2" stroke-linecap="round"/>`
+        );
+      }
+
+      if (isConveyor) {
+        const dir = speed < 0 ? -1 : 1;
+        const step = Math.max(8, pw / 3);
+        const tris: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const cx = x1 + step * (i + 0.5);
+          tris.push(
+            `<polygon points="${cx + dir * 2.4},${y1} ${cx - dir * 1.8},${y1 - 2.2} ${cx - dir * 1.8},${y1 + 2.2}" fill="#ffd06b"/>`,
+          );
+        }
+        return (
+          `<rect x="${x1}" y="${y1 - 3}" width="${pw}" height="6" rx="2" fill="#2b2117" stroke="#f2a43b" stroke-width="1"/>` +
+          tris.join('')
+        );
+      }
+
+      if (p.kind === 'grate') {
+        return `<rect x="${x1}" y="${y1 - 2}" width="${pw}" height="4" rx="1" fill="${arena.accentColor}" stroke="#0f0b08" stroke-width="1" stroke-dasharray="4 1.2" opacity="0.92"/>`;
+      }
+
+      return `<rect x="${x1}" y="${y1 - 2}" width="${pw}" height="4" rx="1" fill="${arena.accentColor}" stroke="#0f0b08" stroke-width="1"/>`;
     })
     .join('');
 
   const hazards = arena.hazards
     .map((hz) => {
       const x = Math.round(hz.x * scaleX);
-      const hw = Math.max(8, Math.round(hz.width * scaleX));
-      const color = hz.kind === 'saw_pit' ? '#ff5745' : '#80e8ff';
-      const py = hz.kind === 'steam_jet' ? groundSvgY - 12 : groundSvgY - 2;
-      const hh = hz.kind === 'steam_jet' ? 12 : 4;
-      return `<rect x="${x}" y="${py}" width="${hw}" height="${hh}" fill="${color}" opacity="0.9"/>`;
+      const hw = Math.max(7, Math.round(hz.width * scaleX));
+      if (hz.kind === 'steam_jet') {
+        return `<rect x="${x}" y="${groundSvgY - 14}" width="${hw}" height="14" fill="#dceef5" opacity="0.5" stroke="#a6c4d1" stroke-width="0.7" stroke-dasharray="2 1.5"/>`;
+      }
+      const color =
+        hz.kind === 'saw_pit' ? '#ff5745' : hz.kind === 'lava_vent' ? '#ff7a29' : '#c8f6ff';
+      return `<rect x="${x}" y="${groundSvgY - 2}" width="${hw}" height="4" fill="${color}" opacity="0.92"/>`;
+    })
+    .join('');
+
+  const jumpPads = (arena.jumpPads ?? [])
+    .map((pad) => {
+      const px = Math.round(pad.x * scaleX);
+      const pw = Math.max(8, Math.round(pad.width * scaleX));
+      const cx = px + pw / 2;
+      const baseY = mapY(pad.y);
+      return (
+        `<rect x="${px}" y="${baseY - 3}" width="${pw}" height="3" rx="0.5" fill="#58e0f7" stroke="#0f0b08" stroke-width="0.8"/>` +
+        `<polygon points="${cx},${baseY - 12} ${cx - 3.6},${baseY - 6} ${cx + 3.6},${baseY - 6}" fill="#58e0f7" stroke="#0f0b08" stroke-width="0.8"/>`
+      );
     })
     .join('');
 
@@ -106,11 +229,13 @@ function renderArenaMiniMap(arena: PvpArenaDef): string {
   const p2x = Math.round(arena.p2SpawnX * scaleX);
 
   return `
-    <svg class="arena-minimap" viewBox="0 0 180 ${Math.min(54, h)}" aria-hidden="true">
-      <rect x="0" y="0" width="180" height="54" fill="rgba(15,11,8,0.72)"/>
-      <line x1="6" y1="${groundSvgY}" x2="174" y2="${groundSvgY}" stroke="#a99f90" stroke-width="2.5"/>
-      ${plats}
+    <svg class="arena-minimap" viewBox="0 0 180 ${svgH}" aria-hidden="true">
+      <rect x="0" y="0" width="180" height="${svgH}" fill="rgba(15,11,8,0.78)"/>
+      <line x1="6" y1="${groundSvgY}" x2="174" y2="${groundSvgY}" stroke="#a99f90" stroke-width="2.4"/>
+      ${motionGuides.join('')}
       ${hazards}
+      ${plats}
+      ${jumpPads}
       <circle cx="${p1x}" cy="${groundSvgY - 5}" r="3.5" fill="#ffd06b" stroke="#0f0b08" stroke-width="1"/>
       <circle cx="${p2x}" cy="${groundSvgY - 5}" r="3.5" fill="#58e0f7" stroke="#0f0b08" stroke-width="1"/>
     </svg>
@@ -483,6 +608,7 @@ export class ModeSelectView {
         const unlockCount = ALL_PARTS.filter(
           (p) => p.unlock.type === 'stage' && p.unlock.stageId === stage.id,
         ).length;
+        const featureTag = getStageFeatureTag(stage);
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -507,6 +633,7 @@ export class ModeSelectView {
               <span class="bm-badge bm-badge--crimson">${UI_ICONS.skull()} ${escapeHtml(stage.boss.name)}</span>
               <span class="bm-badge bm-badge--amber">${UI_ICONS.scrap()} +${stage.scrapReward}</span>
               ${unlockCount > 0 ? `<span class="bm-badge ${cleared ? 'bm-badge--olive' : 'bm-badge--cyan'}">${cleared ? UI_ICONS.unlock() : UI_ICONS.lock()} 部件×${unlockCount}</span>` : ''}
+              ${featureTag ? `<span class="bm-badge">${escapeHtml(featureTag)}</span>` : ''}
             </div>
           </div>
         `;

@@ -3,6 +3,7 @@ import {
   PVP_RULES,
   getDamageMitigationFactor,
   getHullById,
+  getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
   type AudioEventType,
@@ -25,7 +26,13 @@ import {
   type RuntimeBoss,
   type RuntimeEntity,
   type RuntimeProjectile,
+  type RuntimeProp,
 } from './runtime';
+
+export const BARREL_CHAIN_DELAY_MS = 90;
+export const BARREL_PLAYER_DAMAGE = 36;
+export const DEFAULT_BARREL_RADIUS = 145;
+export const DEFAULT_BARREL_DAMAGE = 95;
 
 export const OVERCHARGE_MULT = 1.45;
 export const RAPID_FIRE_MULT = 1.55;
@@ -919,9 +926,279 @@ function executeSingleMeleeArc(
     }
   }
 
-  // Crates & secret door melee hit check (PVE only).
+  // Crates, destructible props, breakable scaffolds, & secret door melee hit check.
   if (ent.isPlayer) {
-    damageWorldObjectsInRect(ctx, hitbox, damage, ent.meleeHitIds);
+    damageWorldObjectsInRect(ctx, hitbox, damage, ent.meleeHitIds, ent, ent.team);
+  } else {
+    // Enemies can still ignite barrels or break barricades/scaffolds with melee.
+    damagePropsAndScaffoldsInRect(ctx, hitbox, damage, ent.meleeHitIds, ent, ent.team);
+  }
+}
+
+export function damagePlatform(
+  ctx: CombatContext,
+  platIdx: number,
+  damage: number,
+  hitX?: number,
+  hitY?: number,
+): boolean {
+  const plat = ctx.platforms[platIdx];
+  if (!plat || plat.broken || !plat.breakableHp || plat.breakableHp <= 0) {
+    return false;
+  }
+  const maxHp = plat.maxHp ?? plat.breakableHp;
+  const nextHp = (plat.hp ?? maxHp) - damage;
+  plat.maxHp = maxHp;
+  plat.hp = Math.max(0, nextHp);
+  plat.hitFlash = 1;
+
+  const cx = plat.x + plat.width * 0.5;
+  const cy = plat.y + plat.height * 0.5;
+  ctx.events.emitVfx('spark', hitX ?? cx, hitY ?? cy, {
+    radius: 14,
+    color: '#e5b869',
+    intensity: 0.7,
+  });
+
+  if (plat.hp <= 0) {
+    plat.broken = true;
+    ctx.onPlatformDamaged?.(platIdx, 0, 1, true);
+    ctx.onPlatformBroken?.(platIdx);
+    ctx.events.emitVfx('rubble', cx, cy, {
+      radius: Math.max(48, plat.width * 0.45),
+      color: '#9c8b70',
+      intensity: 1.25,
+    });
+    ctx.events.emitVfx('hit_text', cx, plat.y - 12, {
+      text: 'BREAK!',
+      color: '#ffe066',
+      intensity: 1.15,
+    });
+    ctx.events.emitAudio('crate_break', { volume: 0.78, pitch: 0.85 });
+    ctx.requestCameraShake(6);
+    return true;
+  }
+
+  ctx.onPlatformDamaged?.(platIdx, plat.hp, 1, false);
+  return false;
+}
+
+export function detonateBarrel(
+  ctx: CombatContext,
+  barrel: RuntimeProp,
+  source: RuntimeEntity | null,
+): void {
+  if (barrel.detonated) return;
+  barrel.detonated = true;
+  barrel.alive = false;
+  barrel.hp = 0;
+  barrel.hitFlash = 1;
+  barrel.chainDetonateTimerMs = null;
+  barrel.destroyAgeMs = 0;
+
+  const cx = barrel.x + barrel.width * 0.5;
+  const cy = barrel.y + barrel.height * 0.5;
+  const radius = barrel.blastRadius ?? DEFAULT_BARREL_RADIUS;
+  const enemyDmg = barrel.blastDamage ?? DEFAULT_BARREL_DAMAGE;
+  const creditSource =
+    source && source.isPlayer
+      ? source
+      : (ctx.entities.find((e) => e.isPlayer && e.alive) ?? source ?? null);
+
+  ctx.events.emitVfx('explosion', cx, cy, {
+    radius,
+    color: '#ff5f24',
+    secondaryColor: '#ffe066',
+    intensity: 1.5,
+  });
+  ctx.events.emitVfx('shockwave', cx, cy, {
+    radius: radius * 1.05,
+    color: '#ff9d2e',
+    intensity: 1.25,
+    durationMs: 320,
+  });
+  ctx.events.emitVfx('debris', cx, cy, {
+    radius: radius * 0.65,
+    intensity: 1.2,
+  });
+  ctx.events.emitVfx('hit_text', cx, cy - 22, {
+    text: 'BOOM!',
+    color: '#ffe066',
+    intensity: 1.45,
+  });
+  ctx.events.emitAudio('explosion_lg', { volume: 0.96, pitch: 0.88 });
+  ctx.requestCameraShake(14);
+  ctx.requestHitstop?.(38);
+
+  // Entities in blast radius: gentle damage cap on player (36), high damage on enemies!
+  for (const target of ctx.entities) {
+    if (!target.alive) continue;
+    const dist = Math.hypot(target.x - cx, target.y + target.height * 0.5 - cy);
+    if (dist > radius + Math.max(target.width, target.height) * 0.35) continue;
+    const falloff = clamp(1 - (dist / (radius + 45)) * 0.45, 0.45, 1);
+    const dir = target.x >= cx ? 1 : -1;
+    if (target.team === 'player') {
+      applyDamageToEntity(ctx, target, BARREL_PLAYER_DAMAGE * falloff, null, {
+        armorBypass: 0.1,
+        knockX: dir * 210 * falloff,
+        knockY: -190 * falloff,
+        stunMs: 180,
+      });
+    } else {
+      applyDamageToEntity(ctx, target, enemyDmg * falloff, creditSource, {
+        armorBypass: 0.3,
+        knockX: dir * 260 * falloff,
+        knockY: -220 * falloff,
+        stunMs: 240,
+      });
+    }
+  }
+
+  // Boss takes full high-impact barrel blast damage with armor bypass!
+  if (ctx.boss && ctx.boss.alive) {
+    const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+    if (circleIntersectsRect(cx, cy, radius, bRect)) {
+      applyDamageToBoss(ctx, ctx.boss, enemyDmg, creditSource, cx, cy, 0.35);
+    }
+  }
+
+  // Chain reaction & destruction of nearby props, crates, and breakable scaffolds.
+  const blastBox = { left: cx - radius, right: cx + radius, top: cy - radius, bottom: cy + radius };
+  for (const other of ctx.props) {
+    if (!other.alive || other.id === barrel.id) continue;
+    const oRect = getTopLeftRect(other.x, other.y, other.width, other.height);
+    if (!circleIntersectsRect(cx, cy, radius, oRect)) continue;
+    if (other.kind === 'barrel') {
+      if (other.chainDetonateTimerMs === null && !other.detonated) {
+        other.chainDetonateTimerMs = BARREL_CHAIN_DELAY_MS;
+        other.hitFlash = 1;
+      }
+    } else {
+      damageProp(ctx, other, enemyDmg * 0.85, creditSource);
+    }
+  }
+
+  for (let i = ctx.crates.length - 1; i >= 0; i--) {
+    const crate = ctx.crates[i]!;
+    const cRect = getCenteredRect(crate.x, crate.y, crate.width, crate.height);
+    if (
+      blastBox.left < cRect.right &&
+      blastBox.right > cRect.left &&
+      blastBox.top < cRect.bottom &&
+      blastBox.bottom > cRect.top
+    ) {
+      damageCrate(ctx, crate, enemyDmg * 0.85);
+    }
+  }
+
+  for (let pIdx = 0; pIdx < ctx.platforms.length; pIdx++) {
+    const plat = ctx.platforms[pIdx]!;
+    if (plat.broken || !plat.breakableHp || plat.breakableHp <= 0) continue;
+    const pRect = getTopLeftRect(plat.x, plat.y, plat.width, plat.height);
+    if (circleIntersectsRect(cx, cy, radius, pRect)) {
+      damagePlatform(ctx, pIdx, enemyDmg * 0.85);
+    }
+  }
+
+  ctx.onPropDestroyed?.(barrel, source);
+}
+
+export function damageProp(
+  ctx: CombatContext,
+  prop: RuntimeProp,
+  damage: number,
+  source: RuntimeEntity | null,
+): boolean {
+  if (!prop.alive) return false;
+  prop.hp -= damage;
+  prop.hitFlash = 1;
+  const cx = prop.x + prop.width * 0.5;
+  const cy = prop.y + prop.height * 0.5;
+  ctx.events.emitVfx('spark', cx, cy, {
+    radius: prop.kind === 'barrel' ? 14 : 18,
+    intensity: 0.7,
+  });
+
+  if (prop.hp > 0) return false;
+
+  if (prop.kind === 'barrel') {
+    detonateBarrel(ctx, prop, source);
+    return true;
+  }
+
+  prop.hp = 0;
+  prop.alive = false;
+  prop.burstLeft = 0;
+  prop.telegraphTimerMs = 0;
+  prop.destroyAgeMs = 0;
+
+  if (prop.kind === 'barricade') {
+    ctx.events.emitVfx('rubble', cx, cy, {
+      radius: 48,
+      color: '#a8936d',
+      intensity: 1.1,
+    });
+    ctx.events.emitAudio('crate_break', { volume: 0.72, pitch: 0.9 });
+  } else {
+    ctx.events.emitVfx('explosion', cx, cy, {
+      radius: 92,
+      color: '#ff7034',
+      secondaryColor: '#ffe066',
+      intensity: 1.4,
+    });
+    ctx.events.emitVfx('debris', cx, cy, {
+      radius: 68,
+      intensity: 1.25,
+    });
+    ctx.events.emitVfx('rubble', cx, cy, {
+      radius: 56,
+      color: '#6b6f6a',
+      intensity: 1.15,
+    });
+    ctx.events.emitAudio('explosion_lg', { volume: 0.92, pitch: 0.85 });
+    ctx.requestCameraShake(12);
+    ctx.requestHitstop?.(42);
+  }
+
+  ctx.onPropDestroyed?.(prop, source);
+  return true;
+}
+
+function damagePropsAndScaffoldsInRect(
+  ctx: CombatContext,
+  rect: { left: number; right: number; top: number; bottom: number },
+  damage: number,
+  hitIds?: Set<string>,
+  source: RuntimeEntity | null = null,
+  team?: TeamSide,
+): void {
+  for (const prop of ctx.props) {
+    if (!prop.alive) continue;
+    if (hitIds?.has(prop.id)) continue;
+    if (
+      (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') &&
+      team !== undefined &&
+      !isHostileTeam(team, 'enemy')
+    ) {
+      continue;
+    }
+    const pRect = getTopLeftRect(prop.x, prop.y, prop.width, prop.height);
+    if (rect.left < pRect.right && rect.right > pRect.left && rect.top < pRect.bottom && rect.bottom > pRect.top) {
+      hitIds?.add(prop.id);
+      damageProp(ctx, prop, damage, source);
+    }
+  }
+
+  for (let pIdx = 0; pIdx < ctx.platforms.length; pIdx++) {
+    const plat = ctx.platforms[pIdx]!;
+    if (plat.broken || !plat.breakableHp || plat.breakableHp <= 0) continue;
+    const pKey = `plat_idx_${pIdx}`;
+    if (hitIds?.has(pKey)) continue;
+    const pRect = getTopLeftRect(plat.x, plat.y, plat.width, plat.height);
+    if (rect.left < pRect.right && rect.right > pRect.left && rect.top < pRect.bottom && rect.bottom > pRect.top) {
+      hitIds?.add(pKey);
+      damagePlatform(ctx, pIdx, damage);
+    }
   }
 }
 
@@ -930,6 +1207,8 @@ function damageWorldObjectsInRect(
   rect: { left: number; right: number; top: number; bottom: number },
   damage: number,
   hitIds?: Set<string>,
+  source: RuntimeEntity | null = null,
+  team?: TeamSide,
 ): void {
   for (let i = ctx.crates.length - 1; i >= 0; i--) {
     const crate = ctx.crates[i]!;
@@ -950,6 +1229,8 @@ function damageWorldObjectsInRect(
       }
     }
   }
+
+  damagePropsAndScaffoldsInRect(ctx, rect, damage, hitIds, source, team);
 }
 
 export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: number): void {
@@ -1017,7 +1298,9 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
       }
 
       if (ent.isPlayer) {
-        damageWorldObjectsInRect(ctx, hitbox, tickDmg * 1.4, tempSet);
+        damageWorldObjectsInRect(ctx, hitbox, tickDmg * 1.4, tempSet, ent, ent.team);
+      } else {
+        damagePropsAndScaffoldsInRect(ctx, hitbox, tickDmg * 1.4, tempSet, ent, ent.team);
       }
     }
   } else if (profile.meleeKind === 'drill') {
@@ -1079,7 +1362,9 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
         }
       }
       if (ent.isPlayer) {
-        damageWorldObjectsInRect(ctx, hitbox, drillTickDmg * 1.4, new Set<string>());
+        damageWorldObjectsInRect(ctx, hitbox, drillTickDmg * 1.4, new Set<string>(), ent, ent.team);
+      } else {
+        damagePropsAndScaffoldsInRect(ctx, hitbox, drillTickDmg * 1.4, new Set<string>(), ent, ent.team);
       }
     }
   } else if (profile.meleeKind === 'flamer') {
@@ -1361,9 +1646,11 @@ function triggerBlast(ctx: CombatContext, proj: RuntimeProjectile, x: number, y:
     }
   }
 
+  const blastBox = { left: x - radius, right: x + radius, top: y - radius, bottom: y + radius };
   if (proj.team === 'player') {
-    const blastBox = { left: x - radius, right: x + radius, top: y - radius, bottom: y + radius };
-    damageWorldObjectsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds);
+    damageWorldObjectsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
+  } else {
+    damagePropsAndScaffoldsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
   }
 }
 
@@ -1388,13 +1675,17 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
   const dtMs = dtSec * 1000;
 
   for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
-    const proj = ctx.projectiles[i]!;
+    const proj = ctx.projectiles[i];
+    if (!proj) continue;
     proj.ageMs += dtMs;
+    const stepIdx = ctx.projectiles.indexOf(proj);
+    if (stepIdx < 0) continue;
     if (proj.ageMs >= proj.maxLifeMs) {
       if (proj.kind === 'mortar' || proj.kind === 'shell' || proj.kind === 'boss_missile') {
         triggerBlast(ctx, proj, proj.x, proj.y);
       }
-      ctx.projectiles.splice(i, 1);
+      const removeIdx = ctx.projectiles.indexOf(proj);
+      if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
     }
 
@@ -1418,7 +1709,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
     // Out of horizontal world bounds.
     if (proj.x < -80 || proj.x > ctx.bounds.worldWidth + 80 || proj.y < -260) {
-      ctx.projectiles.splice(i, 1);
+      const removeIdx = ctx.projectiles.indexOf(proj);
+      if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
     }
 
@@ -1436,7 +1728,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       } else {
         ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 14, color: proj.color, intensity: 0.65 });
       }
-      ctx.projectiles.splice(i, 1);
+      const removeIdx = ctx.projectiles.indexOf(proj);
+      if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
     }
 
@@ -1487,23 +1780,79 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       }
     }
 
-    // Entity hit check (sorted by swept t so fast shots hit the nearest target first).
+    // Entity & destructible/cover prop hit check (sorted by swept t so barricades block shots accurately!).
     if (!shouldRemove) {
-      const hits: Array<{ target: RuntimeEntity; t: number }> = [];
+      type HitCandidate =
+        | { kind: 'entity'; target: RuntimeEntity; t: number }
+        | { kind: 'prop'; prop: RuntimeProp; t: number };
+      const hits: HitCandidate[] = [];
+
       for (const target of ctx.entities) {
         if (!target.alive || !isHostileTeam(proj.team, target.team)) continue;
         if (proj.kind !== 'flame' && proj.hitIds.has(target.id)) continue;
         const tRect = getCenteredRect(target.x, target.y, target.width, target.height);
         const hitT = projectileHitsRect(proj, tRect, useSweep);
         if (hitT !== null) {
-          hits.push({ target, t: hitT });
+          hits.push({ kind: 'entity', target, t: hitT });
         }
       }
+
+      if (proj.kind !== 'hook' && ctx.props.length > 0) {
+        for (const prop of ctx.props) {
+          if (!prop.alive || proj.ownerId === prop.id) continue;
+          if (proj.kind !== 'flame' && proj.hitIds.has(prop.id)) continue;
+          // Bunkers ignore allied enemy/boss projectiles; barricades & barrels react to both sides.
+          if (
+            (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') &&
+            !isHostileTeam(proj.team, 'enemy')
+          ) {
+            continue;
+          }
+          const pRect = getTopLeftRect(prop.x, prop.y, prop.width, prop.height);
+          const hitT = projectileHitsRect(proj, pRect, useSweep);
+          if (hitT !== null) {
+            hits.push({ kind: 'prop', prop, t: hitT });
+          }
+        }
+      }
+
       hits.sort((a, b) => a.t - b.t);
 
-      for (const { target, t } of hits) {
-        const hitX = proj.prevX + (proj.x - proj.prevX) * t;
-        const hitY = proj.prevY + (proj.y - proj.prevY) * t;
+      for (const candidate of hits) {
+        const hitX = proj.prevX + (proj.x - proj.prevX) * candidate.t;
+        const hitY = proj.prevY + (proj.y - proj.prevY) * candidate.t;
+
+        if (candidate.kind === 'prop') {
+          const prop = candidate.prop;
+          proj.hitIds.add(prop.id);
+          if (proj.kind === 'flame') {
+            tryApplyFlamerHit(source, prop.id, 0, () => {
+              damageProp(ctx, prop, proj.damage, source);
+            });
+            if (prop.kind === 'barricade' || prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') {
+              shouldRemove = true;
+              break;
+            }
+            continue;
+          }
+          damageProp(ctx, prop, proj.damage, source);
+          if (proj.blastRadius >= 32) {
+            triggerBlast(ctx, proj, hitX, hitY);
+          }
+          // Barricades and armored bunkers physically block ALL projectiles (even railguns).
+          if (
+            prop.kind === 'barricade' ||
+            prop.kind === 'bunker_mg' ||
+            prop.kind === 'bunker_mortar' ||
+            !proj.piercing
+          ) {
+            shouldRemove = true;
+            break;
+          }
+          continue;
+        }
+
+        const target = candidate.target;
 
         // Perfect Parry: deflect hostile projectile within first 180ms of opening shield!
         if (
@@ -1748,28 +2097,71 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       shouldRemove = true;
     }
 
-    // Platform collision: solid platforms block all non-hook shots; descending mortar detonates on elevated one-way platforms.
+    // Platform collision: skip broken scaffolds; breakable scaffolds take damage; solid platforms block all non-hook shots; descending mortar detonates on elevated one-way platforms.
     if (!shouldRemove && proj.kind !== 'hook') {
-      for (const plat of ctx.platforms) {
+      for (let pIdx = 0; pIdx < ctx.platforms.length; pIdx++) {
+        const plat = ctx.platforms[pIdx]!;
+        if (plat.broken) continue;
+
+        const isBreakable = Boolean(plat.breakableHp && plat.breakableHp > 0);
+        const pKey = `plat_idx_${pIdx}`;
+
         if (plat.oneWay !== false) {
-          if (
-            proj.kind === 'mortar' &&
-            proj.vy > 0 &&
-            proj.prevY + proj.radius <= plat.y + 8 &&
-            proj.y + proj.radius >= plat.y &&
-            proj.x + proj.radius >= plat.x &&
-            proj.x - proj.radius <= plat.x + plat.width
-          ) {
-            proj.y = plat.y - proj.radius;
-            triggerBlast(ctx, proj, proj.x, proj.y);
-            shouldRemove = true;
-            break;
+          if (isBreakable && !proj.hitIds.has(pKey)) {
+            const sRect = getTopLeftRect(plat.x, plat.y, plat.width, plat.height);
+            const hitT = projectileHitsRect(proj, sRect, useSweep);
+            if (hitT !== null) {
+              const hitX = proj.prevX + (proj.x - proj.prevX) * hitT;
+              const hitY = proj.prevY + (proj.y - proj.prevY) * hitT;
+              proj.hitIds.add(pKey);
+              damagePlatform(ctx, pIdx, proj.damage, hitX, hitY);
+              if (proj.blastRadius >= 32) {
+                triggerBlast(ctx, proj, hitX, hitY);
+              }
+              if (!proj.piercing) {
+                shouldRemove = true;
+                break;
+              }
+              continue;
+            }
+          }
+
+          if (proj.kind === 'mortar' && proj.vy > 0) {
+            const surfY = getPlatformSurfaceY(plat, proj.x);
+            const prevSurfY = getPlatformSurfaceY(plat, proj.prevX);
+            if (
+              proj.prevY + proj.radius <= prevSurfY + 8 &&
+              proj.y + proj.radius >= surfY &&
+              proj.x + proj.radius >= plat.x &&
+              proj.x - proj.radius <= plat.x + plat.width
+            ) {
+              proj.y = surfY - proj.radius;
+              triggerBlast(ctx, proj, proj.x, proj.y);
+              shouldRemove = true;
+              break;
+            }
           }
           continue;
         }
-        const pRect = getTopLeftRect(plat.x, plat.y, plat.width, plat.height);
-        if (projectileHitsRect(proj, pRect, useSweep) !== null) {
-          if (proj.blastRadius >= 32) triggerBlast(ctx, proj, proj.x, proj.y);
+        const pTop = Math.min(plat.y, plat.yEnd ?? plat.y);
+        const pBottom = Math.max(plat.y, plat.yEnd ?? plat.y) + plat.height;
+        const pRect = {
+          left: plat.x,
+          right: plat.x + plat.width,
+          top: pTop,
+          bottom: pBottom,
+          cx: plat.x + plat.width * 0.5,
+          cy: (pTop + pBottom) * 0.5,
+        };
+        const hitT = projectileHitsRect(proj, pRect, useSweep);
+        if (hitT !== null) {
+          const hitX = proj.prevX + (proj.x - proj.prevX) * hitT;
+          const hitY = proj.prevY + (proj.y - proj.prevY) * hitT;
+          if (isBreakable && !proj.hitIds.has(pKey)) {
+            proj.hitIds.add(pKey);
+            damagePlatform(ctx, pIdx, proj.damage, hitX, hitY);
+          }
+          if (proj.blastRadius >= 32) triggerBlast(ctx, proj, hitX, hitY);
           shouldRemove = true;
           break;
         }
@@ -1777,7 +2169,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     }
 
     if (shouldRemove) {
-      ctx.projectiles.splice(i, 1);
+      const curIdx = ctx.projectiles.indexOf(proj);
+      if (curIdx >= 0) ctx.projectiles.splice(curIdx, 1);
     }
   }
 

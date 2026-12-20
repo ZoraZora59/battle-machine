@@ -139,19 +139,25 @@ describe('PVE side-scrolling campaign', () => {
         pveStageId: 'ruins',
         seed: doorSeed,
       });
-      const doorCenter = start.secretDoor!.x + start.secretDoor!.width * 0.5;
+      const door = start.secretDoor!;
+      const doorCenter = door.x + door.width * 0.5;
+      const doorBottom = door.y + door.height;
       for (let i = 0; i < 600; i++) {
         const snap = s.getSnapshot();
         if (snap.isBossZone) break;
         const p1 = snap.entities.find((e) => e.isPlayer)!;
         if (!p1.alive) break;
         const dx = doorCenter - p1.x;
-        const near = Math.abs(dx) <= 95;
+        const aboveDoor = p1.y + p1.height < doorBottom - 40;
+        const near = Math.abs(dx) <= 95 && !aboveDoor;
         s.step(FIXED_DT_MS, {
           ...createNeutralInput(),
           right: dx > 16,
           left: dx < -16,
-          jump: i % 42 === 0,
+          down: aboveDoor && Math.abs(dx) <= 140,
+          jump:
+            (aboveDoor && Math.abs(dx) <= 140 && p1.flags.grounded && i % 6 === 0) ||
+            (!aboveDoor && i % 42 === 0),
           interact: near && i % 2 === 0,
         });
       }
@@ -232,16 +238,19 @@ describe('PVE side-scrolling campaign', () => {
     expect(s.getSnapshot().stats.cratesBroken).toBeGreaterThanOrEqual(1);
     expect(s.getSnapshot().pickups.length).toBeGreaterThanOrEqual(1);
 
-    // Collect the dropped pickup by walking toward it.
+    // Collect the dropped pickup by walking toward it (drop through one-way ramp when grounded above it).
     for (let i = 0; i < 200; i++) {
       const snap = s.getSnapshot();
       if (snap.stats.pickupsCollected > 0 || snap.pickups.length === 0) break;
       const p1 = snap.entities.find((e) => e.isPlayer)!;
       const pk = snap.pickups[0]!;
+      const pickupBelow = pk.y > p1.y + p1.height + 12;
       s.step(FIXED_DT_MS, {
         ...createNeutralInput(),
         right: pk.x > p1.x + 6,
         left: pk.x < p1.x - 6,
+        down: pickupBelow,
+        jump: pickupBelow && p1.flags.grounded && i % 6 === 0,
       });
     }
     expect(s.getSnapshot().stats.pickupsCollected).toBeGreaterThanOrEqual(1);
@@ -309,28 +318,42 @@ describe('PVE side-scrolling campaign', () => {
         }
       } else {
         const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
-        if (enemies.length > 0) {
-          const target = enemies.sort((a, b) => Math.abs(a.x - p1.x) - Math.abs(b.x - p1.x))[0]!;
+        const bunkers = (snap.props ?? []).filter(
+          (p) => p.alive && (p.kind === 'bunker_mg' || p.kind === 'bunker_mortar'),
+        );
+        const targets: Array<{ x: number; cy: number }> = [
+          ...enemies.map((e) => ({ x: e.x, cy: e.y + e.height * 0.4 })),
+          ...bunkers.map((b) => ({ x: b.x + b.width * 0.5, cy: b.y + b.height * 0.5 })),
+        ];
+        if (targets.length > 0) {
+          const target = targets.sort((a, b) => Math.abs(a.x - p1.x) - Math.abs(b.x - p1.x))[0]!;
           const dx = target.x - p1.x;
-          input.aimAngle = Math.atan2(target.y + target.height * 0.4 - (p1.y + p1.height * 0.4), dx);
+          input.aimAngle = Math.atan2(target.cy - (p1.y + p1.height * 0.4), dx);
           input.firePrimary = true;
-          if (Math.abs(dx) > 460) {
-            input.right = dx > 0;
-            input.left = dx <= 0;
+          if (Math.abs(dx) > 460 || p1.x < 260) {
+            input.right = dx > 0 || p1.x < 260;
+            input.left = dx <= 0 && p1.x >= 260;
           } else if (Math.abs(dx) < 220) {
             input.left = dx > 0;
             input.right = dx <= 0;
           }
           if (
             snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width) ||
-            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 140)
+            snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 140) ||
+            (snap.props ?? []).some(
+              (pr) => pr.alive && pr.kind === 'barricade' && Math.abs(pr.x + pr.width * 0.5 - p1.x) < 140,
+            )
           ) {
             input.jump = i % 14 === 0;
           }
         } else if (snap.advanceArrowVisible) {
           input.right = true;
           input.aimAngle = 0;
-          input.jump = snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width);
+          input.jump =
+            snap.hazards.some((h) => h.active && Math.abs(p1.x - (h.x + h.width * 0.5)) < h.width) ||
+            (snap.props ?? []).some(
+              (pr) => pr.alive && pr.kind === 'barricade' && Math.abs(pr.x + pr.width * 0.5 - p1.x) < 95,
+            );
         }
       }
 
@@ -484,5 +507,85 @@ describe('PVE side-scrolling campaign', () => {
       stepFrames(s, 180, { ...createNeutralInput(), right: true, firePrimary: true });
       expect(Number.isFinite(s.getSnapshot().boss!.x)).toBe(true);
     }
+  });
+
+  it('exposes jumpPads/props, fires bunkers, gates zoneCleared on bunkers, and smoothly tracks vertical cameraY', () => {
+    const s = createGameSession();
+    const start = s.start({
+      mode: 'pve',
+      playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!), // railgun
+      pveStageId: 'ruins',
+      seed: 1,
+    });
+    expect((start.props ?? []).some((p) => p.kind === 'bunker_mg')).toBe(true);
+    expect((start.props ?? []).some((p) => p.kind === 'barrel')).toBe(true);
+    expect((start.props ?? []).some((p) => p.kind === 'barricade')).toBe(true);
+
+    // Move near the bunker_mg in ruins zone 0 and wait for it to telegraph and fire bullets.
+    let bunkerFired = false;
+    for (let i = 0; i < 260; i++) {
+      const snap = s.getSnapshot();
+      const bunker = (snap.props ?? []).find((p) => p.kind === 'bunker_mg' && p.alive);
+      if (bunker && snap.projectiles.some((pr) => pr.ownerId === bunker.id)) {
+        bunkerFired = true;
+        break;
+      }
+      const p1 = snap.entities[0]!;
+      s.step(FIXED_DT_MS, {
+        ...createNeutralInput(),
+        right: p1.x < 900,
+        jump: i % 40 === 0,
+      });
+    }
+    expect(bunkerFired).toBe(true);
+
+    // Destroy all enemies first and verify zoneCleared stays false while bunker_mg is alive, then clears once bunker dies.
+    for (let i = 0; i < 900; i++) {
+      const snap = s.getSnapshot();
+      if (snap.zoneCleared) break;
+      const p1 = snap.entities[0]!;
+      const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
+      const bunker = (snap.props ?? []).find((p) => p.kind === 'bunker_mg' && p.alive);
+      if (enemies.length === 0 && bunker) {
+        expect(snap.zoneCleared).toBe(false);
+        const angle = Math.atan2(
+          bunker.y + bunker.height * 0.5 - (p1.y + p1.height * 0.4),
+          bunker.x + bunker.width * 0.5 - p1.x,
+        );
+        s.step(FIXED_DT_MS, { ...createNeutralInput(), aimAngle: angle, firePrimary: true, right: p1.x < 1050 });
+      } else if (enemies.length > 0) {
+        const target = enemies.sort((a, b) => Math.abs(a.x - p1.x) - Math.abs(b.x - p1.x))[0]!;
+        const angle = Math.atan2(target.y + target.height * 0.4 - (p1.y + p1.height * 0.4), target.x - p1.x);
+        s.step(FIXED_DT_MS, { ...createNeutralInput(), aimAngle: angle, firePrimary: true, right: p1.x < target.x - 240 });
+      } else {
+        s.step(FIXED_DT_MS, createNeutralInput());
+      }
+    }
+    const clearedSnap = s.getSnapshot();
+    expect(clearedSnap.zoneCleared).toBe(true);
+    expect((clearedSnap.props ?? []).find((p) => p.kind === 'bunker_mg')?.alive).toBe(false);
+
+    // Verify vertical cameraY moves negative when ascending high in fortress Zone 2 (using hover jet + jump pad) and returns to 0.
+    const camS = createGameSession();
+    camS.start({
+      mode: 'pve',
+      playerBlueprint: {
+        ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+        chassisId: 'chassis_hover_jet',
+      },
+      pveStageId: 'ruins',
+      seed: 1,
+    });
+    let minCamY = 0;
+    for (let i = 0; i < 80; i++) {
+      // Double-jump with hover jet to ascend past y < 290 and confirm smooth negative cameraY tracking.
+      const snap = camS.step(FIXED_DT_MS, { ...createNeutralInput(), jump: i < 18 || (i >= 24 && i < 65) });
+      minCamY = Math.min(minCamY, snap.cameraY);
+    }
+    expect(minCamY).toBeLessThan(-5);
+    expect(minCamY).toBeGreaterThanOrEqual(-90);
+    // Let player fall back to ground and confirm cameraY recovers toward 0.
+    const backSnap = stepFrames(camS, 140, createNeutralInput());
+    expect(backSnap.cameraY).toBeCloseTo(0, 0);
   });
 });

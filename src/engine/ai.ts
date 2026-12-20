@@ -1,12 +1,21 @@
 import {
   createNeutralInput,
+  getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
   type AiDifficulty,
   type InputState,
   type PlatformDef,
 } from '@shared/index';
-import { GRAVITY, clamp, type RuntimeEntity, type RuntimeHazard, type RuntimeProjectile } from './runtime';
+import {
+  GRAVITY,
+  clamp,
+  type RuntimeEntity,
+  type RuntimeHazard,
+  type RuntimeJumpPad,
+  type RuntimeProjectile,
+  type RuntimeProp,
+} from './runtime';
 
 interface DifficultyProfile {
   reactionIntervalMs: number;
@@ -143,6 +152,8 @@ export function computeAiInput(
   dtMs: number,
   rng: () => number,
   hazards: readonly RuntimeHazard[] = [],
+  jumpPads: readonly RuntimeJumpPad[] = [],
+  props: readonly RuntimeProp[] = [],
 ): InputState {
   const input = createNeutralInput();
   if (!self.alive || !opponent.alive) return input;
@@ -221,8 +232,52 @@ export function computeAiInput(
     }
     moveDir = mem.strafeDir;
   }
-  if (moveDir === 1) input.right = true;
-  else if (moveDir === -1) input.left = true;
+  // Avoid low-HP / detonating barrels and optionally route toward ready jump pads when opponent is elevated.
+  const selfCy = self.y + self.height * 0.5;
+  const criticalBarrel = props.find((prop) => {
+    if (!prop.alive || prop.kind !== 'barrel') return false;
+    if (prop.hp > prop.maxHp * 0.5 && prop.chainDetonateTimerMs === null) return false;
+    return Math.hypot(prop.x + prop.width * 0.5 - self.x, prop.y + prop.height * 0.5 - selfCy) <= 145;
+  });
+  if (criticalBarrel) {
+    const barrelCx = criticalBarrel.x + criticalBarrel.width * 0.5;
+    moveDir = self.x >= barrelCx ? (self.x > 1160 ? -1 : 1) : self.x < 120 ? 1 : -1;
+  } else if (dy < -95 && self.flags.grounded && jumpPads.length > 0) {
+    const feetY = self.y + self.height;
+    let bestPad: RuntimeJumpPad | null = null;
+    let bestDist = 160;
+    for (const pad of jumpPads) {
+      if (pad.cooldownTimerMs > 0 || Math.abs(feetY - pad.y) > 40) continue;
+      const dist = Math.abs(pad.x + pad.width * 0.5 - self.x);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPad = pad;
+      }
+    }
+    if (bestPad) {
+      const padCx = bestPad.x + bestPad.width * 0.5;
+      if (Math.abs(padCx - self.x) > 10) {
+        moveDir = padCx > self.x ? 1 : -1;
+      }
+    }
+  }
+
+  input.right = moveDir === 1;
+  input.left = moveDir === -1;
+
+  // Barricade ahead: jump over or blast through cover.
+  const blockingBarricade = props.find((prop) => {
+    if (!prop.alive || prop.kind !== 'barricade') return false;
+    if (self.y + self.height <= prop.y + 8 || self.y >= prop.y + prop.height - 6) return false;
+    const dist =
+      moveDir === 1
+        ? prop.x - (self.x + self.width * 0.5)
+        : self.x - self.width * 0.5 - (prop.x + prop.width);
+    return dist >= -12 && dist <= 110;
+  });
+  if (blockingBarricade && self.flags.grounded) {
+    mem.jumpHoldMs = 240;
+  }
 
   // Predictive aiming (with mortar ballistic lead & gravity compensation).
   const originY = self.y + self.height * 0.42;
@@ -250,16 +305,17 @@ export function computeAiInput(
   }
   input.aimAngle = Number.isFinite(aimAngle) ? aimAngle : dirToOpp === 1 ? 0 : Math.PI;
 
-  // Platform navigation: drop through one-way platforms to ambush enemies below.
+  // Platform navigation: drop through one-way platforms (including slopes/elevators) to ambush enemies below.
   const feetY = self.y + self.height;
   const onOneWay =
     self.flags.grounded &&
     platforms.some(
       (p) =>
+        !p.broken &&
         p.oneWay !== false &&
-        Math.abs(feetY - p.y) <= 8 &&
         self.x + self.width * 0.4 > p.x &&
-        self.x - self.width * 0.4 < p.x + p.width,
+        self.x - self.width * 0.4 < p.x + p.width &&
+        Math.abs(feetY - getPlatformSurfaceY(p, self.x)) <= 12,
     );
   const hazardAhead = detectHazardAhead(self, moveDir, hazards);
 

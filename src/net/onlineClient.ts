@@ -2,6 +2,7 @@ import {
   ROOM_CODE_LENGTH,
   buildSnapshotFromWire,
   createNeutralInput,
+  getPvpArena,
   interpolateSnapshots,
   normalizeRoomCode,
   type AudioEvent,
@@ -51,6 +52,12 @@ const MAX_JITTER_BUFFER_MS = 120;
 const MAX_JITTER_SAMPLE_MS = 500;
 const TIMELINE_SNAP_THRESHOLD_MS = 250;
 const MAX_SNAPSHOT_BUFFER_SIZE = 8;
+
+const JUMP_PAD_COMPRESSION_DECAY_MS = 280;
+const JUMP_PAD_DEFAULT_COOLDOWN_MS = 650;
+const JUMP_PAD_MATCH_MARGIN_X = 32;
+const JUMP_PAD_MATCH_MARGIN_Y = 80;
+const JUMP_PAD_PRUNE_GRACE_MS = 2000;
 
 const INPUT_ACTIVE_MIN_INTERVAL_MS = 1000 / 60; // Strictly <= 60Hz even on 240Hz displays/mice
 const INPUT_IDLE_HEARTBEAT_MS = 100; // 10Hz keepalive when unchanged
@@ -156,6 +163,7 @@ export class OnlineClient {
   private lastArrivalMs: number | null = null;
   private jitterMs = 0;
   private timelineOffsetMs: number | null = null;
+  private jumpPadTriggerTimes = new Map<string, number>();
 
   private inputSeq = 1;
   private hasSentInput = false;
@@ -216,6 +224,79 @@ export class OnlineClient {
     this.lastArrivalMs = null;
     this.jitterMs = 0;
     this.timelineOffsetMs = null;
+    this.jumpPadTriggerTimes.clear();
+  }
+
+  private recordJumpPadBoosts(vfxEvents: readonly VfxEvent[], serverTimeMs: number): void {
+    const pads = getPvpArena(this.matchArenaId).jumpPads;
+    if (!pads || pads.length === 0) return;
+
+    if (this.jumpPadTriggerTimes.size > 0) {
+      for (const [padId, triggeredAt] of this.jumpPadTriggerTimes.entries()) {
+        const pad = pads.find((jp) => jp.id === padId);
+        const maxKeepMs =
+          Math.max(pad?.cooldownMs ?? JUMP_PAD_DEFAULT_COOLDOWN_MS, JUMP_PAD_COMPRESSION_DECAY_MS) +
+          JUMP_PAD_PRUNE_GRACE_MS;
+        if (serverTimeMs - triggeredAt > maxKeepMs) {
+          this.jumpPadTriggerTimes.delete(padId);
+        }
+      }
+    }
+
+    for (const evt of vfxEvents) {
+      if (evt.type !== 'boost') continue;
+      if (!Number.isFinite(evt.x) || !Number.isFinite(evt.y)) continue;
+
+      let matchedPadId: string | null = null;
+      let bestDistSq = Infinity;
+      for (const pad of pads) {
+        if (evt.x < pad.x - JUMP_PAD_MATCH_MARGIN_X || evt.x > pad.x + pad.width + JUMP_PAD_MATCH_MARGIN_X) {
+          continue;
+        }
+        const dy = Math.abs(evt.y - pad.y);
+        if (dy > JUMP_PAD_MATCH_MARGIN_Y) continue;
+        const dx = evt.x - (pad.x + pad.width * 0.5);
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          matchedPadId = pad.id;
+        }
+      }
+      if (matchedPadId) {
+        this.jumpPadTriggerTimes.set(matchedPadId, serverTimeMs);
+      }
+    }
+  }
+
+  private withJumpPadCompression(snapshot: GameSnapshot, evalTimeMs: number): GameSnapshot {
+    if (!snapshot.jumpPads || snapshot.jumpPads.length === 0 || this.jumpPadTriggerTimes.size === 0) {
+      return snapshot;
+    }
+
+    let changed = false;
+    const jumpPads = snapshot.jumpPads.map((pad) => {
+      const triggeredAt = this.jumpPadTriggerTimes.get(pad.id);
+      if (triggeredAt === undefined) return pad;
+      const elapsedMs = evalTimeMs - triggeredAt;
+      if (elapsedMs < 0) return pad;
+      const cooldownMs = Math.max(1, pad.cooldownMs ?? JUMP_PAD_DEFAULT_COOLDOWN_MS);
+      if (elapsedMs >= JUMP_PAD_COMPRESSION_DECAY_MS && elapsedMs >= cooldownMs) {
+        return pad;
+      }
+      const compression = clampNumber(1 - elapsedMs / JUMP_PAD_COMPRESSION_DECAY_MS, 0, 1);
+      const cooldownRatio = clampNumber(1 - elapsedMs / cooldownMs, 0, 1);
+      if (compression === pad.compression && cooldownRatio === pad.cooldownRatio) {
+        return pad;
+      }
+      changed = true;
+      return {
+        ...pad,
+        compression,
+        cooldownRatio,
+      };
+    });
+
+    return changed ? { ...snapshot, jumpPads } : snapshot;
   }
 
   private startPingTimer(): void {
@@ -491,9 +572,11 @@ export class OnlineClient {
     const len = this.snapshotBuffer.length;
     if (len === 0) return null;
     const latest = this.snapshotBuffer[len - 1]!;
-    if (len === 1) return latest.snapshot;
+    if (len === 1) {
+      return this.withJumpPadCompression(latest.snapshot, latest.serverTimeMs);
+    }
     if (latest.snapshot.phase !== 'playing' && latest.snapshot.phase !== 'sudden_death') {
-      return latest.snapshot;
+      return this.withJumpPadCompression(latest.snapshot, latest.serverTimeMs);
     }
 
     const targetDelayMs = clampNumber(
@@ -506,7 +589,7 @@ export class OnlineClient {
 
     const first = this.snapshotBuffer[0]!;
     if (targetServerMs <= first.serverTimeMs) {
-      return first.snapshot;
+      return this.withJumpPadCompression(first.snapshot, first.serverTimeMs);
     }
 
     for (let i = 1; i < len; i++) {
@@ -515,19 +598,25 @@ export class OnlineClient {
       if (targetServerMs <= curr.serverTimeMs) {
         const dt = Math.max(1e-3, curr.serverTimeMs - prev.serverTimeMs);
         const alpha = (targetServerMs - prev.serverTimeMs) / dt;
-        return interpolateSnapshots(prev.snapshot, curr.snapshot, alpha);
+        const clampedAlpha = clampNumber(alpha, 0, 1.15);
+        const evalTimeMs = prev.snapshot.timeMs + (curr.snapshot.timeMs - prev.snapshot.timeMs) * clampedAlpha;
+        return this.withJumpPadCompression(interpolateSnapshots(prev.snapshot, curr.snapshot, alpha), evalTimeMs);
       }
     }
 
     const prev = this.snapshotBuffer[len - 2]!;
     const dt = Math.max(1e-3, latest.serverTimeMs - prev.serverTimeMs);
     const alpha = 1 + (targetServerMs - latest.serverTimeMs) / dt;
-    return interpolateSnapshots(prev.snapshot, latest.snapshot, alpha);
+    const clampedAlpha = clampNumber(alpha, 0, 1.15);
+    const evalTimeMs = prev.snapshot.timeMs + (latest.snapshot.timeMs - prev.snapshot.timeMs) * clampedAlpha;
+    return this.withJumpPadCompression(interpolateSnapshots(prev.snapshot, latest.snapshot, alpha), evalTimeMs);
   }
 
   getLatestSnapshot(): GameSnapshot | null {
     const len = this.snapshotBuffer.length;
-    return len > 0 ? this.snapshotBuffer[len - 1]!.snapshot : null;
+    if (len === 0) return null;
+    const latest = this.snapshotBuffer[len - 1]!;
+    return this.withJumpPadCompression(latest.snapshot, latest.serverTimeMs);
   }
 
   dispose(): void {
@@ -552,14 +641,14 @@ export class OnlineClient {
     this.setStatus('disconnected');
   }
 
-  private pushBufferedSnapshot(snapshot: GameSnapshot, tick: number, serverTimeMs: number): void {
-    if (this.lastTick !== null && tick < this.lastTick) return;
+  private pushBufferedSnapshot(snapshot: GameSnapshot, tick: number, serverTimeMs: number): boolean {
+    if (this.lastTick !== null && tick < this.lastTick) return false;
     if (
       this.lastTick === tick &&
       this.lastPhase === snapshot.phase &&
       this.lastCountdownValue === snapshot.countdownValue
     ) {
-      return;
+      return false;
     }
 
     // Reset timeline state cleanly on countdown -> playing transition so jitter buffer starts fresh.
@@ -608,6 +697,7 @@ export class OnlineClient {
     if (this.snapshotBuffer.length > MAX_SNAPSHOT_BUFFER_SIZE) {
       this.snapshotBuffer.splice(0, this.snapshotBuffer.length - MAX_SNAPSHOT_BUFFER_SIZE);
     }
+    return true;
   }
 
   private handleServerMessage(raw: string): void {
@@ -685,7 +775,9 @@ export class OnlineClient {
           this.p2Blueprint,
           cleanFrame,
         );
-        this.pushBufferedSnapshot(snap, msg.frame.tick, msg.frame.timeMs);
+        const accepted = this.pushBufferedSnapshot(snap, msg.frame.tick, msg.frame.timeMs);
+        if (!accepted) return;
+        this.recordJumpPadBoosts(vfxEvents, msg.frame.timeMs);
         if (vfxEvents.length > 0 || audioEvents.length > 0) {
           this.callbacks.onFrameEvents?.(vfxEvents, audioEvents);
         }

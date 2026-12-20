@@ -10,6 +10,8 @@ import {
   buildSnapshotFromWire,
   cloneBlueprint,
   createNeutralInput,
+  evaluatePlatforms,
+  getPvpArena,
   interpolateSnapshots,
   normalizeRoomCode,
   sanitizeBlueprint,
@@ -135,13 +137,18 @@ function makeTestRoom(code = 'ABCD', status: 'lobby' | 'countdown' | 'playing' |
   };
 }
 
-function makeWireFrame(tick: number, timeMs: number, overrides: Partial<WireFramePayload> = {}): WireFramePayload {
+function makeWireFrame(
+  tick: number,
+  timeMs: number,
+  overrides: Partial<WireFramePayload> = {},
+  arenaId: 'iron_pit' | 'gear_furnace' | 'mech_dock' = 'iron_pit',
+): WireFramePayload {
   const bp1 = cloneBlueprint(PRESET_BLUEPRINTS[0]!);
   const bp2 = cloneBlueprint(PRESET_BLUEPRINTS[1]!);
   const session = createGameSession();
   const base = session.start({
     mode: 'pvp',
-    pvpArenaId: 'iron_pit',
+    pvpArenaId: arenaId,
     pvpOpponentType: 'local2p',
     playerBlueprint: bp1,
     opponentBlueprint: bp2,
@@ -555,6 +562,115 @@ describe('OnlineClient hardening', () => {
     expect(client.getLatestSnapshot()).toBeNull();
     expect(client.getPingMs()).toBeNull();
     expect(client.getRoom()).toBeNull();
+
+    client.dispose();
+  });
+
+  it('interpolates moving platforms smoothly across jitter buffer and drives local jumpPad compression from boost VFX without duplicates', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    vi.stubGlobal('WebSocket', FakeBrowserWebSocket);
+
+    const dispatchedVfx: Array<{ id: number; type: string }> = [];
+    const client = new OnlineClient(
+      {
+        onFrameEvents: (vfx) => dispatchedVfx.push(...vfx.map((e) => ({ id: e.id, type: e.type }))),
+      },
+      'ws://example.test/ws',
+    );
+
+    const p = client.connect();
+    const ws = FakeBrowserWebSocket.instances[0]!;
+    ws.emitOpen();
+    await p;
+
+    // 1. gear_furnace: verify 3-frame jitter buffer matches evaluatePlatforms with zero tearing.
+    ws.emitMessage({
+      type: 'match_start',
+      match: {
+        roomCode: 'GF01',
+        arenaId: 'gear_furnace',
+        p1Blueprint: PRESET_BLUEPRINTS[0]!,
+        p2Blueprint: PRESET_BLUEPRINTS[1]!,
+        seed: 11,
+      },
+    });
+    const gfArena = getPvpArena('gear_furnace');
+    const gfBaseTime = performance.now();
+    const gf1 = makeWireFrame(2, 0, {}, 'gear_furnace');
+    const gf2 = makeWireFrame(4, 33.33, {}, 'gear_furnace');
+    const gf3 = makeWireFrame(6, 66.67, {}, 'gear_furnace');
+    vi.advanceTimersByTime(100);
+    ws.emitMessage({ type: 'frame', frame: gf1 });
+    vi.advanceTimersByTime(33);
+    ws.emitMessage({ type: 'frame', frame: gf2 });
+    vi.advanceTimersByTime(34);
+    ws.emitMessage({ type: 'frame', frame: gf3 });
+
+    const gfInterp = client.getInterpolatedSnapshot(gfBaseTime + 165);
+    expect(gfInterp).not.toBeNull();
+    const gfBridge = gfInterp!.platforms.find((plat) => plat.id === 'pvp_furnace_bridge_c')!;
+    const gfMidExpected = evaluatePlatforms(gfArena.platforms, 20).find(
+      (plat) => plat.id === 'pvp_furnace_bridge_c',
+    )!;
+    // Platform must lie smoothly between t=0 and t=66.67 with matching positive velocity.
+    expect(gfBridge.x).toBeGreaterThan(520);
+    expect(gfBridge.x).toBeLessThan(evaluatePlatforms(gfArena.platforms, 66.67).find((plat) => plat.id === 'pvp_furnace_bridge_c')!.x);
+    expect(gfBridge.vx).toBeGreaterThan(150);
+    expect(Math.abs(gfBridge.x - gfMidExpected.x)).toBeLessThan(1.5);
+
+    // 2. mech_dock: boost VFX drives local compression decay and duplicate ticks never double-fire VFX.
+    ws.emitMessage({
+      type: 'match_start',
+      match: {
+        roomCode: 'MD01',
+        arenaId: 'mech_dock',
+        p1Blueprint: PRESET_BLUEPRINTS[0]!,
+        p2Blueprint: PRESET_BLUEPRINTS[1]!,
+        seed: 22,
+      },
+    });
+    const boostEvent = { id: 701, type: 'boost' as const, x: 528, y: 604 };
+    const md1 = makeWireFrame(2, 100, { vfxEvents: [boostEvent] }, 'mech_dock');
+    vi.advanceTimersByTime(100);
+    ws.emitMessage({ type: 'frame', frame: md1 });
+    // Duplicate tick and stale tick must NOT dispatch boost VFX a second time.
+    ws.emitMessage({ type: 'frame', frame: md1 });
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(1, 80, { vfxEvents: [{ id: 700, type: 'boost', x: 528, y: 604 }] }, 'mech_dock') });
+
+    expect(dispatchedVfx).toEqual([{ id: 701, type: 'boost' }]);
+    const latestAtBoost = client.getLatestSnapshot()!;
+    expect(latestAtBoost.vfxEvents).toEqual([]);
+    expect(latestAtBoost.audioEvents).toEqual([]);
+    const padAtBoost = latestAtBoost.jumpPads!.find((jp) => jp.id === 'pvp_dock_pad_l')!;
+    const otherPad = latestAtBoost.jumpPads!.find((jp) => jp.id === 'pvp_dock_pad_r')!;
+    expect(padAtBoost.compression).toBeCloseTo(1, 4);
+    expect(padAtBoost.cooldownRatio).toBeCloseTo(1, 4);
+    expect(otherPad.compression).toBe(0);
+
+    // Advance 140ms -> half compression decayed; 140ms more -> fully extended while cooldownRatio > 0.
+    vi.advanceTimersByTime(140);
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(10, 240, {}, 'mech_dock') });
+    const padMid = client.getLatestSnapshot()!.jumpPads!.find((jp) => jp.id === 'pvp_dock_pad_l')!;
+    expect(padMid.compression).toBeCloseTo(0.5, 2);
+    expect(padMid.cooldownRatio).toBeGreaterThan(0.8);
+
+    vi.advanceTimersByTime(180);
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(20, 420, {}, 'mech_dock') });
+    const padAfter = client.getLatestSnapshot()!.jumpPads!.find((jp) => jp.id === 'pvp_dock_pad_l')!;
+    expect(padAfter.compression).toBe(0);
+    expect(padAfter.cooldownRatio).toBeGreaterThan(0.5);
+
+    // Verify interpolation returns valid decayed compression without mutating buffered snapshot.
+    const interpSnap = client.getInterpolatedSnapshot(performance.now());
+    expect(interpSnap?.jumpPads?.find((jp) => jp.id === 'pvp_dock_pad_l')?.compression).toBeLessThanOrEqual(0.5);
+    expect(client.getLatestSnapshot()?.vfxEvents).toEqual([]);
+
+    vi.advanceTimersByTime(600);
+    ws.emitMessage({ type: 'frame', frame: makeWireFrame(36, 1020, {}, 'mech_dock') });
+    const padReady = client.getLatestSnapshot()!.jumpPads!.find((jp) => jp.id === 'pvp_dock_pad_l')!;
+    expect(padReady.compression).toBe(0);
+    expect(padReady.cooldownRatio ?? 0).toBe(0);
 
     client.dispose();
   });
@@ -973,4 +1089,377 @@ describe('WebSocket authoritative battle integration', () => {
       c2.close();
     }
   }, 15000);
+
+  it('syncs gear_furnace sliding bridge pose identically across clients and applies conveyor push', async () => {
+    activeServer = await createBattleServer('127.0.0.1', 0, {
+      maxConnections: 4,
+      maxConnectionsPerIp: 4,
+      maxRoomsPerIp: 2,
+    });
+    const port = activeServer.port;
+    const c1 = await openWs(port);
+    const c2 = await openWs(port);
+    const bp1 = PRESET_BLUEPRINTS[0]!;
+    const bp2 = PRESET_BLUEPRINTS[1]!;
+
+    try {
+      const joined1P = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c1, { type: 'create_room', arenaId: 'gear_furnace', blueprint: bp1 });
+      const roomCode = (await joined1P).room.code;
+
+      const joined2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c2, { type: 'join_room', code: roomCode, blueprint: bp2 });
+      await joined2P;
+
+      const bridgeByTick = new Map<number, { p1X?: number; p1Vx?: number; p2X?: number; p2Vx?: number }>();
+      let minBridgeX = Infinity;
+      let maxBridgeX = -Infinity;
+      let p1LandedOnConveyor: { x: number; timeMs: number } | null = null;
+      let p1ConveyorDriftedX: number | null = null;
+      let seq = 1;
+      let jumped = false;
+
+      const recordBridge = (seat: 'p1' | 'p2', frame: WireFramePayload) => {
+        const snap = buildSnapshotFromWire('gear_furnace', bp1, bp2, frame);
+        const bridge = snap.platforms.find((p) => p.id === 'pvp_furnace_bridge_c');
+        if (!bridge) return;
+        minBridgeX = Math.min(minBridgeX, bridge.x);
+        maxBridgeX = Math.max(maxBridgeX, bridge.x);
+        const prev = bridgeByTick.get(frame.tick) ?? {};
+        if (seat === 'p1') {
+          prev.p1X = bridge.x;
+          prev.p1Vx = bridge.vx ?? 0;
+        } else {
+          prev.p2X = bridge.x;
+          prev.p2Vx = bridge.vx ?? 0;
+        }
+        bridgeByTick.set(frame.tick, prev);
+      };
+
+      const done = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(
+            new Error(
+              `gear_furnace check timed out (landed=${Boolean(p1LandedOnConveyor)}, bridgeSpan=${(maxBridgeX - minBridgeX).toFixed(1)})`,
+            ),
+          );
+        }, 12000);
+
+        const onP2 = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString('utf8')) as ServerMessage;
+          if (msg.type === 'frame' && msg.frame.phase === 'playing') {
+            recordBridge('p2', msg.frame);
+          }
+        };
+        const onP1 = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString('utf8')) as ServerMessage;
+          if (msg.type !== 'frame' || msg.frame.phase !== 'playing') return;
+          recordBridge('p1', msg.frame);
+
+          const p1 = msg.frame.entities.find((e) => e.team === 'player');
+          if (!p1) return;
+
+          if (!p1LandedOnConveyor) {
+            const feetY = p1.y + p1.height;
+            const onConvL =
+              p1.flags.grounded && Math.abs(feetY - 492) <= 5 && p1.x >= 250 && p1.x <= 410;
+            if (onConvL) {
+              p1LandedOnConveyor = { x: p1.x, timeMs: msg.frame.timeMs };
+              wsSend(c1, { type: 'input', seq: seq++, input: createNeutralInput() });
+            } else if (!jumped && p1.x >= 185) {
+              jumped = true;
+              wsSend(c1, { type: 'input', seq: seq++, input: { ...createNeutralInput(), right: true, jump: true } });
+            } else if (jumped && !p1.flags.grounded) {
+              const steerRight = p1.x < 305;
+              const steerLeft = p1.x > 345;
+              wsSend(c1, {
+                type: 'input',
+                seq: seq++,
+                input: { ...createNeutralInput(), right: steerRight, left: steerLeft, jump: p1.vy < 0 },
+              });
+            } else if (jumped && p1.flags.grounded && p1.y + p1.height >= 598) {
+              // Missed the ledge once; nudge back into jump range and retry.
+              if (p1.x > 300) {
+                wsSend(c1, { type: 'input', seq: seq++, input: { ...createNeutralInput(), left: true } });
+              } else {
+                jumped = false;
+                wsSend(c1, { type: 'input', seq: seq++, input: { ...createNeutralInput(), right: true } });
+              }
+            } else {
+              wsSend(c1, { type: 'input', seq: seq++, input: { ...createNeutralInput(), right: true } });
+            }
+          } else {
+            wsSend(c1, { type: 'input', seq: seq++, input: createNeutralInput() });
+            if (msg.frame.timeMs - p1LandedOnConveyor.timeMs >= 260 && p1.flags.grounded) {
+              p1ConveyorDriftedX = p1.x;
+            }
+          }
+
+          if (p1ConveyorDriftedX !== null && maxBridgeX - minBridgeX > 20) {
+            clearTimeout(timer);
+            c1.off('message', onP1);
+            c2.off('message', onP2);
+            resolve();
+          }
+        };
+
+        c1.on('message', onP1);
+        c2.on('message', onP2);
+      });
+
+      wsSend(c1, { type: 'set_ready', ready: true });
+      wsSend(c2, { type: 'set_ready', ready: true });
+      await done;
+
+      // Verify conveyor drifted P1 strictly rightward under neutral input.
+      expect(p1LandedOnConveyor).not.toBeNull();
+      expect(p1ConveyorDriftedX!).toBeGreaterThan(p1LandedOnConveyor!.x + 12);
+
+      // Verify horizontal sliding bridge moved substantially and matched across both clients on every shared tick.
+      expect(maxBridgeX - minBridgeX).toBeGreaterThan(20);
+      const sharedTicks = [...bridgeByTick.entries()].filter(
+        ([, v]) => v.p1X !== undefined && v.p2X !== undefined,
+      );
+      expect(sharedTicks.length).toBeGreaterThanOrEqual(8);
+      for (const [, entry] of sharedTicks) {
+        expect(entry.p1X!).toBeCloseTo(entry.p2X!, 6);
+        expect(entry.p1Vx!).toBeCloseTo(entry.p2Vx!, 6);
+      }
+    } finally {
+      c1.close();
+      c2.close();
+    }
+  }, 20000);
+
+  it('triggers mech_dock vertical elevator carry and jump pad boost VFX without duplication', async () => {
+    activeServer = await createBattleServer('127.0.0.1', 0, {
+      maxConnections: 4,
+      maxConnectionsPerIp: 4,
+      maxRoomsPerIp: 2,
+    });
+    const port = activeServer.port;
+    const c1 = await openWs(port);
+    const c2 = await openWs(port);
+    const bp1 = PRESET_BLUEPRINTS[0]!;
+    const bp2 = PRESET_BLUEPRINTS[1]!;
+
+    vi.stubGlobal('WebSocket', FakeBrowserWebSocket);
+    const replayedVfxIds: number[] = [];
+    const replayClient = new OnlineClient(
+      {
+        onFrameEvents: (vfx) => {
+          for (const e of vfx) {
+            if (e.type === 'boost') replayedVfxIds.push(e.id);
+          }
+        },
+      },
+      'ws://replay.test/ws',
+    );
+    const replayConnectP = replayClient.connect();
+    const replayWs = FakeBrowserWebSocket.instances[0]!;
+    replayWs.emitOpen();
+    await replayConnectP;
+
+    try {
+      const joined1P = waitForMessage(
+        c1,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c1, { type: 'create_room', arenaId: 'mech_dock', blueprint: bp1 });
+      const roomCode = (await joined1P).room.code;
+
+      const joined2P = waitForMessage(
+        c2,
+        (m): m is Extract<ServerMessage, { type: 'room_joined' }> => m.type === 'room_joined',
+      );
+      wsSend(c2, { type: 'join_room', code: roomCode, blueprint: bp2 });
+      await joined2P;
+
+      const p1BoostIds: number[] = [];
+      const p2BoostIds: number[] = [];
+      let p1Launched = false;
+      let p1MinY = Infinity;
+      let minElevY = Infinity;
+      let maxElevY = -Infinity;
+      let p2RidingElev = false;
+      let p2RideMinY = Infinity;
+      let p2RideMaxY = -Infinity;
+      let p2RideStartedAtMs = 0;
+      let seq1 = 1;
+      let seq2 = 1;
+      let p2Jumped = false;
+      let matchStarted = false;
+      let compressionObservedOnReplay = false;
+
+      const done = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(
+            new Error(
+              `mech_dock check timed out (launched=${p1Launched}, p1Boosts=${p1BoostIds.length}, p2Boosts=${p2BoostIds.length}, p2Riding=${p2RidingElev}, p2RideSpan=${(p2RideMaxY - p2RideMinY).toFixed(1)}, elevSpan=${(maxElevY - minElevY).toFixed(1)})`,
+            ),
+          );
+        }, 12000);
+
+        const maybeFinish = () => {
+          if (
+            p1Launched &&
+            p1BoostIds.length > 0 &&
+            p2BoostIds.length > 0 &&
+            p2RidingElev &&
+            p2RideMaxY - p2RideMinY > 8 &&
+            maxElevY - minElevY > 20
+          ) {
+            clearTimeout(timer);
+            c1.off('message', onP1);
+            c2.off('message', onP2);
+            resolve();
+          }
+        };
+
+        const onP1 = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString('utf8')) as ServerMessage;
+          if (msg.type === 'match_start') {
+            matchStarted = true;
+            replayWs.emitMessage(msg);
+            return;
+          }
+          if (msg.type !== 'frame') return;
+          if (matchStarted) {
+            replayWs.emitMessage(msg);
+            const latestReplay = replayClient.getLatestSnapshot();
+            const padL = latestReplay?.jumpPads?.find((jp) => jp.id === 'pvp_dock_pad_l');
+            if (padL && padL.compression > 0) {
+              compressionObservedOnReplay = true;
+            }
+          }
+          if (msg.frame.phase !== 'playing') return;
+
+          for (const evt of msg.frame.vfxEvents) {
+            if (evt.type === 'boost' && evt.x >= 464 && evt.x <= 592) {
+              p1BoostIds.push(evt.id);
+            }
+          }
+
+          const p1 = msg.frame.entities.find((e) => e.team === 'player');
+          if (p1) {
+            p1MinY = Math.min(p1MinY, p1.y);
+            if (!p1Launched && p1.y + p1.height < 520 && p1.vy < -350) {
+              p1Launched = true;
+            }
+            if (!p1Launched) {
+              // Run right straight onto pvp_dock_pad_l (x=496..560) with jump=false.
+              const steerRight = p1.x < 528;
+              const steerLeft = p1.x > 540;
+              wsSend(c1, {
+                type: 'input',
+                seq: seq1++,
+                input: { ...createNeutralInput(), right: steerRight, left: steerLeft },
+              });
+            } else {
+              wsSend(c1, { type: 'input', seq: seq1++, input: createNeutralInput() });
+            }
+          }
+          maybeFinish();
+        };
+
+        const onP2 = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString('utf8')) as ServerMessage;
+          if (msg.type !== 'frame' || msg.frame.phase !== 'playing') return;
+
+          for (const evt of msg.frame.vfxEvents) {
+            if (evt.type === 'boost' && evt.x >= 464 && evt.x <= 592) {
+              p2BoostIds.push(evt.id);
+            }
+          }
+
+          const snap = buildSnapshotFromWire('mech_dock', bp1, bp2, msg.frame);
+          const elevR = snap.platforms.find((p) => p.id === 'pvp_dock_elev_r');
+          const p2 = msg.frame.entities.find((e) => e.team === 'p2');
+          if (elevR) {
+            minElevY = Math.min(minElevY, elevR.y);
+            maxElevY = Math.max(maxElevY, elevR.y);
+          }
+          if (elevR && p2) {
+            const feetY = p2.y + p2.height;
+            const onElev =
+              p2.flags.grounded &&
+              p2.x >= elevR.x + 8 &&
+              p2.x <= elevR.x + elevR.width - 8 &&
+              Math.abs(feetY - elevR.y) <= 8;
+            if (onElev) {
+              if (!p2RidingElev) {
+                p2RidingElev = true;
+                p2RideStartedAtMs = msg.frame.timeMs;
+              }
+              p2RideMinY = Math.min(p2RideMinY, feetY);
+              p2RideMaxY = Math.max(p2RideMaxY, feetY);
+              wsSend(c2, { type: 'input', seq: seq2++, input: createNeutralInput() });
+            } else if (p2RidingElev && msg.frame.timeMs - p2RideStartedAtMs < 600) {
+              // Keep neutral input while carried by the moving elevator.
+              p2RideMinY = Math.min(p2RideMinY, feetY);
+              p2RideMaxY = Math.max(p2RideMaxY, feetY);
+              wsSend(c2, { type: 'input', seq: seq2++, input: createNeutralInput() });
+            } else if (!p2Jumped && p2.x <= 1055 && elevR.y >= 465) {
+              p2Jumped = true;
+              wsSend(c2, { type: 'input', seq: seq2++, input: { ...createNeutralInput(), left: true, jump: true } });
+            } else if (p2Jumped && !p2.flags.grounded) {
+              const steerLeft = p2.x > 960;
+              const steerRight = p2.x < 915;
+              wsSend(c2, {
+                type: 'input',
+                seq: seq2++,
+                input: { ...createNeutralInput(), left: steerLeft, right: steerRight, jump: p2.vy < 0 },
+              });
+            } else if (p2Jumped && p2.flags.grounded && feetY >= 598) {
+              p2Jumped = false;
+              const steerLeft = p2.x > 995;
+              const steerRight = p2.x < 975;
+              wsSend(c2, {
+                type: 'input',
+                seq: seq2++,
+                input: { ...createNeutralInput(), left: steerLeft, right: steerRight },
+              });
+            } else {
+              wsSend(c2, { type: 'input', seq: seq2++, input: { ...createNeutralInput(), left: p2.x > 1030 } });
+            }
+          }
+          maybeFinish();
+        };
+
+        c1.on('message', onP1);
+        c2.on('message', onP2);
+      });
+
+      wsSend(c1, { type: 'set_ready', ready: true });
+      wsSend(c2, { type: 'set_ready', ready: true });
+      await done;
+
+      expect(p1Launched).toBe(true);
+      expect(p1MinY).toBeLessThan(480);
+      expect(maxElevY - minElevY).toBeGreaterThan(20);
+      expect(p2RideMaxY - p2RideMinY).toBeGreaterThan(8);
+
+      // Every boost VFX id delivered to each client must be unique (no duplicates).
+      expect(p1BoostIds.length).toBeGreaterThan(0);
+      expect(new Set(p1BoostIds).size).toBe(p1BoostIds.length);
+      expect(new Set(p2BoostIds).size).toBe(p2BoostIds.length);
+      expect(p2BoostIds).toEqual(p1BoostIds);
+
+      // OnlineClient replay receives boost VFX once via callback, strips it from snapshots, and compresses jumpPad.
+      expect(replayedVfxIds).toEqual(p1BoostIds);
+      expect(replayClient.getLatestSnapshot()?.vfxEvents).toEqual([]);
+      expect(replayClient.getLatestSnapshot()?.audioEvents).toEqual([]);
+      expect(compressionObservedOnReplay).toBe(true);
+    } finally {
+      replayClient.dispose();
+      c1.close();
+      c2.close();
+    }
+  }, 20000);
 });

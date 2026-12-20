@@ -3,11 +3,36 @@ import {
   PRESET_BLUEPRINTS,
   cloneBlueprint,
   createNeutralInput,
+  evaluatePlatforms,
+  getPlatformSlopeAngle,
+  getPlatformSurfaceY,
+  type PlatformDef,
   type PrimaryWeaponId,
   type SecondaryWeaponId,
   type VehicleBlueprint,
 } from '@shared/index';
 import { FIXED_DT_MS, createGameSession } from '@engine/gameLoop';
+import { createRuntimeJumpPads, stepEntityPhysics, stepJumpPads, tryJump } from '@engine/physics';
+import {
+  EventQueue,
+  createEmptyMatchStats,
+  createRuntimeEntity,
+  type CombatContext,
+  type RuntimeBoss,
+  type RuntimeCrate,
+  type RuntimeProp,
+  type WorldBounds,
+} from '@engine/runtime';
+import { computeAiInput } from '@engine/ai';
+import { computeEnemyInput, createEnemyEntity, createRuntimeBoss } from '@engine/enemies';
+import {
+  BARREL_CHAIN_DELAY_MS,
+  BARREL_PLAYER_DAMAGE,
+  damagePlatform,
+  damageProp,
+  stepProjectiles,
+} from '@engine/weapons';
+import { getPveStage } from '@shared/index';
 
 function bpWith(
   primaryId: PrimaryWeaponId,
@@ -428,5 +453,518 @@ describe('physics & weapons simulation', () => {
     // Coyote jump succeeds even though grounded is false and twin_tread has 0 airJumps!
     stepFrames(s, 1, { ...createNeutralInput(), jump: true });
     expect(s.getSnapshot().entities[0]!.vy).toBeLessThan(-400);
+  });
+
+  it('drives smoothly up and down ramps, aligns tiltAngle, boosts uphill jumps, and supports slope drop-through', () => {
+    const events = new EventQueue();
+    const bp = bpWith('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout');
+    const ent = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 150,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const bounds: WorldBounds = { worldWidth: 1280, worldHeight: 720, groundY: 604, wallInset: 36 };
+    const ramp: PlatformDef = {
+      id: 'test_ramp',
+      x: 180,
+      y: 598,
+      yEnd: 492,
+      width: 260,
+      height: 22,
+      oneWay: true,
+      kind: 'ramp',
+    };
+    const expectedSlope = getPlatformSlopeAngle(ramp);
+    expect(expectedSlope).toBeLessThan(-0.3);
+
+    // Drive right smoothly onto and up the ramp without hopping.
+    let climbed = false;
+    for (let i = 0; i < 65; i++) {
+      ent.vx = 260;
+      stepEntityPhysics(ent, FIXED_DT_MS / 1000, bounds, [ramp], events);
+      if (ent.x >= 260 && ent.x <= 400) {
+        expect(ent.flags.grounded).toBe(true);
+        const surfY = getPlatformSurfaceY(ramp, ent.x);
+        expect(ent.y + ent.height).toBeCloseTo(surfY, 1);
+        climbed = true;
+      }
+    }
+    expect(climbed).toBe(true);
+    expect(ent.tiltAngle).toBeLessThan(-0.2);
+
+    // Uphill jump boost gives higher upward launch velocity than flat ground jump.
+    const flatEnt = createRuntimeEntity({
+      id: 'flat',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 100,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    flatEnt.vx = 260;
+    tryJump(flatEnt, true, false, true, [ramp], events);
+    ent.x = 300;
+    ent.y = getPlatformSurfaceY(ramp, 300) - ent.height;
+    ent.vx = 260;
+    ent.vy = 0;
+    ent.flags.grounded = true;
+    ent.standingPlatformIdx = 0;
+    ent.jumpInputPrev = false;
+    tryJump(ent, true, false, true, [ramp], events);
+    expect(ent.vy).toBeLessThan(flatEnt.vy - 20);
+
+    // Driving downhill stays glued to the ramp surface without bouncing.
+    ent.x = 400;
+    ent.y = getPlatformSurfaceY(ramp, 400) - ent.height;
+    ent.vx = -240;
+    ent.vy = 0;
+    ent.flags.grounded = true;
+    ent.standingPlatformIdx = 0;
+    for (let i = 0; i < 30; i++) {
+      ent.vx = -240;
+      stepEntityPhysics(ent, FIXED_DT_MS / 1000, bounds, [ramp], events);
+      expect(ent.flags.grounded).toBe(true);
+      expect(ent.y + ent.height).toBeCloseTo(getPlatformSurfaceY(ramp, ent.x), 1);
+    }
+
+    // S + Jump drops cleanly through a sloped one-way ramp.
+    ent.jumpInputPrev = false;
+    const dropped = tryJump(ent, true, true, true, [ramp], events);
+    expect(dropped).toBe(true);
+    expect(ent.dropThroughTimerMs).toBeGreaterThan(0);
+    expect(ent.flags.grounded).toBe(false);
+
+    // Leaving the slope returns tiltAngle smoothly toward 0.
+    ent.x = 120;
+    ent.y = 604 - ent.height;
+    ent.vx = 0;
+    ent.vy = 0;
+    ent.flags.grounded = true;
+    ent.standingPlatformIdx = -1;
+    ent.dropThroughTimerMs = 0;
+    for (let i = 0; i < 40; i++) {
+      stepEntityPhysics(ent, FIXED_DT_MS / 1000, bounds, [ramp], events);
+    }
+    expect(Math.abs(ent.tiltAngle)).toBeLessThan(0.02);
+  });
+
+  it('carries entities on moving vertical/horizontal platforms and pushes on conveyors', () => {
+    const events = new EventQueue();
+    const bp = bpWith('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout');
+    const bounds: WorldBounds = { worldWidth: 1280, worldHeight: 720, groundY: 604, wallInset: 36 };
+
+    // Vertical elevator carry (both up and down without detaching).
+    const baseElevY: PlatformDef[] = [
+      {
+        id: 'elev_y',
+        x: 300,
+        y: 440,
+        width: 180,
+        height: 22,
+        oneWay: true,
+        kind: 'elevator',
+        motion: { axis: 'y', amplitude: 70, periodMs: 2400, phase: 0 },
+      },
+    ];
+    const riderY = createRuntimeEntity({
+      id: 'ry',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 390,
+      groundY: 440,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    riderY.standingPlatformIdx = 0;
+    let minRiderY = riderY.y;
+    let maxRiderY = riderY.y;
+    for (let t = 1; t <= 160; t++) {
+      const evaluated = evaluatePlatforms(baseElevY, t * FIXED_DT_MS);
+      stepEntityPhysics(riderY, FIXED_DT_MS / 1000, bounds, evaluated, events);
+      expect(riderY.flags.grounded).toBe(true);
+      expect(riderY.y + riderY.height).toBeCloseTo(evaluated[0]!.y, 1);
+      minRiderY = Math.min(minRiderY, riderY.y);
+      maxRiderY = Math.max(maxRiderY, riderY.y);
+    }
+    expect(maxRiderY - minRiderY).toBeGreaterThan(120);
+
+    // Horizontal moving bridge carry.
+    const baseElevX: PlatformDef[] = [
+      {
+        id: 'elev_x',
+        x: 400,
+        y: 420,
+        width: 180,
+        height: 22,
+        oneWay: true,
+        kind: 'elevator',
+        motion: { axis: 'x', amplitude: 120, periodMs: 2000, phase: 0 },
+      },
+    ];
+    const riderX = createRuntimeEntity({
+      id: 'rx',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 490,
+      groundY: 420,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    riderX.standingPlatformIdx = 0;
+    const startX = riderX.x;
+    for (let t = 1; t <= 30; t++) {
+      const evaluated = evaluatePlatforms(baseElevX, t * FIXED_DT_MS);
+      stepEntityPhysics(riderX, FIXED_DT_MS / 1000, bounds, evaluated, events);
+    }
+    expect(riderX.x - startX).toBeGreaterThan(95);
+
+    // Conveyor horizontal push (and stays clamped within world walls).
+    const convPlat: PlatformDef[] = [
+      { id: 'conv', x: 100, y: 490, width: 400, height: 22, oneWay: true, kind: 'conveyor', conveyorSpeed: 150 },
+    ];
+    const riderC = createRuntimeEntity({
+      id: 'rc',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 200,
+      groundY: 490,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    riderC.standingPlatformIdx = 0;
+    for (let i = 0; i < 60; i++) {
+      stepEntityPhysics(riderC, FIXED_DT_MS / 1000, bounds, convPlat, events);
+    }
+    expect(riderC.x).toBeGreaterThan(330);
+    expect(riderC.vx).toBe(0);
+  });
+
+  it('launches entities via hydraulic jump pads, restores air jumps, compresses, and respects cooldown', () => {
+    const events = new EventQueue();
+    const bp = bpWith('primary_twin_mg', 'secondary_chainsaw', 'chassis_quad_leg', 'hull_scout');
+    const ent = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 528,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    ent.airJumpsLeft = 0;
+    const pads = createRuntimeJumpPads([
+      { id: 'pad_1', x: 496, y: 604, width: 64, launchVy: -880, launchVx: 140, cooldownMs: 650 },
+    ]);
+
+    stepJumpPads(pads, [ent], FIXED_DT_MS, events);
+    expect(ent.vy).toBe(-880);
+    expect(ent.vx).toBe(140);
+    expect(ent.flags.grounded).toBe(false);
+    expect(ent.airJumpsLeft).toBeGreaterThan(0);
+    expect(pads[0]!.compression).toBe(1);
+    expect(pads[0]!.cooldownTimerMs).toBe(650);
+
+    const drained = events.drain();
+    expect(drained.vfx.some((e) => e.type === 'boost')).toBe(true);
+    expect(drained.vfx.some((e) => e.type === 'hit_text' && e.text === 'BOOST!')).toBe(true);
+    expect(drained.audio.some((e) => e.type === 'jump' && (e.pitch ?? 1) > 1.3)).toBe(true);
+
+    // Compression rebounds smoothly and cooldown prevents double-trigger.
+    ent.y = 604 - ent.height;
+    ent.vy = 0;
+    stepJumpPads(pads, [ent], 200, events);
+    expect(pads[0]!.compression).toBeLessThan(1);
+    expect(ent.vy).toBe(0);
+  });
+
+  it('supports barrel chain detonation, gentle player cap, heavy boss damage, barricade blocking, and scaffold breaking', () => {
+    const events = new EventQueue();
+    const bp = bpWith('primary_railgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout');
+    const player = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 200,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 16,
+      maxShieldCharges: 0,
+    });
+    const enemy = createEnemyEntity('e1', 'scout_bot', 310, 604, 1, 1);
+    const boss = createRuntimeBoss(getPveStage('ruins').boss, 1280, 604, 1, 1);
+    boss.x = 340;
+    boss.y = 604 - boss.height;
+
+    const brokenIndices: number[] = [];
+    let hitstopRequested = 0;
+    const barrel1: RuntimeProp = {
+      id: 'b1',
+      kind: 'barrel',
+      x: 260,
+      y: 604 - 46,
+      width: 34,
+      height: 46,
+      hp: 20,
+      maxHp: 20,
+      hitFlash: 0,
+      facing: 1,
+      aimAngle: 0,
+      muzzleFlash: 0,
+      alive: true,
+      blastRadius: 145,
+      blastDamage: 95,
+      vy: 0,
+      grounded: true,
+      standingPlatformIdx: -1,
+      fireCooldownMs: 0,
+      telegraphTimerMs: 0,
+      burstLeft: 0,
+      burstTimerMs: 0,
+      chainDetonateTimerMs: null,
+      detonated: false,
+      destroyAgeMs: 0,
+    };
+    const barrel2: RuntimeProp = {
+      ...barrel1,
+      id: 'b2',
+      x: 350,
+    };
+    const barricade: RuntimeProp = {
+      ...barrel1,
+      id: 'bar1',
+      kind: 'barricade',
+      x: 520,
+      y: 604 - 42,
+      width: 66,
+      height: 42,
+      hp: 40,
+      maxHp: 40,
+      dropGuaranteed: 'repair',
+    };
+    const scaf: PlatformDef = {
+      id: 'scaf1',
+      x: 240,
+      y: 520,
+      width: 220,
+      height: 22,
+      oneWay: true,
+      kind: 'scaffold',
+      breakableHp: 30,
+      hp: 30,
+      maxHp: 30,
+      broken: false,
+    };
+    const crates: RuntimeCrate[] = [
+      {
+        id: 'c1',
+        x: 320,
+        y: 520 - 44,
+        width: 44,
+        height: 44,
+        hp: 35,
+        maxHp: 35,
+        hitFlash: 0,
+        vy: 0,
+        grounded: true,
+        standingPlatformIdx: 0,
+      },
+    ];
+    const props: RuntimeProp[] = [barrel1, barrel2, barricade];
+    const ctx: CombatContext = {
+      mode: 'pve',
+      rng: () => 0.5,
+      events,
+      entities: [player, enemy],
+      boss: boss as RuntimeBoss,
+      projectiles: [],
+      crates,
+      props,
+      secretDoor: null,
+      platforms: [scaf],
+      bounds: { worldWidth: 1280, worldHeight: 720, groundY: 604, wallInset: 36 },
+      stats: createEmptyMatchStats(),
+      suddenDeath: false,
+      hasShieldRule: false,
+      nextEntityId: () => 'e_next',
+      nextProjectileId: () => 'p_next',
+      requestCameraShake: () => {},
+      requestHitstop: (ms) => {
+        hitstopRequested = Math.max(hitstopRequested, ms);
+      },
+      onPlatformBroken: (idx) => brokenIndices.push(idx),
+    };
+
+    const playerHpBefore = player.hp;
+    const bossHpBefore = boss.hp;
+    const enemyHpBefore = enemy.hp;
+
+    // Detonate barrel1 -> caps player dmg <= 36, hits enemy & boss hard, triggers 38ms hitstop, queues barrel2 chain (90ms), breaks scaffold!
+    expect(damageProp(ctx, barrel1, 30, player)).toBe(true);
+    expect(barrel1.alive).toBe(false);
+    expect(playerHpBefore - player.hp).toBeLessThanOrEqual(BARREL_PLAYER_DAMAGE);
+    expect(enemyHpBefore - enemy.hp).toBeGreaterThan(45);
+    expect(bossHpBefore - boss.hp).toBeGreaterThan(60);
+    expect(hitstopRequested).toBeGreaterThanOrEqual(38);
+    expect(barrel2.chainDetonateTimerMs).toBe(BARREL_CHAIN_DELAY_MS);
+    expect(scaf.broken).toBe(true);
+    expect(brokenIndices).toContain(0);
+
+    const blastEvts = events.drain();
+    expect(blastEvts.vfx.some((e) => e.type === 'hit_text' && e.text === 'BOOM!')).toBe(true);
+    expect(blastEvts.vfx.some((e) => e.type === 'rubble')).toBe(true);
+    expect(blastEvts.audio.some((e) => e.type === 'explosion_lg')).toBe(true);
+
+    // Barricade physically blocks even piercing railgun shots and stops ground vehicle walk-through.
+    const hiddenTarget = createEnemyEntity('e2', 'scout_bot', 640, 604, 1, 1);
+    ctx.entities.push(hiddenTarget);
+    const hiddenHp = hiddenTarget.hp;
+    ctx.projectiles.push({
+      id: 'rail_test',
+      ownerId: player.id,
+      sourceRefId: player.id,
+      team: 'player',
+      ownerTeam: 'player',
+      kind: 'rail',
+      x: 480,
+      y: 604 - 22,
+      prevX: 480,
+      prevY: 604 - 22,
+      vx: 1800,
+      vy: 0,
+      radius: 5,
+      angle: 0,
+      damage: 25,
+      blastRadius: 0,
+      color: '#6be7ff',
+      ageMs: 0,
+      maxLifeMs: 1000,
+      piercing: true,
+      gravityScale: 0,
+      hitIds: new Set<string>(),
+      armorBypass: 0.5,
+      knockback: 50,
+      pullForce: 0,
+    });
+    stepProjectiles(ctx, 0.1);
+    expect(hiddenTarget.hp).toBe(hiddenHp);
+    expect(barricade.hp).toBe(15);
+
+    const walker = createRuntimeEntity({
+      id: 'w1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 480,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    for (let i = 0; i < 20; i++) {
+      walker.vx = 280;
+      stepEntityPhysics(walker, FIXED_DT_MS / 1000, ctx.bounds, [], events, [barricade]);
+    }
+    expect(walker.x + walker.width * 0.5).toBeLessThanOrEqual(barricade.x + 0.5);
+
+    // Direct damage breaks barricade & scaffold cleanly.
+    const scaf2: PlatformDef = {
+      id: 'scaf2',
+      x: 700,
+      y: 420,
+      width: 200,
+      height: 22,
+      oneWay: true,
+      kind: 'scaffold',
+      breakableHp: 25,
+      hp: 25,
+      maxHp: 25,
+      broken: false,
+    };
+    ctx.platforms = [scaf2];
+    expect(damagePlatform(ctx, 0, 30)).toBe(true);
+    expect(scaf2.broken).toBe(true);
+    expect(damageProp(ctx, barricade, 20, player)).toBe(true);
+    expect(barricade.alive).toBe(false);
+  });
+
+  it('adapts enemy and PVP AI for barricades, low-HP barrels, and jump pads', () => {
+    const bp = bpWith('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout');
+    const player = createRuntimeEntity({
+      id: 'p1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: bp,
+      x: 520,
+      groundY: 400,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const enemy = createEnemyEntity('e1', 'scout_bot', 300, 604, 1, 1);
+    enemy.enemyMeta!.jumpCooldownMs = 0;
+    const criticalBarrel: RuntimeProp = {
+      id: 'crit_brl',
+      kind: 'barrel',
+      x: 325,
+      y: 604 - 46,
+      width: 34,
+      height: 46,
+      hp: 8,
+      maxHp: 28,
+      hitFlash: 0,
+      facing: 1,
+      aimAngle: 0,
+      muzzleFlash: 0,
+      alive: true,
+      vy: 0,
+      grounded: true,
+      standingPlatformIdx: -1,
+      fireCooldownMs: 0,
+      telegraphTimerMs: 0,
+      burstLeft: 0,
+      burstTimerMs: 0,
+      chainDetonateTimerMs: null,
+      detonated: false,
+      destroyAgeMs: 0,
+    };
+    const eInputAvoid = computeEnemyInput(enemy, player, 16, () => 0.1, [], undefined, [], [criticalBarrel]);
+    expect(eInputAvoid.left).toBe(true);
+
+    // Jump pad pursuit when player is elevated.
+    const pads = createRuntimeJumpPads([
+      { id: 'pad_ai', x: 380, y: 604, width: 64, launchVy: -860, cooldownMs: 700 },
+    ]);
+    const aiSelf = createRuntimeEntity({
+      id: 'p2',
+      team: 'p2',
+      isPlayer: false,
+      blueprint: bp,
+      x: 300,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const aiInput = computeAiInput(aiSelf, player, [], [], 'normal', 16, () => 0.5, [], pads, []);
+    expect(aiInput.right).toBe(true);
+    expect(aiInput.jump).toBe(true);
   });
 });

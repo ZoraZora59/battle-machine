@@ -998,7 +998,7 @@ input[type='checkbox'][switch]:checked::after {
   position: relative;
   border: var(--border-ink);
   background: #1a1511;
-  min-block-size: 130px;
+  min-block-size: 144px;
   overflow: clip;
 }
 
@@ -2037,8 +2037,8 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
   position: absolute;
   inset-block-end: 0.45rem;
   inset-inline-end: 0.45rem;
-  inline-size: 132px;
-  block-size: 40px;
+  inline-size: 150px;
+  block-size: 45px;
   border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 var(--ink);
   pointer-events: none;
@@ -2354,7 +2354,7 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
     min-block-size: 165px;
   }
   .emblem-preview-tank {
-    min-block-size: 96px;
+    min-block-size: 112px;
   }
   .stage-card {
     grid-template-rows: minmax(130px, 1fr) auto;
@@ -2471,8 +2471,8 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
   }
   .emblem-preview-tank {
     inline-size: 100%;
-    block-size: 132px;
-    min-block-size: 132px;
+    block-size: 148px;
+    min-block-size: 148px;
     flex: 0 0 auto;
   }
   .emblem-editor-col {
