@@ -9,6 +9,7 @@ import {
   cloneBlueprint,
   createEmptyPixelGrid,
 } from './partsCatalog';
+import { evaluatePlatforms } from './sceneGeometry';
 import { PVP_ARENAS, PVP_RULES, getPvpArena } from './stages';
 import {
   EMBLEM_PIXEL_COUNT,
@@ -410,7 +411,10 @@ export function buildSnapshotFromWire(
     worldHeight: arena.height,
     groundY: arena.groundY,
     wallInset: arena.wallInset,
-    platforms: arena.platforms.map((p) => ({ ...p })),
+    platforms: evaluatePlatforms(arena.platforms, frame.timeMs),
+    ...(arena.jumpPads && arena.jumpPads.length > 0
+      ? { jumpPads: arena.jumpPads.map((jp) => ({ ...jp, compression: 0 })) }
+      : {}),
     hazards: frame.hazards,
     entities,
     boss: null,
@@ -528,8 +532,67 @@ export function interpolateSnapshots(
     };
   });
 
+  const interpTimeMs = lerp(prev.timeMs, curr.timeMs, t);
+  let platforms = curr.platforms;
+  if (curr.mode === 'pvp' && curr.arenaId) {
+    const arena = getPvpArena(curr.arenaId);
+    const evaluated = evaluatePlatforms(arena.platforms, interpTimeMs);
+    const currById = new Map(curr.platforms.filter((p) => p.id).map((p) => [p.id!, p]));
+    platforms = evaluated.map((plat, idx) => {
+      const runtime = (plat.id ? currById.get(plat.id) : undefined) ?? curr.platforms[idx];
+      if (!runtime) return plat;
+      return {
+        ...plat,
+        ...(runtime.hp !== undefined ? { hp: runtime.hp } : {}),
+        ...(runtime.maxHp !== undefined ? { maxHp: runtime.maxHp } : {}),
+        ...(runtime.hitFlash !== undefined ? { hitFlash: runtime.hitFlash } : {}),
+        ...(runtime.broken !== undefined ? { broken: runtime.broken } : {}),
+      };
+    });
+  } else if (prev.platforms.length === curr.platforms.length) {
+    platforms = curr.platforms.map((cp, idx) => {
+      const pp = prev.platforms[idx];
+      if (!pp || !cp.motion) return cp;
+      const next = {
+        ...cp,
+        x: lerp(pp.x, cp.x, t),
+        y: lerp(pp.y, cp.y, t),
+        vx: lerpOptional(pp.vx, cp.vx, t),
+        vy: lerpOptional(pp.vy, cp.vy, t),
+      };
+      if (cp.yEnd !== undefined) {
+        next.yEnd = lerpOptional(pp.yEnd, cp.yEnd, t);
+      }
+      return next;
+    });
+  }
+
+  let jumpPads = curr.jumpPads;
+  if (curr.jumpPads) {
+    const prevPads = new Map((prev.jumpPads ?? []).map((jp) => [jp.id, jp]));
+    jumpPads = curr.jumpPads.map((jp) => {
+      const prevPad = prevPads.get(jp.id);
+      if (!prevPad) return { ...jp };
+      const next = {
+        ...jp,
+        compression: lerp(prevPad.compression, jp.compression, t),
+      };
+      if (jp.cooldownRatio !== undefined) {
+        next.cooldownRatio = lerpOptional(prevPad.cooldownRatio, jp.cooldownRatio, t);
+      }
+      return next;
+    });
+  }
+
+  const props = curr.props
+    ? curr.props.map((prop) => ({ ...prop }))
+    : undefined;
+
   return {
     ...curr,
+    platforms,
+    ...(jumpPads !== undefined ? { jumpPads } : {}),
+    ...(props !== undefined ? { props } : {}),
     entities,
     projectiles,
   };

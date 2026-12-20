@@ -331,13 +331,92 @@ export interface InputState {
   pause: boolean;
 }
 
+export interface PlatformMotion {
+  axis: 'x' | 'y';
+  amplitude: number;
+  periodMs: number;
+  phase?: number;
+}
+
 export interface PlatformDef {
+  id?: string;
+  x: number;
+  y: number;
+  /** Right-end surface Y. When different from `y`, the platform acts as a drivable ramp. */
+  yEnd?: number;
+  width: number;
+  height: number;
+  oneWay?: boolean;
+  kind?: 'steel' | 'bridge' | 'crate_stack' | 'grate' | 'ramp' | 'elevator' | 'conveyor' | 'scaffold';
+  motion?: PlatformMotion;
+  /** Surface belt velocity in px/s (positive = right, negative = left). */
+  conveyorSpeed?: number;
+  breakableHp?: number;
+  /** Runtime snapshot fields for destructible or moving platforms. */
+  hp?: number;
+  maxHp?: number;
+  hitFlash?: number;
+  broken?: boolean;
+  /** Current platform velocity in px/s. */
+  vx?: number;
+  /** Current platform velocity in px/s. */
+  vy?: number;
+}
+
+export interface JumpPadDef {
+  id: string;
+  /** Left edge X coordinate. */
+  x: number;
+  /** Surface Y coordinate on which the jump pad is mounted (pad extends upward from `y`). */
+  y: number;
+  width: number;
+  /** Upward launch velocity in px/s (negative moves upward). */
+  launchVy: number;
+  launchVx?: number;
+  cooldownMs?: number;
+}
+
+export interface JumpPadSnapshot extends JumpPadDef {
+  /** 0 = idle/extended, 1 = fully compressed. */
+  compression: number;
+  cooldownRatio?: number;
+}
+
+export type StagePropKind = 'barrel' | 'barricade' | 'bunker_mg' | 'bunker_mortar';
+
+export interface StagePropDef {
+  id: string;
+  kind: StagePropKind;
   x: number;
   y: number;
   width: number;
   height: number;
-  oneWay?: boolean;
-  kind?: 'steel' | 'bridge' | 'crate_stack' | 'grate';
+  hp: number;
+  facing?: 1 | -1;
+  blastRadius?: number;
+  blastDamage?: number;
+  fireIntervalMs?: number;
+  dropGuaranteed?: PickupKind;
+}
+
+export interface StagePropSnapshot {
+  id: string;
+  kind: StagePropKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+  facing: 1 | -1;
+  aimAngle: number;
+  muzzleFlash: number;
+  alive: boolean;
+  blastRadius?: number;
+  blastDamage?: number;
+  fireIntervalMs?: number;
+  dropGuaranteed?: PickupKind;
 }
 
 export type HazardKind = 'saw_pit' | 'lava_vent' | 'steam_jet' | 'electric_floor';
@@ -388,6 +467,8 @@ export interface PveZoneDef {
   crateSpawns: CrateSpawnDef[];
   enemies: EnemySpawnDef[];
   hazards: HazardDef[];
+  jumpPads?: JumpPadDef[];
+  props?: StagePropDef[];
 }
 
 export interface SecretDoorRule {
@@ -430,6 +511,8 @@ export interface BossArenaDef {
   platforms: PlatformDef[];
   hazards: HazardDef[];
   crateSpawns: CrateSpawnDef[];
+  jumpPads?: JumpPadDef[];
+  props?: StagePropDef[];
 }
 
 export interface PveStageDef {
@@ -461,6 +544,7 @@ export interface PvpArenaDef {
   wallInset: number;
   platforms: PlatformDef[];
   hazards: HazardDef[];
+  jumpPads?: JumpPadDef[];
   p1SpawnX: number;
   p2SpawnX: number;
   accentColor: string;
@@ -712,7 +796,9 @@ export type VfxEventType =
   | 'crate_break'
   | 'boss_roar'
   | 'lightning'
-  | 'shockwave';
+  | 'shockwave'
+  | 'boost'
+  | 'rubble';
 
 export interface VfxEvent {
   id: number;
@@ -851,6 +937,8 @@ export interface GameSnapshot {
   wallInset: number;
   platforms: PlatformDef[];
   hazards: HazardSnapshot[];
+  jumpPads?: JumpPadSnapshot[];
+  props?: StagePropSnapshot[];
   entities: EntitySnapshot[];
   boss: BossSnapshot | null;
   projectiles: ProjectileSnapshot[];

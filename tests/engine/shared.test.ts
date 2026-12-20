@@ -15,11 +15,15 @@ import {
   createNeutralInput,
   createStorageManager,
   estimatePrimaryDps,
+  evaluatePlatformPose,
+  evaluatePlatforms,
   extractRoomCode,
   getDamageMitigationFactor,
   getLockedPartsInBlueprint,
   getPartById,
   getPartUnlockHint,
+  getPlatformSlopeAngle,
+  getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
   interpolateSnapshots,
@@ -28,6 +32,7 @@ import {
   normalizeCombatStats,
   sanitizeBlueprint,
   sanitizeInput,
+  type JumpPadDef,
   type PlatformDef,
   type VehicleBlueprint,
 } from '@shared/index';
@@ -45,18 +50,59 @@ function simulateEulerJumpHeight(jumpPower: number, gravity: number = 1350, dt: 
   return maxHeight;
 }
 
-function assertPlatformsReachable(platforms: readonly PlatformDef[], groundY: number): void {
+function getPlatformXSpan(plat: PlatformDef): { minX: number; maxX: number } {
+  const ampX = plat.motion?.axis === 'x' ? Math.abs(plat.motion.amplitude) : 0;
+  return { minX: plat.x - ampX, maxX: plat.x + plat.width + ampX };
+}
+
+function getPlatformYSpan(plat: PlatformDef): { minY: number; maxY: number } {
+  const yStart = plat.y;
+  const yEnd = plat.yEnd ?? plat.y;
+  const ampY = plat.motion?.axis === 'y' ? Math.abs(plat.motion.amplitude) : 0;
+  return {
+    minY: Math.min(yStart, yEnd) - ampY,
+    maxY: Math.max(yStart, yEnd) + ampY,
+  };
+}
+
+function assertPlatformsReachable(
+  platforms: readonly PlatformDef[],
+  groundY: number,
+  jumpPads: readonly JumpPadDef[] = [],
+  label: string = 'arena',
+): void {
   for (const plat of platforms) {
-    const gapFromGround = groundY - plat.y;
-    if (gapFromGround <= 112) continue;
+    const platY = getPlatformYSpan(plat);
+    const platX = getPlatformXSpan(plat);
+    // Entry height is the lowest point (e.g. bottom of a ramp or bottom of a vertical elevator stroke).
+    const entryY = platY.maxY;
+    if (groundY - entryY <= 112) continue;
+
+    const hasJumpPad = jumpPads.some((pad) => {
+      if (pad.y < entryY) return false;
+      const apex = simulateEulerJumpHeight(Math.abs(pad.launchVy));
+      if (pad.y - entryY > apex) return false;
+      const horizGap = Math.max(0, platX.minX - (pad.x + pad.width), pad.x - platX.maxX);
+      return horizGap <= 220;
+    });
+    if (hasJumpPad) continue;
+
     const hasLowerStep = platforms.some((lower) => {
-      if (lower === plat || lower.y <= plat.y) return false;
-      const vGap = lower.y - plat.y;
-      if (vGap > 112) return false;
-      const horizGap = Math.max(0, plat.x - (lower.x + lower.width), lower.x - (plat.x + plat.width));
+      if (lower === plat) return false;
+      const lowerY = getPlatformYSpan(lower);
+      const lowerX = getPlatformXSpan(lower);
+      // Exit height is the highest point reached by the lower platform (top of ramp or elevator apex).
+      const stepY = lowerY.minY;
+      // Allow stepping up from a surface lower than or overlapping the entry height (e.g. elevator peak).
+      const vGap = stepY - entryY;
+      if (vGap > 112 || vGap < -120) return false;
+      const horizGap = Math.max(0, platX.minX - lowerX.maxX, lowerX.minX - platX.maxX);
       return horizGap <= 160;
     });
-    expect(hasLowerStep, `platform at (${plat.x}, ${plat.y}) unreachable with <=112px step`).toBe(true);
+    expect(
+      hasLowerStep,
+      `${label}: platform ${plat.id ?? ''} at (${plat.x}, ${plat.y}) entryY=${entryY} unreachable`,
+    ).toBe(true);
   }
 }
 
@@ -214,10 +260,30 @@ describe('shared stats & storage regressions', () => {
     expect(normalizeCombatStats(withDome).fireRate).toBeGreaterThan(normalizeCombatStats(baseKnox).fireRate);
   });
 
-  it('keeps secret doors >=60px from hazards and all platforms vertically reachable', () => {
+  it('keeps secret doors >=60px from hazards and barrels, and all platforms reachable', () => {
+    const widthRanges: Record<string, [number, number]> = {
+      ruins: [1950, 2150],
+      foundry: [2000, 2200],
+      fortress: [2050, 2250],
+    };
+
     for (const stage of PVE_STAGES) {
+      const [minW, maxW] = widthRanges[stage.id]!;
       for (const zone of stage.zones) {
-        assertPlatformsReachable(zone.platforms, zone.groundY);
+        expect(zone.width, `${stage.id} z${zone.index} width`).toBeGreaterThanOrEqual(minW);
+        expect(zone.width, `${stage.id} z${zone.index} width`).toBeLessThanOrEqual(maxW);
+        assertPlatformsReachable(zone.platforms, zone.groundY, zone.jumpPads ?? [], `${stage.id} z${zone.index}`);
+
+        for (const prop of zone.props ?? []) {
+          expect(prop.x, `${stage.id} z${zone.index} prop ${prop.id}`).toBeGreaterThanOrEqual(0);
+          expect(prop.x + prop.width, `${stage.id} z${zone.index} prop ${prop.id}`).toBeLessThanOrEqual(zone.width);
+        }
+        for (const pad of zone.jumpPads ?? []) {
+          expect(pad.x, `${stage.id} z${zone.index} pad ${pad.id}`).toBeGreaterThanOrEqual(0);
+          expect(pad.x + pad.width, `${stage.id} z${zone.index} pad ${pad.id}`).toBeLessThanOrEqual(zone.width);
+          expect(pad.launchVy).toBeLessThan(0);
+        }
+
         if (stage.secretDoorRule.allowedZoneIndices.includes(zone.index)) {
           for (const doorX of stage.secretDoorRule.candidateXOffsets) {
             const doorLeft = doorX;
@@ -231,17 +297,192 @@ describe('shared stats & storage regressions', () => {
                 `${stage.id} zone ${zone.index} door [${doorLeft},${doorRight}] vs hazard ${hz.id} [${hz.x},${hz.x + hz.width}]`,
               ).toBeGreaterThanOrEqual(60);
             }
+            for (const prop of zone.props ?? []) {
+              if (prop.kind !== 'barrel') continue;
+              const gap = Math.max(prop.x - doorRight, doorLeft - (prop.x + prop.width));
+              expect(
+                gap,
+                `${stage.id} zone ${zone.index} door [${doorLeft},${doorRight}] vs barrel ${prop.id} [${prop.x},${prop.x + prop.width}]`,
+              ).toBeGreaterThanOrEqual(60);
+            }
           }
         }
       }
 
       expect(stage.bossArena, `${stage.id} bossArena`).toBeDefined();
-      assertPlatformsReachable(stage.bossArena!.platforms, DEFAULT_GROUND_Y);
+      assertPlatformsReachable(
+        stage.bossArena!.platforms,
+        DEFAULT_GROUND_Y,
+        stage.bossArena!.jumpPads ?? [],
+        `${stage.id} bossArena`,
+      );
+      expect(stage.bossArena!.props?.some((p) => p.kind === 'barrel')).toBe(true);
     }
 
+    // Verify PVE key mechanical signatures across all 3 stages.
+    const [ruins, foundry, fortress] = PVE_STAGES;
+    expect(ruins!.zones[0]!.platforms.some((p) => p.kind === 'ramp')).toBe(true);
+    expect(ruins!.zones[0]!.props?.some((p) => p.kind === 'bunker_mg')).toBe(true);
+    expect(ruins!.zones[1]!.platforms.some((p) => p.kind === 'scaffold' && p.breakableHp === 45)).toBe(true);
+    expect((ruins!.zones[1]!.jumpPads?.length ?? 0) > 0).toBe(true);
+    expect(ruins!.zones[1]!.platforms.some((p) => p.kind === 'conveyor')).toBe(true);
+    expect(ruins!.zones[2]!.platforms.some((p) => p.kind === 'elevator' && p.motion?.axis === 'y')).toBe(true);
+    expect(ruins!.zones[2]!.props?.some((p) => p.kind === 'bunker_mortar')).toBe(true);
+    expect(foundry!.zones[0]!.platforms.filter((p) => p.kind === 'conveyor').length).toBeGreaterThanOrEqual(2);
+    expect(foundry!.zones[0]!.platforms.some((p) => p.motion?.axis === 'x')).toBe(true);
+    expect(foundry!.zones[1]!.platforms.filter((p) => p.kind === 'elevator' && p.motion?.axis === 'y').length).toBeGreaterThanOrEqual(2);
+    expect(foundry!.zones[1]!.platforms.some((p) => p.kind === 'scaffold' && (p.breakableHp ?? 0) > 0)).toBe(true);
+    expect(foundry!.zones[2]!.props?.some((p) => p.kind === 'bunker_mortar')).toBe(true);
+    expect(fortress!.zones[0]!.props?.some((p) => p.kind === 'bunker_mg')).toBe(true);
+    expect(fortress!.zones[0]!.props?.some((p) => p.kind === 'bunker_mortar')).toBe(true);
+    expect(fortress!.zones[1]!.platforms.filter((p) => p.motion?.axis === 'x').length).toBeGreaterThanOrEqual(2);
+    expect(fortress!.zones[2]!.platforms.filter((p) => p.motion?.axis === 'y').length).toBeGreaterThanOrEqual(2);
+
     for (const arena of PVP_ARENAS) {
-      assertPlatformsReachable(arena.platforms, arena.groundY);
+      assertPlatformsReachable(arena.platforms, arena.groundY, arena.jumpPads ?? [], `pvp ${arena.id}`);
     }
+  });
+
+  it('evaluates deterministic platform poses, slope surface interpolation, and velocities in px/s', () => {
+    const ramp: PlatformDef = {
+      id: 'test_ramp',
+      x: 100,
+      y: 500,
+      yEnd: 400,
+      width: 200,
+      height: 22,
+      kind: 'ramp',
+    };
+    expect(getPlatformSurfaceY(ramp, 50)).toBe(500);
+    expect(getPlatformSurfaceY(ramp, 100)).toBe(500);
+    expect(getPlatformSurfaceY(ramp, 200)).toBe(450);
+    expect(getPlatformSurfaceY(ramp, 300)).toBe(400);
+    expect(getPlatformSurfaceY(ramp, 500)).toBe(400);
+    expect(getPlatformSlopeAngle(ramp)).toBeCloseTo(Math.atan2(-100, 200), 6);
+
+    const staticPose = evaluatePlatformPose(ramp, 1234);
+    expect(staticPose.vx).toBe(0);
+    expect(staticPose.vy).toBe(0);
+    expect(staticPose.yEnd).toBe(400);
+
+    const elevator: PlatformDef = {
+      id: 'test_elev',
+      x: 300,
+      y: 440,
+      yEnd: 420,
+      width: 150,
+      height: 22,
+      kind: 'elevator',
+      breakableHp: 80,
+      hp: 55,
+      maxHp: 80,
+      broken: false,
+      conveyorSpeed: 90,
+      motion: { axis: 'y', amplitude: 80, periodMs: 4000, phase: Math.PI / 6 },
+    };
+    const t = 750;
+    const pose = evaluatePlatformPose(elevator, t);
+    const epsMs = 0.5;
+    const poseBefore = evaluatePlatformPose(elevator, t - epsMs);
+    const poseAfter = evaluatePlatformPose(elevator, t + epsMs);
+    const numVy = ((poseAfter.y - poseBefore.y) / (2 * epsMs)) * 1000;
+    expect(pose.vy).toBeCloseTo(numVy, 3);
+    expect(pose.vx).toBe(0);
+    expect(pose.yEnd - pose.y).toBeCloseTo(-20, 6);
+
+    const moverX: PlatformDef = {
+      id: 'test_x',
+      x: 500,
+      y: 430,
+      width: 200,
+      height: 22,
+      kind: 'elevator',
+      motion: { axis: 'x', amplitude: 110, periodMs: 4200, phase: 0 },
+    };
+    const xPose = evaluatePlatformPose(moverX, 1050); // quarter period -> sin=1, cos=0
+    expect(xPose.x).toBeCloseTo(610, 4);
+    expect(xPose.vx).toBeCloseTo(0, 4);
+    const xPoseZero = evaluatePlatformPose(moverX, 0);
+    expect(xPoseZero.x).toBeCloseTo(500, 4);
+    expect(xPoseZero.vx).toBeCloseTo((110 * Math.PI * 2) / 4.2, 4);
+
+    const [evaluated] = evaluatePlatforms([elevator], t);
+    expect(evaluated!.id).toBe('test_elev');
+    expect(evaluated!.hp).toBe(55);
+    expect(evaluated!.maxHp).toBe(80);
+    expect(evaluated!.broken).toBe(false);
+    expect(evaluated!.conveyorSpeed).toBe(90);
+    expect(evaluated!.y).toBeCloseTo(pose.y, 6);
+    expect(evaluated!.yEnd).toBeCloseTo(pose.yEnd, 6);
+    expect(evaluated!.vy).toBeCloseTo(pose.vy, 6);
+    // Does not mutate source definition.
+    expect(elevator.y).toBe(440);
+  });
+
+  it('keeps all PVP arenas strictly mirror-symmetric, spawn-clear, and feature-complete', () => {
+    for (const arena of PVP_ARENAS) {
+      expect(arena.p1SpawnX + arena.p2SpawnX, `${arena.id} spawn symmetry`).toBe(arena.width);
+
+      // Spawns ±45px clear of low platforms (y >= 460 or yEnd >= 460).
+      for (const spawnX of [arena.p1SpawnX, arena.p2SpawnX]) {
+        const spawnMin = spawnX - 45;
+        const spawnMax = spawnX + 45;
+        for (const plat of arena.platforms) {
+          const maxY = Math.max(plat.y, plat.yEnd ?? plat.y);
+          if (maxY < 460) continue;
+          const overlaps = plat.x < spawnMax && plat.x + plat.width > spawnMin;
+          expect(overlaps, `${arena.id} spawn ${spawnX} overlaps low plat ${plat.id}`).toBe(false);
+        }
+      }
+
+      // Mirror symmetry for platforms.
+      for (const plat of arena.platforms) {
+        const mirrorX = arena.width - (plat.x + plat.width);
+        const match = arena.platforms.find((other) => {
+          if (Math.abs(other.x - mirrorX) > 0.5 || other.width !== plat.width) return false;
+          if (other.y !== (plat.yEnd ?? plat.y) || (other.yEnd ?? other.y) !== plat.y) return false;
+          if (plat.conveyorSpeed !== undefined) {
+            return other.conveyorSpeed === -plat.conveyorSpeed;
+          }
+          if (plat.motion?.axis === 'y') {
+            return (
+              other.motion?.axis === 'y' &&
+              other.motion.amplitude === plat.motion.amplitude &&
+              other.motion.periodMs === plat.motion.periodMs &&
+              (other.motion.phase ?? 0) === (plat.motion.phase ?? 0)
+            );
+          }
+          return true;
+        });
+        expect(match, `${arena.id} platform ${plat.id} lacks mirror match`).toBeDefined();
+      }
+
+      // Mirror symmetry for hazards and jumpPads.
+      for (const hz of arena.hazards) {
+        const mirrorX = arena.width - (hz.x + hz.width);
+        const match = arena.hazards.find(
+          (other) => other.kind === hz.kind && other.x === mirrorX && other.width === hz.width && other.y === hz.y,
+        );
+        expect(match, `${arena.id} hazard ${hz.id} lacks mirror match`).toBeDefined();
+      }
+      for (const pad of arena.jumpPads ?? []) {
+        const mirrorX = arena.width - (pad.x + pad.width);
+        const match = (arena.jumpPads ?? []).find(
+          (other) => other.x === mirrorX && other.width === pad.width && other.y === pad.y && other.launchVy === pad.launchVy,
+        );
+        expect(match, `${arena.id} jumpPad ${pad.id} lacks mirror match`).toBeDefined();
+      }
+    }
+
+    const [ironPit, gearFurnace, mechDock] = PVP_ARENAS;
+    expect(ironPit!.bgArt).toBe('/assets/art/bg-arena.png');
+    expect(ironPit!.platforms.filter((p) => p.kind === 'ramp').length).toBe(2);
+    expect(gearFurnace!.bgArt).toBe('/assets/art/bg-arena-furnace.png');
+    expect(gearFurnace!.platforms.filter((p) => p.kind === 'conveyor').length).toBe(2);
+    expect(gearFurnace!.platforms.some((p) => p.kind === 'elevator' && p.motion?.axis === 'x')).toBe(true);
+    expect(mechDock!.bgArt).toBe('/assets/art/bg-arena-dock.png');
+    expect(mechDock!.platforms.filter((p) => p.kind === 'elevator' && p.motion?.axis === 'y').length).toBe(2);
+    expect((mechDock!.jumpPads?.length ?? 0)).toBe(2);
   });
 
   it('checks preset blueprint unlock state and combined unlock hints', () => {
@@ -481,5 +722,82 @@ describe('shared stats & storage regressions', () => {
     expect(interp.stats.p2ShieldsUsed).toBe(2);
     expect(interp.stats.p2FlippedOpponents).toBe(1);
     expect(interp.stats.perfectParries).toBe(1);
+  });
+
+  it('synchronizes dynamic platforms and passes through jumpPads/props during snapshot interpolation', () => {
+    const emptyStats = {
+      durationSec: 1,
+      damageDealt: 0,
+      damageTaken: 0,
+      enemiesDestroyed: 0,
+      cratesBroken: 0,
+      pickupsCollected: 0,
+      scrapEarned: 0,
+      usedSecretDoor: false,
+      bossDefeated: false,
+      maxCombo: 0,
+      shieldsUsed: 0,
+      flippedOpponents: 0,
+    };
+    const makeWireSnap = (arenaId: 'gear_furnace' | 'mech_dock', timeMs: number) =>
+      buildSnapshotFromWire(arenaId, PRESET_BLUEPRINTS[0]!, PRESET_BLUEPRINTS[1]!, {
+        tick: Math.round(timeMs / 16),
+        timeMs,
+        phase: 'playing',
+        countdownValue: 0,
+        timeRemainingMs: 90000 - timeMs,
+        suddenDeath: false,
+        cameraShake: 0,
+        hazards: [],
+        entities: [],
+        projectiles: [],
+        vfxEvents: [],
+        audioEvents: [],
+        winner: null,
+        endReason: null,
+        stats: emptyStats,
+      });
+
+    // gear_furnace central bridge moves on X axis with period 4200ms, amplitude 110px.
+    const gfPrev = makeWireSnap('gear_furnace', 0);
+    const gfCurr = makeWireSnap('gear_furnace', 1050); // quarter period
+    const gfBaseBridge = PVP_ARENAS.find((a) => a.id === 'gear_furnace')!.platforms.find((p) => p.motion?.axis === 'x')!;
+    expect(gfPrev.platforms.find((p) => p.id === gfBaseBridge.id)!.x).toBeCloseTo(gfBaseBridge.x, 4);
+    expect(gfCurr.platforms.find((p) => p.id === gfBaseBridge.id)!.x).toBeCloseTo(gfBaseBridge.x + 110, 4);
+
+    const gfInterp = interpolateSnapshots(gfPrev, gfCurr, 0.5);
+    const expectedMid = evaluatePlatformPose(gfBaseBridge, 525);
+    const interpBridge = gfInterp.platforms.find((p) => p.id === gfBaseBridge.id)!;
+    expect(interpBridge.x).toBeCloseTo(expectedMid.x, 4);
+    expect(interpBridge.vx).toBeCloseTo(expectedMid.vx, 4);
+
+    // mech_dock passes through jumpPads and interpolates compression cleanly + preserves props.
+    const mdPrev = makeWireSnap('mech_dock', 0);
+    const mdCurr = makeWireSnap('mech_dock', 1000);
+    expect(mdPrev.jumpPads?.length).toBe(2);
+    expect(mdPrev.jumpPads![0]!.compression).toBe(0);
+    mdCurr.jumpPads![0]!.compression = 0.8;
+    mdCurr.props = [
+      {
+        id: 'test_brl',
+        kind: 'barrel',
+        x: 500,
+        y: 558,
+        width: 34,
+        height: 46,
+        hp: 28,
+        maxHp: 28,
+        hitFlash: 0,
+        facing: 1,
+        aimAngle: 0,
+        muzzleFlash: 0,
+        alive: true,
+      },
+    ];
+    const mdInterp = interpolateSnapshots(mdPrev, mdCurr, 0.5);
+    const mdElev = PVP_ARENAS.find((a) => a.id === 'mech_dock')!.platforms.find((p) => p.id === 'pvp_dock_elev_l')!;
+    expect(mdInterp.platforms.find((p) => p.id === mdElev.id)!.y).toBeCloseTo(evaluatePlatformPose(mdElev, 500).y, 4);
+    expect(mdInterp.jumpPads![0]!.compression).toBeCloseTo(0.4, 4);
+    expect(mdInterp.props?.[0]?.id).toBe('test_brl');
   });
 });
