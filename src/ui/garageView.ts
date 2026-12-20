@@ -153,6 +153,9 @@ export class GarageView {
   private facing: 1 | -1 = 1;
   private fireDemoTimer = 0;
   private meleeDemoTimer = 0;
+  private highlightSlotTimer = 0;
+  private highlightSlotTarget: PartSlot = 'hull';
+  private emblemBtnHovered = false;
   private aimCursor: { x: number; y: number } | null = null;
   private elapsedSec = 0;
   private saveFlashTimer: number | null = null;
@@ -306,9 +309,22 @@ export class GarageView {
       this.callbacks.onUiClick();
       this.callbacks.onDeploy();
     });
-    root.querySelector('[data-open-emblem]')!.addEventListener('click', () => {
+    const emblemBtn = root.querySelector('[data-open-emblem]')!;
+    emblemBtn.addEventListener('click', () => {
       this.callbacks.onUiClick();
       this.callbacks.onOpenEmblem(cloneBlueprint(this.draft));
+    });
+    emblemBtn.addEventListener('pointerenter', () => {
+      this.emblemBtnHovered = true;
+    });
+    emblemBtn.addEventListener('pointerleave', () => {
+      this.emblemBtnHovered = false;
+    });
+    emblemBtn.addEventListener('focus', () => {
+      this.emblemBtnHovered = true;
+    });
+    emblemBtn.addEventListener('blur', () => {
+      this.emblemBtnHovered = false;
     });
     this.muteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
     this.sandboxInput.addEventListener('change', () => {
@@ -476,9 +492,15 @@ export class GarageView {
     if (showFlash) this.flashSaveFeedback();
   }
 
+  private triggerSlotHighlight(slot: PartSlot, durationSec = 0.55): void {
+    this.highlightSlotTarget = slot;
+    this.highlightSlotTimer = durationSec;
+  }
+
   private selectTab(slot: PartSlot): void {
     this.activeSlot = slot;
     this.hoverBlueprint = null;
+    this.triggerSlotHighlight(slot, 0.55);
     for (const btn of this.tabButtons) {
       const active = btn.dataset.slot === slot;
       btn.setAttribute('aria-selected', String(active));
@@ -602,7 +624,7 @@ export class GarageView {
         ${swatchHtml}
         <div class="part-card__metrics">${partMetricChips(part)}</div>
         <div class="part-card__footer">
-          <span style="font-size:0.7rem;color:var(--muted-steel);font-family:var(--font-mono);">${escapeHtml(part.nameEn)}</span>
+          <span class="garage-part-en">${escapeHtml(part.nameEn)}</span>
           ${footerHtml}
         </div>
       `;
@@ -636,6 +658,7 @@ export class GarageView {
                 this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
               }
               this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
+              this.triggerSlotHighlight(part.slot, 0.55);
               this.syncBlueprintBar();
               this.renderPartGrid();
               this.renderStats();
@@ -654,6 +677,7 @@ export class GarageView {
           this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
         }
         this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
+        this.triggerSlotHighlight(part.slot, 0.55);
         this.callbacks.onUiEquip();
         this.syncBlueprintBar();
         this.renderPartGrid();
@@ -715,6 +739,9 @@ export class GarageView {
     this.elapsedSec += dtSec;
     if (this.fireDemoTimer > 0) this.fireDemoTimer = Math.max(0, this.fireDemoTimer - dtSec);
     if (this.meleeDemoTimer > 0) this.meleeDemoTimer = Math.max(0, this.meleeDemoTimer - dtSec);
+    if (this.highlightSlotTimer > 0) {
+      this.highlightSlotTimer = Math.max(0, this.highlightSlotTimer - dtSec);
+    }
     if (!this.ctx) return;
 
     const wrap = this.canvas.parentElement;
@@ -738,7 +765,11 @@ export class GarageView {
       showGrid: true,
       showGroundShadow: true,
       showEmblem: true,
-      highlightSlot: this.activeSlot,
+      highlightSlot: this.emblemBtnHovered
+        ? 'hull'
+        : this.highlightSlotTimer > 0
+          ? this.highlightSlotTarget
+          : null,
       fireDemo: this.fireDemoTimer > 0,
       meleeDemo: this.meleeDemoTimer > 0,
       bgMode: 'hangar',

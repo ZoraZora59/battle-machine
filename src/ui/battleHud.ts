@@ -140,6 +140,7 @@ export class BattleHudView {
   private resultOpenedAtMs = 0;
   private onlineResultSeat: OnlineSeat | null = null;
   private onlineRematchAction: 'rematch' | 'leave' = 'rematch';
+  private onlineOpponentLeft = false;
   private bannerTimer: number | null = null;
   private lastZoneBannerKey = '';
   private lastBossPhaseKey = '';
@@ -372,15 +373,28 @@ export class BattleHudView {
     const mySeat = seat ?? this.onlineResultSeat ?? 'p1';
     const oppSeat: OnlineSeat = mySeat === 'p1' ? 'p2' : 'p1';
     const oppInfo = room?.players[oppSeat];
-    const opponentGone = !room || Boolean(room.opponentLeft) || !oppInfo || !oppInfo.connected;
+    const roomAliveOpponentLeft = Boolean(room && (room.opponentLeft || !oppInfo || !oppInfo.connected));
 
-    if (opponentGone) {
+    if (!room) {
+      this.onlineOpponentLeft = false;
       this.onlineRematchAction = 'leave';
       rematchBtn.disabled = false;
       rematchBtn.className = 'bm-btn bm-btn--amber';
       rematchBtn.innerHTML = `${UI_ICONS.home()}<span>返回大厅</span>`;
       return;
     }
+
+    if (roomAliveOpponentLeft) {
+      // Keep the room alive and preserve room code via rematch -> lobby (server handles opponentLeft).
+      this.onlineOpponentLeft = true;
+      this.onlineRematchAction = 'rematch';
+      rematchBtn.disabled = false;
+      rematchBtn.className = 'bm-btn bm-btn--amber';
+      rematchBtn.innerHTML = `${UI_ICONS.home()}<span>返回大厅</span>`;
+      return;
+    }
+
+    this.onlineOpponentLeft = false;
 
     const readySeats = room.rematchReadySeats ?? [];
     const selfAgreed = readySeats.includes(mySeat);
@@ -585,6 +599,7 @@ export class BattleHudView {
 
     this.resultOpenedAtMs = performance.now();
     this.onlineRematchAction = 'rematch';
+    this.onlineOpponentLeft = false;
     const rematchBtn = body.querySelector<HTMLButtonElement>('[data-result-rematch]');
     if (rematchBtn) {
       rematchBtn.addEventListener('click', () => {
@@ -594,7 +609,9 @@ export class BattleHudView {
         } else {
           rematchBtn.disabled = true;
           rematchBtn.className = 'bm-btn bm-btn--olive';
-          rematchBtn.innerHTML = `${UI_ICONS.clock()}<span>等待对手 (1/2)</span>`;
+          rematchBtn.innerHTML = this.onlineOpponentLeft
+            ? `${UI_ICONS.clock()}<span>返回大厅...</span>`
+            : `${UI_ICONS.clock()}<span>等待对手 (1/2)</span>`;
           this.callbacks.onRematch?.();
         }
       });
@@ -1002,10 +1019,19 @@ export class BattleHudView {
       if (zoneKey !== this.lastZoneBannerKey) {
         this.lastZoneBannerKey = zoneKey;
         if (snapshot.isBossZone && snapshot.boss) {
-          this.showBanner(`BOSS · ${snapshot.boss.name}`, 'crimson');
+          // Avoid overlapping canvas WARNING banner and boss HP bar during boss_intro.
+          if (this.elCache.banner) {
+            this.elCache.banner.hidden = true;
+          }
+          if (snapshot.phase !== 'boss_intro') {
+            this.showBanner(`BOSS · ${snapshot.boss.name}`, 'crimson');
+          }
         } else if (snapshot.zoneName) {
           this.showBanner(`ZONE ${snapshot.zoneIndex + 1} · ${snapshot.zoneName}`, 'amber');
         }
+      }
+      if (snapshot.phase === 'boss_intro' && this.elCache.banner && !this.elCache.banner.hidden) {
+        this.elCache.banner.hidden = true;
       }
 
       this.setDirtyText('scrap', this.elCache.scrap, String(snapshot.stats.scrapEarned));

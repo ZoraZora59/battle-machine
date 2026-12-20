@@ -862,9 +862,12 @@ export class RoomManager {
         perfectParries: 0,
       };
 
+      const isShortDisconnect = wasCountdown || baseStats.durationSec < 10;
       const endStats = wasCountdown
         ? { ...baseStats, durationSec: 0, scrapEarned: 0 }
-        : { ...baseStats, scrapEarned: baseStats.scrapEarned || 40 };
+        : isShortDisconnect
+          ? { ...baseStats, scrapEarned: 0 }
+          : { ...baseStats, scrapEarned: baseStats.scrapEarned || 40 };
 
       const endFrame: WireFramePayload = withProcessedSeq(
         room,

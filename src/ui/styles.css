@@ -88,10 +88,16 @@ input {
   user-select: text;
 }
 
-/* Focus rings — high-contrast amber outline */
-:where(button, a, input, select, [tabindex]):focus-visible {
+/* Focus rings — high-contrast amber outline only for keyboard-visible controls */
+:where(button, a, input, select, [tabindex]:not([tabindex='-1'])):focus-visible {
   outline: 3px solid var(--amber-bright);
   outline-offset: 2px;
+}
+
+#result-title:focus,
+#pause-title:focus,
+[tabindex='-1']:focus {
+  outline: none;
 }
 
 /* Ensure native hidden attribute always wins over author display rules */
@@ -2358,9 +2364,40 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
   }
 }
 
+.bm-btn--online-tab {
+  box-shadow: var(--shadow-hard-sm), inset 0 0 0 1.5px rgba(88, 224, 247, 0.45);
+}
+
+.bm-btn--online-tab.is-active,
+.bm-btn--online-tab[aria-pressed='true'] {
+  background: linear-gradient(180deg, #74e8fb 0%, #27a3bd 100%);
+  color: #0b181c;
+  box-shadow: var(--shadow-hard-sm), inset 0 2px 0 rgba(235, 252, 255, 0.45);
+}
+
+.garage-part-en {
+  font-size: 0.7rem;
+  color: var(--muted-steel);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-inline-size: 0;
+}
+
+.part-card__footer .bm-badge {
+  flex-shrink: 0;
+}
+
 @media (max-width: 900px) {
   .screen-shell {
-    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+    overflow: hidden;
+  }
+  .top-bar {
+    flex-shrink: 0;
   }
   .title-screen__hero {
     inline-size: 100%;
@@ -2377,30 +2414,113 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
     padding-inline: 0.75rem;
   }
   .garage-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto minmax(260px, 1fr);
-    grid-template-areas:
-      'bp'
-      'stage'
-      'stats'
-      'catalog';
+    flex: 1 1 auto;
+    min-block-size: 0;
     overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.65rem 0.75rem 1rem;
+  }
+  .garage-bpbar,
+  .garage-stage,
+  .garage-stats,
+  .garage-catalog {
+    flex: 0 0 auto;
+    block-size: auto;
+    min-block-size: 0;
+    overflow: visible;
+  }
+  .garage-stage {
+    display: flex;
+    flex-direction: column;
+  }
+  .garage-canvas-wrap {
+    inline-size: 100%;
+    block-size: 220px;
+    min-block-size: 220px;
+    flex: 0 0 auto;
+  }
+  .garage-catalog {
+    display: flex;
+    flex-direction: column;
+  }
+  .garage-catalog .bm-tabpanel {
+    overflow: visible;
   }
   .emblem-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto;
-    grid-template-areas:
-      'preview'
-      'editor'
-      'library';
+    flex: 1 1 auto;
+    min-block-size: 0;
     overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.65rem 0.75rem 1rem;
+  }
+  .emblem-preview-col,
+  .emblem-editor-col,
+  .emblem-library {
+    flex: 0 0 auto;
+    block-size: auto;
+    min-block-size: 0;
+    overflow: visible;
+  }
+  .emblem-preview-col {
+    display: flex;
+    flex-direction: column;
+  }
+  .emblem-preview-tank {
+    inline-size: 100%;
+    block-size: 132px;
+    min-block-size: 132px;
+    flex: 0 0 auto;
   }
   .emblem-editor-col {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .pixel-board-wrap {
+    flex: 0 0 auto;
+  }
+  .pixel-canvas {
+    inline-size: min(100%, 300px);
+    max-block-size: none;
+  }
+  .vector-controls {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  .select-layout {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.65rem 0.75rem 1rem;
+  }
+  .select-top-row,
+  .cards-row,
+  .deploy-bar {
+    flex: 0 0 auto;
   }
   .cards-row {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     gap: 0.65rem;
+  }
+  .stage-card {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    block-size: auto;
+  }
+  .stage-card__art {
+    inline-size: 100%;
+    block-size: 150px;
+    min-block-size: 150px;
+    flex: 0 0 auto;
   }
   .fighter-pickers {
     grid-template-columns: 1fr;

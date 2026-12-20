@@ -695,6 +695,8 @@ describe('RoomManager lobby, combat edge-delivery, rematch & hardening', () => {
     const end2 = s2.last('match_end')!;
     expect(end2.winner).toBe('p2');
     expect(end2.endReason).toBe('disconnect');
+    expect(end2.frame.stats.durationSec).toBeLessThan(10);
+    expect(end2.frame.stats.scrapEarned).toBe(0);
     expect(end2.frame.stats.p2DamageDealt).toBeTypeOf('number');
     expect(end2.frame.stats.p2ShieldsUsed).toBeTypeOf('number');
     expect(end2.frame.stats.p2FlippedOpponents).toBeTypeOf('number');
@@ -704,11 +706,13 @@ describe('RoomManager lobby, combat edge-delivery, rematch & hardening', () => {
     expect(roomAfterDc.status).toBe('finished');
     expect(roomAfterDc.opponentLeft).toBe(true);
     expect(roomAfterDc.hostSeat).toBe('p2');
+    expect(roomAfterDc.code).toBe(code);
 
-    // Survivor confirming rematch resets room to lobby.
+    // Survivor confirming rematch resets room to lobby while preserving the original room code.
     sendMsg(manager, s2, { type: 'rematch' });
     const backToLobby = s2.last('room_state')!.room;
     expect(backToLobby.status).toBe('lobby');
+    expect(backToLobby.code).toBe(code);
     expect(backToLobby.opponentLeft).toBe(false);
     expect(backToLobby.rematchReadySeats).toEqual([]);
 
@@ -736,6 +740,22 @@ describe('RoomManager lobby, combat edge-delivery, rematch & hardening', () => {
     expect(cdEnd.frame.stats.scrapEarned).toBe(0);
     expect(s1.last('room_state')!.room.status).toBe('finished');
     expect(s1.last('room_state')!.room.opponentLeft).toBe(true);
+
+    // Join s2 back, play >= 10s, then disconnect -> rewards victory scrap (>= 10s allowed).
+    sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });
+    sendMsg(manager, s1, { type: 'set_ready', ready: true });
+    sendMsg(manager, s2, { type: 'set_ready', ready: true });
+    vi.advanceTimersByTime(2500 + 10_500);
+    manager.handleDisconnect(s2);
+    const longDcEnd = s1.last('match_end')!;
+    expect(longDcEnd.winner).toBe('player');
+    expect(longDcEnd.endReason).toBe('disconnect');
+    expect(longDcEnd.frame.stats.durationSec).toBeGreaterThanOrEqual(10);
+    expect(longDcEnd.frame.stats.scrapEarned).toBeGreaterThan(0);
+    expect(s1.last('room_state')!.room.code).toBe(code);
+    sendMsg(manager, s1, { type: 'rematch' });
+    expect(s1.last('room_state')!.room.status).toBe('lobby');
+    expect(s1.last('room_state')!.room.code).toBe(code);
 
     // Join s2 back and play a real rematch handshake on finished status (via internal end transition).
     sendMsg(manager, s2, { type: 'join_room', code, blueprint: PRESET_BLUEPRINTS[1]! });

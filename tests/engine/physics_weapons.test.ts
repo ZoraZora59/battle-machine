@@ -226,7 +226,7 @@ describe('physics & weapons simulation', () => {
         skipCountdown: true,
         seed: 99,
       });
-      stepFrames(s, closeSteps, { ...createNeutralInput(), right: true }, { ...createNeutralInput(), left: true });
+      stepFrames(s, closeSteps + 18, { ...createNeutralInput(), right: true }, { ...createNeutralInput(), left: true });
       return s;
     };
 
@@ -410,7 +410,8 @@ describe('physics & weapons simulation', () => {
       skipCountdown: true,
       seed: 5,
     });
-    // Jump onto left platform (x=240..430, y=492).
+    // Move right and jump onto left platform (iron_pit spawn x=170, platform x=270..460, y=492).
+    stepFrames(s, 36, { ...createNeutralInput(), right: true });
     stepFrames(s, 22, { ...createNeutralInput(), jump: true });
     stepFrames(s, 45, createNeutralInput());
     const onPlat = s.getSnapshot().entities[0]!;

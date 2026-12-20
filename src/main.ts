@@ -863,7 +863,7 @@ function bootstrap(): void {
   const handleOnlineMatchFinished = (
     snapshot: GameSnapshot,
     winner: TeamSide | 'draw',
-    _endReason: MatchEndReason,
+    endReason: MatchEndReason,
   ) => {
     if (resultRecorded) return;
     resultRecorded = true;
@@ -877,7 +877,8 @@ function bootstrap(): void {
     const mySeat: OnlineSeat = onlineSeat ?? 'p1';
     const myTeam: TeamSide = mySeat === 'p1' ? 'player' : 'p2';
     const outcome = winner === 'draw' ? 'draw' : winner === myTeam ? 'win' : 'loss';
-    const isValidMatch = snapshot.stats.durationSec >= 1;
+    const isShortDisconnect = endReason === 'disconnect' && snapshot.stats.durationSec < 10;
+    const isValidMatch = snapshot.stats.durationSec >= 1 && !isShortDisconnect;
     const scrapEarned = !isValidMatch ? 0 : outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
 
     let newlyUnlockedNames: string[] = [];

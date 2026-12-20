@@ -24,6 +24,26 @@ describe('Cross-module wiring integration', () => {
       const diskPath = resolve(publicDir, url.replace(/^\/+/, ''));
       expect(existsSync(diskPath), `Missing art asset: ${diskPath}`).toBe(true);
     }
+
+    const pvpBgUrls = new Set(PVP_ARENAS.map((a) => a.bgArt));
+    expect(pvpBgUrls.size).toBe(PVP_ARENAS.length);
+  });
+
+  it('keeps PVP spawn points clear of low platforms overhead', () => {
+    for (const arena of PVP_ARENAS) {
+      for (const spawnX of [arena.p1SpawnX, arena.p2SpawnX]) {
+        const spawnMin = spawnX - 45;
+        const spawnMax = spawnX + 45;
+        for (const plat of arena.platforms) {
+          if (plat.y < 460) continue;
+          const overlaps = plat.x < spawnMax && plat.x + plat.width > spawnMin;
+          expect(
+            overlaps,
+            `Arena ${arena.id} spawn x=${spawnX} overlaps low platform x=${plat.x}..${plat.x + plat.width} y=${plat.y}`,
+          ).toBe(false);
+        }
+      }
+    }
   });
 
   it('wires PVE session, pause/resume, secret door, event draining, and storage persistence', () => {

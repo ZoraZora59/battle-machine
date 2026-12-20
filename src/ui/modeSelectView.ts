@@ -398,7 +398,7 @@ export class ModeSelectView {
       <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" role="group" aria-label="对战类型">
         <button type="button" class="bm-btn bm-btn--sm" data-opp="ai" aria-pressed="${this.opponentType === 'ai'}">1P vs AI</button>
         <button type="button" class="bm-btn bm-btn--sm" data-opp="local2p" aria-pressed="${this.opponentType === 'local2p'}">2P 同屏</button>
-        <button type="button" class="bm-btn bm-btn--sm bm-btn--cyan" data-opp="online" aria-pressed="${this.opponentType === 'online'}">联机对战</button>
+        <button type="button" class="bm-btn bm-btn--sm bm-btn--online-tab${this.opponentType === 'online' ? ' is-active' : ''}" data-opp="online" aria-pressed="${this.opponentType === 'online'}">联机对战</button>
       </div>
       ${
         this.opponentType === 'ai'

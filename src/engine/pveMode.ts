@@ -554,7 +554,7 @@ export class PveModeState {
       intensity: 1.2,
     });
     this.events.emitVfx('hit_text', this.player.x, this.player.y - 24, {
-      text: 'SECRET -> BOSS!',
+      text: '暗门突破!',
       color: '#ffe066',
       intensity: 1.3,
     });

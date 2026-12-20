@@ -611,7 +611,7 @@ export function createCanvasRenderer(): CanvasRendererLike {
       options: TitleShowcaseOptions,
     ): void {
       const t = options.timeSec;
-      const groundY = Math.round(height * 0.84);
+      const groundY = Math.min(height - 56, Math.round(height * 0.84) + 22);
       const bgUrl = options.bgArt ?? '/assets/art/title-bg.png';
       const hasTitleArt = Boolean(imageCache.get(bgUrl));
 
@@ -672,7 +672,7 @@ export function createCanvasRenderer(): CanvasRendererLike {
         }
       }
 
-      const scale = Math.max(0.62, Math.min(0.92, width / 1420));
+      const scale = Math.max(0.54, Math.min(0.78, (width / 1420) * 0.78));
 
       // Ground shadows
       ctx.fillStyle = 'rgba(10, 8, 6, 0.48)';
@@ -730,12 +730,17 @@ export function createCanvasRenderer(): CanvasRendererLike {
 
       showcaseVfx.renderFront(ctx);
 
-      // Clean ground framing lip
-      ctx.strokeStyle = INK;
+      // Ground framing lip softly fading out before x = 44% so it never cuts across the hero tank roller
+      const lipEndX = Math.round(width * 0.44);
+      const lipGrad = ctx.createLinearGradient(0, 0, lipEndX, 0);
+      lipGrad.addColorStop(0, INK);
+      lipGrad.addColorStop(0.65, INK);
+      lipGrad.addColorStop(1, withAlpha(INK, 0));
+      ctx.strokeStyle = lipGrad;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(0, groundY + 1);
-      ctx.lineTo(width, groundY + 1);
+      ctx.lineTo(lipEndX, groundY + 1);
       ctx.stroke();
 
       ctx.restore();
