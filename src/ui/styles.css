@@ -94,6 +94,11 @@ input {
   outline-offset: 2px;
 }
 
+/* Ensure native hidden attribute always wins over author display rules */
+[hidden]:not([hidden='until-found']) {
+  display: none !important;
+}
+
 /* Visually hidden helper */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;
@@ -477,7 +482,8 @@ input[type='checkbox'][switch]:checked::after {
    Title Screen
    ========================================================================== */
 .title-screen {
-  position: relative;
+  position: absolute;
+  inset: 0;
   inline-size: 100%;
   block-size: 100%;
   overflow: hidden;
@@ -860,10 +866,17 @@ input[type='checkbox'][switch]:checked::after {
 .part-card__metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.32rem 0.5rem;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: #d8cdb7;
+  font-size: 0.74rem;
+  color: #e4d8c0;
+}
+
+.part-card__metrics span {
+  padding: 0.08rem 0.36rem;
+  background: rgba(15, 11, 8, 0.52);
+  border: 1px solid rgba(255, 240, 210, 0.14);
+  white-space: nowrap;
 }
 
 .part-card__footer {
@@ -1094,7 +1107,7 @@ input[type='checkbox'][switch]:checked::after {
 
 .stage-card {
   display: grid;
-  grid-template-rows: minmax(110px, 56%) auto;
+  grid-template-rows: minmax(180px, 1fr) auto;
   background: #221c17;
   border: var(--border-ink);
   box-shadow: var(--shadow-hard);
@@ -1143,15 +1156,15 @@ input[type='checkbox'][switch]:checked::after {
 .stage-card__body {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 0.45rem;
-  padding: 0.65rem 0.75rem;
+  justify-content: flex-start;
+  gap: 0.6rem;
+  padding: 0.85rem 0.9rem;
 }
 
 .stage-card__name {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 1.15rem;
+  font-size: 1.28rem;
   letter-spacing: 0.04em;
   color: var(--bone);
 }
@@ -1189,8 +1202,8 @@ input[type='checkbox'][switch]:checked::after {
 
 .fighter-mini-canvas {
   flex: none;
-  inline-size: 112px;
-  block-size: 64px;
+  inline-size: 132px;
+  block-size: 76px;
   border: var(--border-thin);
   background: #17120e;
 }
@@ -1219,7 +1232,8 @@ input[type='checkbox'][switch]:checked::after {
    Battle Canvas & Compact HUD
    ========================================================================== */
 .battle-stage {
-  position: relative;
+  position: absolute;
+  inset: 0;
   inline-size: 100%;
   block-size: 100%;
   display: grid;
@@ -1558,6 +1572,7 @@ input[type='checkbox'][switch]:checked::after {
    Native <dialog> Modals (Top-Layer Animation + Scroll Containment)
    ========================================================================== */
 dialog.bm-dialog {
+  pointer-events: auto;
   padding: 0;
   border: var(--border-ink);
   background: linear-gradient(160deg, #322a23 0%, #1e1915 100%);
@@ -1584,6 +1599,7 @@ dialog.bm-dialog:modal {
 }
 
 dialog.bm-dialog::backdrop {
+  pointer-events: auto;
   background-color: rgba(0, 0, 0, 0);
   overflow: hidden;
   overscroll-behavior: contain;

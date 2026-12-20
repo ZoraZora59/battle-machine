@@ -92,14 +92,14 @@ function partMetricChips(part: PartDef): string {
     case 'hull':
       return `<span>HP ${part.statMods.hp ?? 0}</span><span>ARM ${part.statMods.armor ?? 0}</span><span>WT ${part.weight}</span>`;
     case 'chassis':
-      return `<span>SPD ${part.statMods.moveSpeed ?? 0}</span><span>JMP ${part.statMods.jumpPower ?? 0}</span>${part.profile.airJumps > 0 ? '<span>二段跳</span>' : ''}${part.profile.contactSawDps > 0 ? `<span>锯${part.profile.contactSawDps}</span>` : ''}`;
+      return `<span>SPD ${part.statMods.moveSpeed ?? 0}</span><span>JMP ${part.statMods.jumpPower ?? 0}</span>${part.profile.airJumps > 0 ? '<span>二段跳</span>' : ''}${part.profile.contactSawDps > 0 ? `<span>锯 ${part.profile.contactSawDps}</span>` : ''}`;
     case 'primary': {
       const p = (part as PrimaryWeaponDef).profile;
       return `<span>DMG ${p.damage}${p.burstCount > 1 ? `×${p.burstCount}` : ''}</span><span>MAG ${p.magSize}</span><span>ROF ${p.fireRate}</span>`;
     }
     case 'secondary': {
       const s = (part as SecondaryWeaponDef).profile;
-      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}`;
+      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻 ${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}`;
     }
     case 'paint':
       return '';

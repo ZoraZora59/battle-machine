@@ -91,6 +91,10 @@ export class EmblemEditorView {
   private readonly deleteBtn: HTMLButtonElement;
   private readonly libListEl: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly equipBtn: HTMLButtonElement;
+  private readonly saveBtn: HTMLButtonElement;
+  private equipFlashTimer: number | null = null;
+  private saveFlashTimer: number | null = null;
 
   constructor(
     renderer: CanvasRendererLike,
@@ -255,6 +259,8 @@ export class EmblemEditorView {
     this.deleteBtn = root.querySelector('[data-del]')!;
     this.libListEl = root.querySelector('[data-lib-list]')!;
     this.muteBtn = root.querySelector('[data-mute]')!;
+    this.equipBtn = root.querySelector('[data-equip]')!;
+    this.saveBtn = root.querySelector('[data-save]')!;
 
     this.bindEvents();
     this.syncControls();
@@ -281,13 +287,14 @@ export class EmblemEditorView {
       this.draft.code = this.codeInput.value.slice(0, 4).toUpperCase();
     });
 
-    root.querySelector('[data-equip]')!.addEventListener('click', () => {
+    this.equipBtn.addEventListener('click', () => {
       const saved = this.ensureCustomIdForSave();
       this.save = this.callbacks.onEquipToVehicle(cloneEmblem(saved));
       this.targetVehicle = { ...this.targetVehicle, emblem: cloneEmblem(saved) };
       this.callbacks.onUiEquip();
       this.syncControls();
       this.renderLibrary();
+      this.flashEquipFeedback();
     });
 
     root.querySelector('[data-dup]')!.addEventListener('click', () => {
@@ -437,12 +444,35 @@ export class EmblemEditorView {
     return this.draft;
   }
 
+  private flashEquipFeedback(): void {
+    if (this.equipFlashTimer !== null) window.clearTimeout(this.equipFlashTimer);
+    this.equipBtn.classList.remove('bm-btn--amber');
+    this.equipBtn.classList.add('bm-btn--olive');
+    this.equipBtn.innerHTML = `${UI_ICONS.emblem()}<span>✓ 已装备</span>`;
+    this.equipFlashTimer = window.setTimeout(() => {
+      this.equipFlashTimer = null;
+      this.equipBtn.classList.remove('bm-btn--olive');
+      this.equipBtn.classList.add('bm-btn--amber');
+      this.equipBtn.innerHTML = `${UI_ICONS.emblem()}<span>装备到战车</span>`;
+    }, 1500);
+  }
+
+  private flashSaveFeedback(): void {
+    if (this.saveFlashTimer !== null) window.clearTimeout(this.saveFlashTimer);
+    this.saveBtn.innerHTML = `${UI_ICONS.save()}<span>✓ 已保存</span>`;
+    this.saveFlashTimer = window.setTimeout(() => {
+      this.saveFlashTimer = null;
+      this.saveBtn.innerHTML = `${UI_ICONS.save()}<span>保存</span>`;
+    }, 1200);
+  }
+
   private saveCurrent(): void {
     const saved = this.ensureCustomIdForSave();
     this.save = this.callbacks.onSaveEmblem(cloneEmblem(saved));
     this.callbacks.onUiEquip();
     this.syncControls();
     this.renderLibrary();
+    this.flashSaveFeedback();
   }
 
   private cellFromEvent(e: PointerEvent): { x: number; y: number } | null {

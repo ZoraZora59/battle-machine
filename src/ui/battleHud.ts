@@ -291,7 +291,6 @@ export class BattleHudView {
           </div>
         </div>
 
-        <div class="hud-go-arrow" data-go-arrow hidden>GO &gt;&gt;&gt;</div>
         <div class="hud-countdown" data-countdown hidden></div>
 
         <div class="hud-bottom">
@@ -495,9 +494,6 @@ export class BattleHudView {
           doorBadge.hidden = true;
         }
       }
-
-      const goArrow = this.hudRoot.querySelector<HTMLElement>('[data-go-arrow]');
-      if (goArrow) goArrow.hidden = !snapshot.advanceArrowVisible;
     } else {
       const p2 = snapshot.entities.find((e) => e.team === 'p2');
       const timerEl = this.hudRoot.querySelector<HTMLElement>('[data-timer]');

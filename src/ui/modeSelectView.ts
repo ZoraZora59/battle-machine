@@ -425,8 +425,8 @@ export class ModeSelectView {
       if (!ctx) return;
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(84, Math.round(rect.width || 112));
-      const h = Math.max(48, Math.round(rect.height || 64));
+      const w = Math.max(96, Math.round(rect.width || 132));
+      const h = Math.max(58, Math.round(rect.height || 76));
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
@@ -434,7 +434,8 @@ export class ModeSelectView {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this.renderer.renderVehiclePreview(ctx, bp, w, h, {
-        scale: Math.min(w / 145, h / 90),
+        y: h * 0.78,
+        scale: Math.min(w / 205, h / 124),
         facing,
         timeSec: this.elapsedSec,
         showGrid: false,
