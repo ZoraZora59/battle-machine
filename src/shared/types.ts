@@ -3,35 +3,50 @@ export const LOGICAL_HEIGHT = 720;
 export const DEFAULT_GROUND_Y = 604;
 export const EMBLEM_GRID_SIZE = 16;
 export const EMBLEM_PIXEL_COUNT = EMBLEM_GRID_SIZE * EMBLEM_GRID_SIZE;
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 export type PartSlot = 'hull' | 'chassis' | 'primary' | 'secondary' | 'paint' | 'pilot';
 
-export type HullId = 'hull_scout' | 'hull_bastion' | 'hull_spike' | 'hull_dome';
+export type HullId =
+  | 'hull_scout'
+  | 'hull_bastion'
+  | 'hull_spike'
+  | 'hull_dome'
+  | 'hull_titan'
+  | 'hull_viper';
 export type ChassisId =
   | 'chassis_saw_wheel'
   | 'chassis_twin_tread'
   | 'chassis_quad_leg'
-  | 'chassis_hover_jet';
+  | 'chassis_hover_jet'
+  | 'chassis_mag_track'
+  | 'chassis_omni_wheel';
 export type PrimaryWeaponId =
   | 'primary_howitzer'
   | 'primary_twin_mg'
   | 'primary_railgun'
   | 'primary_mortar'
-  | 'primary_plasma';
+  | 'primary_plasma'
+  | 'primary_shotgun'
+  | 'primary_missile';
 export type SecondaryWeaponId =
   | 'secondary_chainsaw'
   | 'secondary_flipper'
   | 'secondary_drill'
   | 'secondary_flamer'
-  | 'secondary_hook';
+  | 'secondary_hook'
+  | 'secondary_emp'
+  | 'secondary_turret';
 export type PaintId =
   | 'paint_olive_steel'
   | 'paint_gunmetal'
   | 'paint_hazard_amber'
   | 'paint_crimson_rust'
-  | 'paint_cobalt_storm';
-export type PilotId = 'pilot_maya' | 'pilot_knox' | 'pilot_rin';
+  | 'paint_cobalt_storm'
+  | 'paint_arctic_camo'
+  | 'paint_gold_champion'
+  | 'paint_neon_cyber';
+export type PilotId = 'pilot_maya' | 'pilot_knox' | 'pilot_rin' | 'pilot_vance' | 'pilot_nova';
 
 export type PartId =
   | HullId
@@ -41,11 +56,16 @@ export type PartId =
   | PaintId
   | PilotId;
 
-export type PveStageId = 'ruins' | 'foundry' | 'fortress';
-export type PvpArenaId = 'iron_pit' | 'gear_furnace' | 'mech_dock';
-export type BossId = 'iron_jaw' | 'furnace_arbiter' | 'dome_overlord';
+export type PveStageId = 'ruins' | 'foundry' | 'fortress' | 'glacier' | 'orbital';
+export type PvpArenaId = 'iron_pit' | 'gear_furnace' | 'mech_dock' | 'frost_rig' | 'sky_deck';
+export type BossId =
+  | 'iron_jaw'
+  | 'furnace_arbiter'
+  | 'dome_overlord'
+  | 'frost_colossus'
+  | 'omega_titan';
 
-export type GameMode = 'pve' | 'pvp';
+export type GameMode = 'pve' | 'pvp' | 'endless' | 'boss_rush' | 'tutorial' | 'test_range';
 export type AiDifficulty = 'rookie' | 'easy' | 'normal' | 'hard' | 'nightmare';
 export type TeamSide = 'player' | 'enemy' | 'p2' | 'boss';
 
@@ -56,6 +76,7 @@ export type ScreenRoute =
   | 'emblem'
   | 'stage_select'
   | 'arena_select'
+  | 'arcade_hub'
   | 'battle'
   | 'result';
 
@@ -70,13 +91,16 @@ export type GamePhase =
   | 'paused'
   | 'victory'
   | 'defeat'
-  | 'draw';
+  | 'draw'
+  | 'chip_draft'
+  | 'wave_clear';
 
 export type UnlockCondition =
   | { type: 'default' }
   | { type: 'scrap'; cost: number }
   | { type: 'stage'; stageId: PveStageId; scrapCost?: number }
-  | { type: 'pvpWins'; wins: number; scrapCost?: number };
+  | { type: 'pvpWins'; wins: number; scrapCost?: number }
+  | { type: 'achievement'; achievementId: string; label?: string; scrapCost?: number };
 
 export interface PartStatModifiers {
   hp?: number;
@@ -142,9 +166,15 @@ export type ProjectileKind =
   | 'boss_orb'
   | 'boss_missile'
   | 'hook'
-  | 'saw_wave';
+  | 'saw_wave'
+  | 'pellet'
+  | 'missile'
+  | 'cryo_orb'
+  | 'turret_bullet'
+  | 'emp_wave'
+  | 'orbital_beam';
 
-export type MeleeBehaviorKind = 'saw' | 'flipper' | 'drill' | 'flamer' | 'hook';
+export type MeleeBehaviorKind = 'saw' | 'flipper' | 'drill' | 'flamer' | 'hook' | 'emp' | 'turret';
 
 export interface HullProfile {
   bodyWidth: number;
@@ -248,6 +278,26 @@ export interface PilotDef extends PartDefBase<PilotId, 'pilot'> {
   goggleColor: string;
   accentColor: string;
   trait: string;
+  overdriveName: string;
+  overdriveColor: string;
+  overdriveChip: string;
+}
+
+export type PilotOverdriveEffectKey =
+  | 'rapid_barrage'
+  | 'iron_aegis'
+  | 'phantom_blade'
+  | 'cryo_nova'
+  | 'orbital_barrage';
+
+export interface PilotOverdriveMeta {
+  pilotId: PilotId;
+  name: string;
+  nameEn: string;
+  chip: string;
+  color: string;
+  durationMs: number;
+  effectKey: PilotOverdriveEffectKey;
 }
 
 export type PartDef =
@@ -367,6 +417,8 @@ export interface InputState {
   shield: boolean;
   interact: boolean;
   pause: boolean;
+  dash?: boolean;
+  overdrive?: boolean;
 }
 
 export interface PlatformMotion {
@@ -385,7 +437,18 @@ export interface PlatformDef {
   width: number;
   height: number;
   oneWay?: boolean;
-  kind?: 'steel' | 'bridge' | 'crate_stack' | 'grate' | 'ramp' | 'elevator' | 'conveyor' | 'scaffold';
+  kind?:
+    | 'steel'
+    | 'bridge'
+    | 'crate_stack'
+    | 'grate'
+    | 'ramp'
+    | 'elevator'
+    | 'conveyor'
+    | 'scaffold'
+    | 'ice_deck';
+  /** Surface friction factor (< 1 for ice decks, default 1). */
+  friction?: number;
   motion?: PlatformMotion;
   /** Surface belt velocity in px/s (positive = right, negative = left). */
   conveyorSpeed?: number;
@@ -457,7 +520,13 @@ export interface StagePropSnapshot {
   dropGuaranteed?: PickupKind;
 }
 
-export type HazardKind = 'saw_pit' | 'lava_vent' | 'steam_jet' | 'electric_floor';
+export type HazardKind =
+  | 'saw_pit'
+  | 'lava_vent'
+  | 'steam_jet'
+  | 'electric_floor'
+  | 'cryo_vent'
+  | 'updraft_vent';
 
 export interface HazardDef {
   id: string;
@@ -479,7 +548,11 @@ export type EnemyArchetype =
   | 'mortar_buggy'
   | 'shield_bruiser'
   | 'flamer_walker'
-  | 'plasma_drone';
+  | 'plasma_drone'
+  | 'sniper_mech'
+  | 'cryo_bomber';
+
+export type EnemyEliteKind = 'armored' | 'berserk' | 'volatile';
 
 export interface EnemySpawnDef {
   enemyType: EnemyArchetype;
@@ -488,6 +561,7 @@ export interface EnemySpawnDef {
   delayMs?: number;
   hpScale?: number;
   damageScale?: number;
+  eliteKind?: EnemyEliteKind;
 }
 
 export interface CrateSpawnDef {
@@ -622,6 +696,126 @@ export interface PvpModeRules {
   secretDoorEnabled: false;
 }
 
+export type SynergyTag = 'heavy' | 'pyro' | 'volt' | 'shred' | 'aerial' | 'siege';
+
+export interface ActiveSynergySnapshot {
+  id: SynergyTag;
+  name: string;
+  nameEn: string;
+  count: number;
+  tier: 0 | 1 | 2;
+  maxTierCount: number;
+  color: string;
+  icon: string;
+  tier1Chip: string;
+  tier2Chip: string;
+  activeChip: string;
+}
+
+export type ChipRarity = 'common' | 'rare' | 'epic';
+
+export interface TacticalChipDef {
+  id: string;
+  name: string;
+  nameEn: string;
+  rarity: ChipRarity;
+  tag: string;
+  chip: string;
+  color: string;
+  icon: string;
+  stackable?: boolean;
+  maxStacks?: number;
+  effectKey: string;
+  value: number;
+  secondaryValue?: number;
+}
+
+export interface ActiveChipSnapshot {
+  id: string;
+  name: string;
+  rarity: ChipRarity;
+  chip: string;
+  color: string;
+  icon: string;
+  stacks: number;
+}
+
+export interface ChipDraftSnapshot {
+  choices: TacticalChipDef[];
+  rerollsLeft: number;
+  roundLabel: string;
+}
+
+export type DailyMutatorId =
+  | 'low_gravity'
+  | 'glass_cannon'
+  | 'vampiric_armor'
+  | 'turbo_reload'
+  | 'cryo_storm'
+  | 'elite_surge';
+
+export interface DailyMutatorDef {
+  id: DailyMutatorId;
+  name: string;
+  nameEn: string;
+  chip: string;
+  color: string;
+  icon: string;
+}
+
+export interface DailyChallengeSpec {
+  dateKey: string;
+  seed: number;
+  mutators: [DailyMutatorId, DailyMutatorId];
+  arenaTheme: PveStageId;
+  rewardScrap: number;
+}
+
+export interface TutorialStepSnapshot {
+  stepIndex: number;
+  totalSteps: number;
+  id: string;
+  title: string;
+  keyHint: string;
+  progress: number;
+  completed: boolean;
+  canSkip: boolean;
+}
+
+export interface TestRangeMetricsSnapshot {
+  currentDps: number;
+  peakDps: number;
+  totalDamage: number;
+  lastHitDamage: number;
+  shotsFired: number;
+  hitsLanded: number;
+  accuracyPct: number;
+  activeDummyCount: number;
+  elapsedSec: number;
+}
+
+export type ComboRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SS';
+
+export type BossRushGrade = 'S+' | 'S' | 'A' | 'B' | 'C';
+
+export interface DeployableSnapshot {
+  id: string;
+  ownerId: string;
+  team: TeamSide;
+  kind: 'turret';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  aimAngle: number;
+  muzzleFlash: number;
+  lifeRatio: number;
+  alive: boolean;
+  levelTier: number;
+}
+
 export interface GameConfig {
   mode: GameMode;
   playerBlueprint: VehicleBlueprint;
@@ -635,6 +829,9 @@ export interface GameConfig {
   skipCountdown?: boolean;
   sandboxMode?: boolean;
   seed?: number;
+  enableChipDraft?: boolean;
+  dailyMutators?: DailyMutatorId[];
+  dailyDateKey?: string;
 }
 
 export interface EntityStatusFlags {
@@ -651,6 +848,8 @@ export interface EntityStatusFlags {
   grounded: boolean;
   dashing: boolean;
   meleeActive: boolean;
+  overdriving?: boolean;
+  chilled?: boolean;
 }
 
 export interface EntitySnapshot {
@@ -695,6 +894,17 @@ export interface EntitySnapshot {
   landingSquash?: number;
   shieldParryFlash?: number;
   comboCount?: number;
+  overdriveGauge?: number;
+  overdriveActiveMs?: number;
+  dashCooldownProgress?: number;
+  dashTimerMs?: number;
+  eliteKind?: EnemyEliteKind;
+  cryoSlowTimerMs?: number;
+  sniperLockProgress?: number;
+  sniperTargetX?: number;
+  sniperTargetY?: number;
+  activeSynergies?: ActiveSynergySnapshot[];
+  turretOwnerId?: string;
   flags: EntityStatusFlags;
 }
 
@@ -836,7 +1046,13 @@ export type VfxEventType =
   | 'lightning'
   | 'shockwave'
   | 'boost'
-  | 'rubble';
+  | 'rubble'
+  | 'emp_ring'
+  | 'cryo_burst'
+  | 'afterimage'
+  | 'overdrive_burst'
+  | 'sniper_line'
+  | 'orbital_strike';
 
 export interface VfxEvent {
   id: number;
@@ -860,11 +1076,23 @@ export type AudioEventType =
   | 'fire_rail'
   | 'fire_mortar'
   | 'fire_plasma'
+  | 'fire_shotgun'
+  | 'fire_missile'
   | 'melee_saw'
   | 'melee_flip'
   | 'melee_drill'
   | 'melee_flame'
   | 'melee_hook'
+  | 'melee_emp'
+  | 'turret_deploy'
+  | 'dash_boost'
+  | 'overdrive_activate'
+  | 'chip_pick'
+  | 'combo_up'
+  | 'sniper_lock'
+  | 'cryo_hit'
+  | 'achievement_unlock'
+  | 'level_up'
   | 'hit_armor'
   | 'hit_crit'
   | 'explosion_sm'
@@ -918,6 +1146,10 @@ export interface MatchStats {
   p2FlippedOpponents?: number;
   perfectParries?: number;
   isNewBestTime?: boolean;
+  overdrivesUsed?: number;
+  elitesKilled?: number;
+  chipsPicked?: number;
+  waveReached?: number;
 }
 
 export interface ActiveModeRulesSnapshot {
@@ -989,6 +1221,16 @@ export interface GameSnapshot {
   endReason: MatchEndReason;
   stats: MatchStats;
   rules: ActiveModeRulesSnapshot;
+  chipDraft?: ChipDraftSnapshot | null;
+  activeChips?: ActiveChipSnapshot[];
+  waveNumber?: number;
+  bossRushIndex?: number;
+  bossRushTotal?: number;
+  tutorialStep?: TutorialStepSnapshot | null;
+  testRangeMetrics?: TestRangeMetricsSnapshot | null;
+  dailyMutators?: DailyMutatorId[];
+  comboRank?: ComboRank;
+  deployables?: DeployableSnapshot[];
 }
 
 export interface PvpRecord {
@@ -997,6 +1239,141 @@ export interface PvpRecord {
   draws: number;
   winStreak: number;
   bestStreak: number;
+}
+
+export interface CareerStats {
+  totalKills: number;
+  totalBossKills: number;
+  totalDamageDealt: number;
+  totalMatchesPlayed: number;
+  totalPveClears: number;
+  totalPvpWins: number;
+  totalCratesBroken: number;
+  totalSecretDoorsUsed: number;
+  totalOverdrivesUsed: number;
+  totalPerfectParries: number;
+  totalFlips: number;
+  totalElitesKilled: number;
+  totalChipsPicked: number;
+  maxComboEver: number;
+  totalScrapEarned: number;
+}
+
+export type ContractMetric =
+  | 'kills'
+  | 'boss_kills'
+  | 'damage'
+  | 'pve_clears'
+  | 'pvp_wins'
+  | 'crates'
+  | 'secret_doors'
+  | 'overdrives'
+  | 'parries'
+  | 'flips'
+  | 'elites'
+  | 'combo'
+  | 'endless_wave'
+  | 'boss_rush_clear'
+  | 'daily_clear';
+
+export interface ContractTemplateDef {
+  id: string;
+  title: string;
+  chip: string;
+  metric: ContractMetric;
+  target: number;
+  rewardScrap: number;
+  rewardXp: number;
+  icon: string;
+}
+
+export interface ContractProgress {
+  id: string;
+  templateId: string;
+  title: string;
+  chip: string;
+  metric: ContractMetric;
+  current: number;
+  target: number;
+  rewardScrap: number;
+  rewardXp: number;
+  icon: string;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export type AchievementCategory = 'combat' | 'campaign' | 'arena' | 'mastery';
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  chip: string;
+  category: AchievementCategory;
+  icon: string;
+  rewardScrap: number;
+  rewardXp: number;
+  target: number;
+  getProgress: (save: SaveData) => number;
+}
+
+export interface PilotRankTier {
+  tier: number;
+  minLevel: number;
+  title: string;
+  titleEn: string;
+  color: string;
+  badge: string;
+}
+
+export interface PilotLevelInfo {
+  level: number;
+  xp: number;
+  currentLevelXp: number;
+  nextLevelXp: number;
+  progress: number;
+  rank: PilotRankTier;
+}
+
+export interface ProgressionReport {
+  mode: GameMode;
+  won: boolean;
+  stageId?: PveStageId;
+  arenaId?: PvpArenaId;
+  durationSec: number;
+  damageDealt: number;
+  enemiesDestroyed: number;
+  bossDefeated: boolean;
+  bossKills?: number;
+  cratesBroken: number;
+  usedSecretDoor: boolean;
+  maxCombo: number;
+  perfectParries?: number;
+  flippedOpponents?: number;
+  overdrivesUsed?: number;
+  elitesKilled?: number;
+  chipsPicked?: number;
+  waveReached?: number;
+  score?: number;
+  grade?: BossRushGrade;
+  dailyDateKey?: string;
+  scrapEarned?: number;
+}
+
+export interface ProgressionRewardResult {
+  xpGained: number;
+  scrapBonus: number;
+  previousLevel: number;
+  newLevel: number;
+  leveledUp: boolean;
+  newlyUnlockedAchievementIds: string[];
+  completedContractIds: string[];
+  save: SaveData;
+}
+
+export interface UserPreferences {
+  screenShake: boolean;
+  reducedFlash: boolean;
+  showDpsMeter: boolean;
 }
 
 export interface SaveData {
@@ -1021,6 +1398,21 @@ export interface SaveData {
   sfxVolume: number;
   aiDifficulty: AiDifficulty;
   lastUpdatedAt: number;
+  tutorialCompleted: boolean;
+  pilotXp: number;
+  pilotLevel: number;
+  unlockedAchievementIds: string[];
+  claimedAchievementIds: string[];
+  activeContracts: ContractProgress[];
+  completedContractCount: number;
+  endlessBestWave: number;
+  endlessBestScore: number;
+  bossRushBestTime?: number;
+  bossRushBestGrade?: BossRushGrade;
+  dailyCompletedDates: string[];
+  dailyBestScores: Record<string, number>;
+  careerStats: CareerStats;
+  preferences: UserPreferences;
 }
 
 export function createNeutralInput(): InputState {
@@ -1036,5 +1428,7 @@ export function createNeutralInput(): InputState {
     shield: false,
     interact: false,
     pause: false,
+    dash: false,
+    overdrive: false,
   };
 }

@@ -14,11 +14,16 @@ import {
 } from '@shared/index';
 
 describe('Cross-module wiring integration', () => {
-  it('verifies all referenced background art files exist in public/assets/art', () => {
+  it('verifies all 11 referenced background art files exist in public/assets/art and 5 PVP arena arts are unique', () => {
     const publicDir = resolve(process.cwd(), 'public');
+    expect(PVE_STAGES).toHaveLength(5);
+    expect(PVP_ARENAS).toHaveLength(5);
+
     const urls = new Set<string>(['/assets/art/title-bg.png']);
     for (const stage of PVE_STAGES) urls.add(stage.bgArt);
     for (const arena of PVP_ARENAS) urls.add(arena.bgArt);
+
+    expect(urls.size).toBe(11);
 
     for (const url of urls) {
       const diskPath = resolve(publicDir, url.replace(/^\/+/, ''));
@@ -26,6 +31,7 @@ describe('Cross-module wiring integration', () => {
     }
 
     const pvpBgUrls = new Set(PVP_ARENAS.map((a) => a.bgArt));
+    expect(pvpBgUrls.size).toBe(5);
     expect(pvpBgUrls.size).toBe(PVP_ARENAS.length);
   });
 

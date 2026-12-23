@@ -7,15 +7,18 @@ import {
   STAT_BAR_META,
   cloneBlueprint,
   compareCombatStats,
+  computeBuildSynergies,
   computeCombatStats,
   createZeroUpgrades,
   getBlueprintPartIdForSlot,
   getLockedPartsInBlueprint,
   getNextUpgradeCost,
+  getPartSynergyTags,
   getPartUnlockCost,
   getPartUnlockHint,
   getPresetDefaultPvpUpgrades,
   getPveLevelsForBlueprint,
+  getSynergyDef,
   getUpgradeTrack,
   isBlueprintUnlocked,
   isPartUnlockedByContext,
@@ -42,7 +45,7 @@ import {
   type VehicleUpgradeLevels,
 } from '@shared/index';
 import { bindImeSafeEnter } from './dialog';
-import { UI_ICONS, escapeHtml, partSlotIcon } from './icons';
+import { UI_ICONS, escapeHtml, partSlotIcon, resolveMetaIcon } from './icons';
 
 const SLOT_TABS: ReadonlyArray<{ slot: PartSlot; label: string }> = [
   { slot: 'hull', label: '车体' },
@@ -59,6 +62,8 @@ const PRIMARY_AUDIO_MAP: Record<PrimaryWeaponId, AudioEventType> = {
   primary_railgun: 'fire_rail',
   primary_mortar: 'fire_mortar',
   primary_plasma: 'fire_plasma',
+  primary_shotgun: 'fire_shotgun',
+  primary_missile: 'fire_missile',
 };
 
 const SECONDARY_AUDIO_MAP: Record<SecondaryWeaponId, AudioEventType> = {
@@ -67,11 +72,14 @@ const SECONDARY_AUDIO_MAP: Record<SecondaryWeaponId, AudioEventType> = {
   secondary_drill: 'melee_drill',
   secondary_flamer: 'melee_flame',
   secondary_hook: 'melee_hook',
+  secondary_emp: 'melee_emp',
+  secondary_turret: 'turret_deploy',
 };
 
 export interface GarageCallbacks {
   onBack: () => void;
   onOpenEmblem: (blueprint: VehicleBlueprint) => void;
+  onTestRange?: (draft: VehicleBlueprint, effective: VehicleBlueprint) => void;
   onDeploy: () => void;
   onSaveBlueprint: (blueprint: VehicleBlueprint) => SaveData;
   onDuplicateBlueprint: (id: string) => { bp: VehicleBlueprint | null; save: SaveData };
@@ -146,7 +154,7 @@ function partMetricChips(part: PartDef): string {
     }
     case 'secondary': {
       const s = (part as SecondaryWeaponDef).profile;
-      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻 ${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}${s.burnDps > 0 ? `<span>灼 ${s.burnDps}</span>` : ''}`;
+      return `<span>DMG ${s.damage}</span><span>RNG ${s.range}</span>${s.flipForce >= 400 ? `<span>掀翻 ${s.flipForce}</span>` : ''}${s.sawDps > 0 ? `<span>DPS ${s.sawDps}</span>` : ''}${s.burnDps > 0 ? `<span>灼 ${s.burnDps}</span>` : ''}${s.meleeKind === 'emp' ? '<span>消弹/麻痹</span>' : ''}${s.meleeKind === 'turret' ? '<span>自动哨戒</span>' : ''}`;
     }
     case 'paint':
       return '';
@@ -203,6 +211,7 @@ export class GarageView {
   private readonly pvpResetBtn: HTMLButtonElement;
   private readonly tabPanel: HTMLElement;
   private readonly statsEl: HTMLElement;
+  private readonly synergyBarEl: HTMLElement;
   private readonly stageTagEl: HTMLElement;
   private readonly deployBtnLabelEl: HTMLElement;
 
@@ -273,12 +282,13 @@ export class GarageView {
         </section>
 
         <section class="steel-panel garage-stage" aria-label="实时战车预览">
+          <div class="synergy-strip" data-synergy-bar aria-label="激活羁绊"></div>
           <div class="garage-canvas-wrap">
             <canvas data-preview-canvas aria-label="战车实时动态预览"></canvas>
             <span class="bm-badge bm-badge--amber garage-stage__tag" data-stage-tag></span>
           </div>
           <div class="garage-stage__actions">
-            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
               <button type="button" class="bm-btn bm-btn--orange bm-btn--sm" data-demo-fire>
                 ${UI_ICONS.fire()}
                 <span>试射</span>
@@ -291,11 +301,21 @@ export class GarageView {
                 ${UI_ICONS.flip()}
                 <span>转向</span>
               </button>
+              <button type="button" class="bm-btn bm-btn--sm" data-random-build>
+                ${UI_ICONS.dice()}
+                <span>随机配装</span>
+              </button>
             </div>
-            <button type="button" class="bm-btn bm-btn--cyan bm-btn--sm" data-open-emblem>
-              ${UI_ICONS.emblem()}
-              <span>徽章</span>
-            </button>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              <button type="button" class="bm-btn bm-btn--olive bm-btn--sm" data-test-range>
+                ${UI_ICONS.target()}
+                <span>试驾靶场</span>
+              </button>
+              <button type="button" class="bm-btn bm-btn--cyan bm-btn--sm" data-open-emblem>
+                ${UI_ICONS.emblem()}
+                <span>徽章</span>
+              </button>
+            </div>
           </div>
         </section>
 
@@ -334,6 +354,7 @@ export class GarageView {
     this.pvpResetBtn = root.querySelector('[data-pvp-reset]')!;
     this.tabPanel = root.querySelector('#garage-panel')!;
     this.statsEl = root.querySelector('[data-stats]')!;
+    this.synergyBarEl = root.querySelector('[data-synergy-bar]')!;
     this.stageTagEl = root.querySelector('[data-stage-tag]')!;
     this.deployBtnLabelEl = root.querySelector('[data-deploy-label]')!;
 
@@ -344,6 +365,7 @@ export class GarageView {
     this.renderUpgradeDeck();
     this.renderPartGrid();
     this.renderStats();
+    this.renderSynergies();
   }
 
   private bindEvents(): void {
@@ -470,6 +492,15 @@ export class GarageView {
       this.facing = this.facing === 1 ? -1 : 1;
       this.callbacks.onUiClick();
     });
+    root.querySelector('[data-random-build]')!.addEventListener('click', () => {
+      this.randomizeBuild();
+    });
+    root.querySelector('[data-test-range]')!.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      const draftCopy = cloneBlueprint(this.draft);
+      const effective = this.getEffectiveBlueprint(draftCopy);
+      this.callbacks.onTestRange?.(draftCopy, effective);
+    });
 
     this.canvas.addEventListener('pointermove', (e) => {
       const rect = this.canvas.getBoundingClientRect();
@@ -583,6 +614,7 @@ export class GarageView {
     this.renderUpgradeDeck();
     this.renderPartGrid();
     this.renderStats();
+    this.renderSynergies();
   }
 
   private getCurrentPvpLevels(bp: VehicleBlueprint = this.draft): VehicleUpgradeLevels {
@@ -678,6 +710,88 @@ export class GarageView {
     this.renderUpgradeDeck();
     this.renderPartGrid();
     this.renderStats();
+    this.renderSynergies();
+  }
+
+  getDraft(): VehicleBlueprint {
+    return cloneBlueprint(this.draft);
+  }
+
+  restoreDraft(bp: VehicleBlueprint): void {
+    this.draft = cloneBlueprint(bp);
+    this.originalPresetName = this.draft.isPreset ? this.draft.name : '';
+    this.hoverBlueprint = null;
+    this.hoverUpgradePreview = null;
+    this.refreshAllUpgradeUi();
+  }
+
+  private randomizeBuild(): void {
+    const pickRandom = <T extends PartDef>(slot: PartSlot, fallback: T): T => {
+      const pool = PARTS_BY_SLOT[slot].filter((p) => this.isUnlocked(p)) as T[];
+      if (pool.length === 0) return fallback;
+      return pool[Math.floor(Math.random() * pool.length)]!;
+    };
+    let next = cloneBlueprint(this.draft);
+    next = applyPartToBlueprint(next, pickRandom('hull', PARTS_BY_SLOT.hull[0]!));
+    next = applyPartToBlueprint(next, pickRandom('chassis', PARTS_BY_SLOT.chassis[0]!));
+    next = applyPartToBlueprint(next, pickRandom('primary', PARTS_BY_SLOT.primary[0]!));
+    next = applyPartToBlueprint(next, pickRandom('secondary', PARTS_BY_SLOT.secondary[0]!));
+    next = applyPartToBlueprint(next, pickRandom('paint', PARTS_BY_SLOT.paint[0]!));
+    next = applyPartToBlueprint(next, pickRandom('pilot', PARTS_BY_SLOT.pilot[0]!));
+    this.draft = next;
+    this.hoverBlueprint = null;
+    this.hoverUpgradePreview = null;
+    if (this.draft.isPreset) {
+      this.cloneDraftFromPreset(this.bpNameInput.value.trim() || this.draft.name);
+    }
+    this.save = this.callbacks.onSaveBlueprint(cloneBlueprint(this.draft));
+    this.callbacks.onUiEquip();
+    this.triggerFireDemo();
+    this.refreshAllUpgradeUi();
+  }
+
+  private renderSynergies(): void {
+    const baseReport = computeBuildSynergies(this.draft);
+    const previewBp = this.hoverBlueprint ?? this.draft;
+    const previewReport = computeBuildSynergies(previewBp);
+    const baseMap = new Map(baseReport.all.map((s) => [s.id, s]));
+
+    const visible = previewReport.all.filter((s) => {
+      const base = baseMap.get(s.id);
+      return s.count > 0 || (base && base.count > 0);
+    });
+
+    if (visible.length === 0) {
+      this.synergyBarEl.innerHTML = `<span class="synergy-empty">无羁绊</span>`;
+      return;
+    }
+
+    this.synergyBarEl.innerHTML = visible
+      .map((s) => {
+        const base = baseMap.get(s.id);
+        const baseTier = base?.tier ?? 0;
+        const baseCount = base?.count ?? 0;
+        const gained = s.tier > baseTier || (s.count > baseCount && s.tier > 0);
+        const dropped = s.tier < baseTier;
+        const tierCls =
+          s.tier === 2 ? ' synergy-chip--t2' : s.tier === 1 ? ' synergy-chip--t1' : ' synergy-chip--dim';
+        const diffCls = gained ? ' synergy-chip--gain' : dropped ? ' synergy-chip--drop' : '';
+        const countLabel = `${s.count}/${s.tier >= 1 ? 3 : 2}`;
+        const tooltip = s.tier > 0 ? s.activeChip : `2件: ${s.tier1Chip}`;
+        return `
+          <span
+            class="synergy-chip${tierCls}${diffCls}"
+            style="--syn-color:${s.color};"
+            title="${escapeHtml(tooltip)}"
+          >
+            ${resolveMetaIcon(s.icon, 13)}
+            <span class="synergy-chip__name">${escapeHtml(s.name)}</span>
+            <span class="synergy-chip__cnt">${countLabel}</span>
+            ${s.tier > 0 ? `<span class="synergy-chip__eff">${escapeHtml(s.activeChip)}</span>` : ''}
+          </span>
+        `;
+      })
+      .join('');
   }
 
   private renderUpgradeDeck(): void {
@@ -941,6 +1055,7 @@ export class GarageView {
       clearedStageIds: this.save.clearedStageIds,
       pvpWins: this.save.pvpRecord.wins,
       sandboxAllUnlocked: this.save.sandboxAllUnlocked,
+      unlockedAchievementIds: this.save.unlockedAchievementIds,
     });
   }
 
@@ -995,13 +1110,24 @@ export class GarageView {
           ? `<span class="part-card__lv${partLv >= MILESTONE_TIER2_LEVEL ? ' part-card__lv--t2' : partLv >= MILESTONE_TIER1_LEVEL ? ' part-card__lv--t1' : ''}">Lv.${partLv}</span>`
           : '';
 
+      const partTags = getPartSynergyTags(part.id);
+      const synDotsHtml =
+        partTags.length > 0
+          ? `<span class="part-syn-tags">${partTags
+              .map((tagId) => {
+                const def = getSynergyDef(tagId);
+                return `<span class="part-syn-dot" style="color:${def.color};border-color:${def.color};">${escapeHtml(def.name.slice(0, 2))}</span>`;
+              })
+              .join('')}</span>`
+          : '';
+
       card.innerHTML = `
         <div class="part-card__top">
           <span class="part-card__name" style="display:inline-flex;align-items:center;gap:0.35rem;">${leadingIcon}${escapeHtml(part.name)}${partLvBadge}</span>
           <span class="part-card__tag">${escapeHtml(part.tag)}</span>
         </div>
         ${swatchHtml}
-        <div class="part-card__metrics">${partMetricChips(part)}</div>
+        <div class="part-card__metrics">${partMetricChips(part)}${synDotsHtml}</div>
         <div class="part-card__footer">
           <span class="garage-part-en">${escapeHtml(part.nameEn)}</span>
           ${footerHtml}
@@ -1011,18 +1137,22 @@ export class GarageView {
       card.addEventListener('pointerenter', () => {
         this.hoverBlueprint = applyPartToBlueprint(this.draft, part);
         this.renderStats();
+        this.renderSynergies();
       });
       card.addEventListener('pointerleave', () => {
         this.hoverBlueprint = null;
         this.renderStats();
+        this.renderSynergies();
       });
       card.addEventListener('focus', () => {
         this.hoverBlueprint = applyPartToBlueprint(this.draft, part);
         this.renderStats();
+        this.renderSynergies();
       });
       card.addEventListener('blur', () => {
         this.hoverBlueprint = null;
         this.renderStats();
+        this.renderSynergies();
       });
 
       card.addEventListener('click', () => {

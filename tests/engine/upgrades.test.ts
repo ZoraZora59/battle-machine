@@ -27,15 +27,26 @@ import {
   createRng,
   createRuntimeEntity,
   type CombatContext,
+  type RuntimeDeployable,
   type RuntimeProjectile,
 } from '@engine/runtime';
-import { stepEntityPhysics, tryJump } from '@engine/physics';
+import {
+  applyHorizontalMovement,
+  applyKnockback,
+  stepDash,
+  stepEntityPhysics,
+  tryDash,
+  tryJump,
+} from '@engine/physics';
 import {
   applyDamageToEntity,
   stepActiveMelee,
+  stepCryoAndOverdrive,
+  stepDeployables,
   stepEntityTimers,
   stepProjectiles,
   stepShield,
+  triggerDashEffects,
   triggerHardLandingShock,
   tryFirePrimary,
   tryTriggerSecondary,
@@ -78,11 +89,18 @@ function makeContext(
   mode: 'pve' | 'pvp',
   entities: ReturnType<typeof createRuntimeEntity>[],
   seed = 101,
-): { ctx: CombatContext; events: EventQueue; projectiles: RuntimeProjectile[] } {
+): {
+  ctx: CombatContext;
+  events: EventQueue;
+  projectiles: RuntimeProjectile[];
+  deployables: RuntimeDeployable[];
+} {
   const events = new EventQueue();
   const projectiles: RuntimeProjectile[] = [];
+  const deployables: RuntimeDeployable[] = [];
   let projSeq = 1;
   let entSeq = 100;
+  let depSeq = 1;
   const ctx: CombatContext = {
     mode,
     rng: createRng(seed),
@@ -90,6 +108,7 @@ function makeContext(
     entities,
     boss: null,
     projectiles,
+    deployables,
     crates: [],
     props: [],
     secretDoor: null,
@@ -106,9 +125,10 @@ function makeContext(
     hasShieldRule: mode === 'pvp',
     nextEntityId: () => `e_${entSeq++}`,
     nextProjectileId: () => `p_${projSeq++}`,
+    nextDeployableId: () => `dep_${depSeq++}`,
     requestCameraShake: () => {},
   };
-  return { ctx, events, projectiles };
+  return { ctx, events, projectiles, deployables };
 }
 
 function zeroLevels(): VehicleUpgradeLevels {
@@ -141,12 +161,12 @@ function runCombatTicks(
 }
 
 describe('shared upgrade tracks, storage & budgets', () => {
-  it('defines tracks with Lv.3 & Lv.6 milestones for all 18 combat parts', () => {
+  it('defines tracks with Lv.3 & Lv.6 milestones for all 26 combat parts', () => {
     const combatParts = ALL_PARTS.filter(
       (p) => p.slot === 'hull' || p.slot === 'chassis' || p.slot === 'primary' || p.slot === 'secondary',
     );
-    expect(combatParts).toHaveLength(18);
-    expect(Object.keys(PART_UPGRADE_TRACKS)).toHaveLength(18);
+    expect(combatParts).toHaveLength(26);
+    expect(Object.keys(PART_UPGRADE_TRACKS)).toHaveLength(26);
 
     for (const part of combatParts) {
       expect(isUpgradablePartId(part.id)).toBe(true);
@@ -988,5 +1008,667 @@ describe('secondary weapon, hull & chassis milestones', () => {
     expect(sumUpgradePoints(p2.blueprint.upgrades)).toBeLessThanOrEqual(PVP_UPGRADE_POINT_BUDGET);
     expect(p1.reserveAmmo).toBe(0);
     expect(p1.shieldCharges).toBe(3);
+  });
+});
+
+describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
+  it('scales Lv.1..6 combat stats monotonically across all 8 new parts', () => {
+    const verifyScaling = (
+      makeForLevel: (lv: number) => VehicleBlueprint,
+      metric: (s: ReturnType<typeof computeCombatStats>) => number,
+      label: string,
+    ) => {
+      let prev = metric(computeCombatStats(makeForLevel(0)));
+      for (let lv = 1; lv <= MAX_PART_UPGRADE_LEVEL; lv++) {
+        const curr = metric(computeCombatStats(makeForLevel(lv)));
+        expect(curr, `${label} Lv.${lv}`).toBeGreaterThan(prev);
+        prev = curr;
+      }
+    };
+
+    verifyScaling(
+      (lv) => makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', { hull: 0, chassis: 0, primary: lv, secondary: 0 }),
+      (s) => s.primaryDamage,
+      'primary_shotgun',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_missile', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', { hull: 0, chassis: 0, primary: lv, secondary: 0 }),
+      (s) => s.primaryDamage + s.blastRadius,
+      'primary_missile',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_emp', 'chassis_twin_tread', 'hull_scout', { hull: 0, chassis: 0, primary: 0, secondary: lv }),
+      (s) => s.meleeDamage + s.meleeRange,
+      'secondary_emp',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_turret', 'chassis_twin_tread', 'hull_scout', { hull: 0, chassis: 0, primary: 0, secondary: lv }),
+      (s) => s.meleeDamage + s.meleeRange,
+      'secondary_turret',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_titan', { hull: lv, chassis: 0, primary: 0, secondary: 0 }),
+      (s) => s.hp + s.armor,
+      'hull_titan',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_viper', { hull: lv, chassis: 0, primary: 0, secondary: 0 }),
+      (s) => s.hp + s.moveSpeed + s.jumpPower,
+      'hull_viper',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_mag_track', 'hull_scout', { hull: 0, chassis: lv, primary: 0, secondary: 0 }),
+      (s) => s.hp + s.armor + s.moveSpeed,
+      'chassis_mag_track',
+    );
+    verifyScaling(
+      (lv) => makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_omni_wheel', 'hull_scout', { hull: 0, chassis: lv, primary: 0, secondary: 0 }),
+      (s) => s.moveSpeed + s.jumpPower + s.meleeDamage,
+      'chassis_omni_wheel',
+    );
+  });
+
+  it('primary_shotgun Lv.3 fires expanded magnum spread + center slug and Lv.6 ignites & drains shields', () => {
+    const lv0Stats = computeCombatStats(
+      makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+    );
+    const lv3Stats = computeCombatStats(
+      makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 3,
+        secondary: 0,
+      }),
+    );
+    const lv6Stats = computeCombatStats(
+      makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 6,
+        secondary: 0,
+      }),
+    );
+    expect(lv3Stats.burstCount).toBe(lv0Stats.burstCount + 2);
+    expect(lv6Stats.magSize).toBe(lv0Stats.magSize + 2);
+
+    const pLv3 = createRuntimeEntity({
+      id: 'p3',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 3,
+        secondary: 0,
+      }),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c3 = makeContext('pve', [pLv3]);
+    c3.events.beginStep();
+    tryFirePrimary(c3.ctx, pLv3, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c3.projectiles.length).toBe(lv3Stats.burstCount + 1);
+    expect(c3.projectiles.some((p) => p.kind === 'shell')).toBe(true);
+    expect(c3.projectiles.filter((p) => p.kind === 'pellet').length).toBe(lv3Stats.burstCount);
+
+    // Lv.6 dragon breath ignites target and carries shield drain.
+    const pLv6 = createRuntimeEntity({
+      id: 'p6',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 6,
+        secondary: 0,
+      }),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'e1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 320,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c6 = makeContext('pve', [pLv6, foe]);
+    c6.events.beginStep();
+    tryFirePrimary(c6.ctx, pLv6, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c6.projectiles.every((p) => p.isDragonBreath && (p.empShieldDrainMs ?? 0) >= 220)).toBe(true);
+    runCombatTicks(c6.ctx, c6.events, 18);
+    expect(foe.flags.burningTimerMs).toBeGreaterThan(0);
+  });
+
+  it('primary_missile Lv.3 launches 3 homing missiles and Lv.6 burns & drains shields', () => {
+    const pLv0 = createRuntimeEntity({
+      id: 'm0',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_missile', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c0 = makeContext('pve', [pLv0]);
+    tryFirePrimary(c0.ctx, pLv0, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c0.projectiles).toHaveLength(2);
+    expect(c0.projectiles[0]!.homingStrength).toBeCloseTo(3.2, 2);
+
+    const pLv6 = createRuntimeEntity({
+      id: 'm6',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_missile', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 6,
+        secondary: 0,
+      }),
+      x: 200,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'e1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 520,
+      groundY: 420,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c6 = makeContext('pve', [pLv6, foe]);
+    c6.events.beginStep();
+    // Aim horizontally while target sits elevated at y=420 -> missiles steer upward to hit!
+    tryFirePrimary(c6.ctx, pLv6, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(c6.projectiles).toHaveLength(3);
+    expect(c6.projectiles.every((p) => p.kind === 'missile' && (p.homingStrength ?? 0) >= 4.5)).toBe(true);
+    expect(c6.projectiles.every((p) => p.armorShred && p.igniteOnBlast && (p.empShieldDrainMs ?? 0) >= 480)).toBe(true);
+
+    const foeStartHp = foe.hp;
+    runCombatTicks(c6.ctx, c6.events, 45);
+    expect(foe.hp).toBeLessThan(foeStartHp);
+    expect(foe.flags.burningTimerMs).toBeGreaterThan(0);
+  });
+
+  it('secondary_emp Lv.3 erases hostile projectiles with extended stun and Lv.6 shatters shields & chains arcs', () => {
+    const pLv3 = createRuntimeEntity({
+      id: 'e3',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_emp', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 0,
+        secondary: 3,
+      }),
+      x: 300,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe1 = createRuntimeEntity({
+      id: 'f1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 420,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c3 = makeContext('pve', [pLv3, foe1]);
+    c3.projectiles.push({
+      id: 'hostile_shell',
+      ownerId: 'f1',
+      sourceRefId: 'f1',
+      team: 'enemy',
+      ownerTeam: 'enemy',
+      kind: 'shell',
+      x: 360,
+      y: 560,
+      prevX: 370,
+      prevY: 560,
+      vx: -350,
+      vy: 0,
+      radius: 7,
+      angle: Math.PI,
+      damage: 25,
+      blastRadius: 30,
+      color: '#ff9922',
+      ageMs: 0,
+      maxLifeMs: 2000,
+      piercing: false,
+      gravityScale: 0,
+      trail: [],
+      hitIds: new Set(),
+      armorBypass: 0,
+      knockback: 100,
+      pullForce: 0,
+    });
+    c3.events.beginStep();
+    tryTriggerSecondary(c3.ctx, pLv3, { ...createNeutralInput(), fireSecondary: true, aimAngle: 0 });
+    expect(c3.projectiles).toHaveLength(0);
+    expect(foe1.flags.stunnedTimerMs).toBeGreaterThanOrEqual(900);
+
+    // Lv.6 shatters active shield, awards overdrive gauge, and chains lightning to a second nearby foe.
+    const pLv6 = createRuntimeEntity({
+      id: 'e6',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_emp', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 0,
+        secondary: 6,
+      }),
+      x: 300,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const shielded = createRuntimeEntity({
+      id: 'sh1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 470,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    shielded.flags.shielding = true;
+    shielded.shieldActiveTimerMs = 1100;
+    shielded.flags.shieldTimerMs = 1100;
+    shielded.shieldElapsedMs = 400;
+    const neighbor = createRuntimeEntity({
+      id: 'nb1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 610,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const nbHpBefore = neighbor.hp;
+    const c6 = makeContext('pve', [pLv6, shielded, neighbor]);
+    c6.events.beginStep();
+    tryTriggerSecondary(c6.ctx, pLv6, { ...createNeutralInput(), fireSecondary: true, aimAngle: 0 });
+    expect(shielded.flags.shielding).toBe(false);
+    expect(pLv6.overdriveGauge).toBeGreaterThanOrEqual(22);
+    expect(neighbor.hp).toBeLessThan(nbHpBefore);
+  });
+
+  it('secondary_turret Lv.3 deploys up to 2 twin-shot turrets and Lv.6 fires homing missiles & detonates on expiry', () => {
+    const pLv3 = createRuntimeEntity({
+      id: 't3',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_turret', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 0,
+        secondary: 3,
+      }),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'tf1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 420,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c3 = makeContext('pve', [pLv3, foe]);
+    c3.events.beginStep();
+    tryTriggerSecondary(c3.ctx, pLv3, { ...createNeutralInput(), fireSecondary: true, aimAngle: 0 });
+    pLv3.meleeCooldownMs = 0;
+    pLv3.flags.meleeActive = false;
+    tryTriggerSecondary(c3.ctx, pLv3, { ...createNeutralInput(), fireSecondary: true, aimAngle: 0 });
+    expect(c3.deployables).toHaveLength(2);
+    expect(c3.deployables[0]!.maxHp).toBeGreaterThan(110);
+    expect(c3.deployables[0]!.levelTier).toBe(1);
+
+    // Step deployables until twin piercing turret_bullets fire.
+    let sawTwinBullets = false;
+    for (let i = 0; i < 30; i++) {
+      stepDeployables(c3.ctx, FIXED_DT_MS);
+      const bullets = c3.projectiles.filter((p) => p.kind === 'turret_bullet' && p.piercing);
+      if (bullets.length >= 2) {
+        sawTwinBullets = true;
+        break;
+      }
+    }
+    expect(sawTwinBullets).toBe(true);
+
+    // Lv.6 turret fires homing missiles and self-destructs with radial blast on expiry.
+    const pLv6 = createRuntimeEntity({
+      id: 't6',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_turret', 'chassis_twin_tread', 'hull_scout', {
+        hull: 0,
+        chassis: 0,
+        primary: 0,
+        secondary: 6,
+      }),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe2 = createRuntimeEntity({
+      id: 'tf2',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 360,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const c6 = makeContext('pve', [pLv6, foe2]);
+    tryTriggerSecondary(c6.ctx, pLv6, { ...createNeutralInput(), fireSecondary: true, aimAngle: 0 });
+    expect(c6.deployables[0]!.levelTier).toBe(2);
+    c6.deployables[0]!.missileCooldownMs = 0;
+    stepDeployables(c6.ctx, FIXED_DT_MS);
+    expect(c6.projectiles.some((p) => p.kind === 'missile' && p.sourceTurretId === c6.deployables[0]!.id)).toBe(true);
+
+    // Force turret expiry -> detonates and damages nearby foe2.
+    const foe2HpBefore = foe2.hp;
+    c6.deployables[0]!.ageMs = c6.deployables[0]!.maxLifeMs;
+    stepDeployables(c6.ctx, FIXED_DT_MS);
+    expect(c6.deployables).toHaveLength(0);
+    expect(foe2.hp).toBeLessThan(foe2HpBefore);
+  });
+
+  it('hull_titan Lv.3 triggers reaction shield on heavy hits and Lv.6 resists flips, reduces low-HP damage & reflects thorns', () => {
+    const titan = createRuntimeEntity({
+      id: 'tt1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_titan', {
+        hull: 6,
+        chassis: 0,
+        primary: 0,
+        secondary: 0,
+      }),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const attacker = createRuntimeEntity({
+      id: 'att1',
+      team: 'p2',
+      isPlayer: false,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_titan', {
+        hull: 6,
+        chassis: 0,
+        primary: 0,
+        secondary: 0,
+      }),
+      x: 330,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const { ctx } = makeContext('pvp', [titan, attacker]);
+
+    // Heavy hit (>=22) triggers Lv.3 titanShieldMs and Lv.6 non-recursive thorns reflection.
+    const attHpBefore = attacker.hp;
+    const hit1 = applyDamageToEntity(ctx, titan, 40, attacker);
+    expect(titan.titanShieldMs).toBeGreaterThan(0);
+    expect(attacker.hp).toBeLessThan(attHpBefore);
+
+    // Subsequent hit while reaction shield is active deals ~35% less damage.
+    const hit2 = applyDamageToEntity(ctx, titan, 40, attacker);
+    expect(hit2.dealt).toBeLessThan(hit1.dealt);
+
+    // Low HP (<=45%) triggers additional 30% fortress damage reduction.
+    titan.titanShieldMs = 0;
+    titan.hp = Math.floor(titan.maxHp * 0.4);
+    const lowHpHit = applyDamageToEntity(ctx, titan, 40, attacker);
+    expect(lowHpHit.dealt).toBeLessThan(hit1.dealt);
+
+    // Lv.6 Titan resists flip knockback cleanly.
+    applyKnockback(titan, 200, -350, 400, true);
+    expect(titan.flags.flipped).toBe(false);
+  });
+
+  it('hull_viper Lv.3 enhances dash invuln/cooldown & backstab crit and Lv.6 boosts post-dash strike & resets cooldowns on kill', () => {
+    const viper = createRuntimeEntity({
+      id: 'vp1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_viper', {
+        hull: 6,
+        chassis: 0,
+        primary: 0,
+        secondary: 0,
+      }),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'vf1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_bastion'),
+      x: 420,
+      groundY: 600,
+      facing: 1, // same facing -> backstab!
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const { ctx, events } = makeContext('pve', [viper, foe]);
+    const dashed = tryDash(viper, 1, { ...createNeutralInput(), dash: true }, events);
+    expect(dashed).toBe(true);
+    expect(viper.flags.invulnTimerMs).toBeGreaterThanOrEqual(220);
+    expect(viper.dashMaxCooldownMs).toBeLessThan(1800);
+    expect(viper.viperFirstStrikeReady).toBe(true);
+
+    // First strike consumes viperFirstStrikeReady (+40% crit) and backstab (+25%).
+    const dmgFirst = applyDamageToEntity(ctx, foe, 40, viper);
+    expect(viper.viperFirstStrikeReady).toBe(false);
+    foe.facing = -1;
+    const dmgNormal = applyDamageToEntity(ctx, foe, 40, viper);
+    expect(dmgFirst.dealt).toBeGreaterThan(dmgNormal.dealt * 1.4);
+
+    // Kill halves remaining dash & melee cooldowns.
+    viper.dashCooldownMs = 1000;
+    viper.meleeCooldownMs = 600;
+    foe.hp = 5;
+    applyDamageToEntity(ctx, foe, 40, viper);
+    expect(foe.alive).toBe(false);
+    expect(viper.dashCooldownMs).toBe(500);
+    expect(viper.meleeCooldownMs).toBe(300);
+  });
+
+  it('chassis_mag_track Lv.3 ignores ice slip/cryo slow & arcs on dash and Lv.6 builds overdrive & zaps on motion', () => {
+    const icePlat = {
+      id: 'ice',
+      x: 0,
+      y: 600,
+      width: 1280,
+      height: 22,
+      oneWay: true,
+      kind: 'ice_deck' as const,
+      friction: 0.2,
+    };
+    const mag = createRuntimeEntity({
+      id: 'mg1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_mag_track', 'hull_scout', {
+        hull: 0,
+        chassis: 6,
+        primary: 0,
+        secondary: 0,
+      }),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const normal = createRuntimeEntity({
+      id: 'nm1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 240,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'mf1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 310,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const { ctx, events } = makeContext('pve', [mag, normal, foe]);
+
+    // Ice friction immunity: mag_track Lv.3 decelerates much faster on ice than normal tread.
+    mag.standingPlatformIdx = 0;
+    normal.standingPlatformIdx = 0;
+    mag.vx = 240;
+    normal.vx = 240;
+    applyHorizontalMovement(mag, 0, 0.1, true, [icePlat]);
+    applyHorizontalMovement(normal, 0, 0.1, true, [icePlat]);
+    expect(mag.vx).toBeLessThan(normal.vx - 80);
+
+    // Cryo immunity: cryoSlowTimerMs clears immediately on stepCryoAndOverdrive.
+    mag.cryoSlowTimerMs = 2000;
+    stepCryoAndOverdrive(ctx, mag, FIXED_DT_MS);
+    expect(mag.cryoSlowTimerMs).toBe(0);
+    expect(mag.flags.chilled).toBe(false);
+
+    // Dash triggers Lv.3 magnetic arc damage to nearby foe.
+    const foeHpBeforeDash = foe.hp;
+    tryDash(mag, 1, { ...createNeutralInput(), dash: true }, events, (d) => triggerDashEffects(ctx, d));
+    expect(foe.hp).toBeLessThan(foeHpBeforeDash);
+    stepDash(mag, 300, events);
+
+    // Lv.6 mag_flux: moving rapidly builds overdrive gauge & zaps adjacent enemy.
+    const foeHpBeforeFlux = foe.hp;
+    mag.vx = 240;
+    mag.overdriveGauge = 0;
+    mag.magFluxAccumMs = 0;
+    for (let i = 0; i < 45; i++) {
+      stepCryoAndOverdrive(ctx, mag, FIXED_DT_MS);
+    }
+    expect(mag.overdriveGauge).toBeGreaterThan(0);
+    expect(foe.hp).toBeLessThan(foeHpBeforeFlux);
+  });
+
+  it('chassis_omni_wheel Lv.3 boosts drift reversal & landing slam and Lv.6 grants triple jump & extended dash', () => {
+    const omni = createRuntimeEntity({
+      id: 'om1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_omni_wheel', 'hull_scout', {
+        hull: 0,
+        chassis: 6,
+        primary: 0,
+        secondary: 0,
+      }),
+      x: 300,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const omniLv0 = createRuntimeEntity({
+      id: 'om0',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', 'secondary_chainsaw', 'chassis_omni_wheel', 'hull_scout'),
+      x: 300,
+      groundY: 600,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const foe = createRuntimeEntity({
+      id: 'of1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
+      x: 420,
+      groundY: 600,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const { ctx, events } = makeContext('pve', [omni, foe]);
+
+    // Lv.3 drift reversal accelerates significantly faster than Lv.0.
+    omni.vx = 250;
+    omniLv0.vx = 250;
+    applyHorizontalMovement(omni, -1, 0.05, true, []);
+    applyHorizontalMovement(omniLv0, -1, 0.05, true, []);
+    expect(omni.vx).toBeLessThan(omniLv0.vx - 80);
+
+    // Lv.3 hard landing slam damages & stuns nearby foe.
+    const foeHpBefore = foe.hp;
+    triggerHardLandingShock(ctx, omni, 450);
+    expect(foe.hp).toBeLessThan(foeHpBefore);
+    expect(foe.flags.stunnedTimerMs).toBeGreaterThanOrEqual(300);
+
+    // Lv.6 grants 2 air jumps (3 total jumps) and extended 280ms dash.
+    expect(omni.stats.airJumps).toBe(2);
+    expect(tryJump(omni, true, false, true, [], events, 1 / 60)).toBe(true);
+    expect(tryJump(omni, true, false, true, [], events, 1 / 60)).toBe(true);
+    expect(tryJump(omni, true, false, true, [], events, 1 / 60)).toBe(true);
+    expect(tryJump(omni, true, false, true, [], events, 1 / 60)).toBe(false);
+
+    expect(tryDash(omni, 1, { ...createNeutralInput(), dash: true }, events)).toBe(true);
+    expect(omni.dashTimerMs).toBe(280);
   });
 });

@@ -136,6 +136,28 @@ interface LightningFx {
   points: Array<{ x: number; y: number }>;
 }
 
+interface AfterimageFx {
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  life: number;
+  maxLife: number;
+  color: string;
+  angle: number;
+}
+
+interface LaserBeamFx {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  maxLife: number;
+  width: number;
+  color: string;
+  vertical: boolean;
+}
+
 interface FloatingText {
   x: number;
   y: number;
@@ -170,6 +192,8 @@ export class VfxSystem {
   private rings: RingFx[] = [];
   private slashes: SlashFx[] = [];
   private lightning: LightningFx[] = [];
+  private afterimages: AfterimageFx[] = [];
+  private beams: LaserBeamFx[] = [];
   private texts: FloatingText[] = [];
   private scorches: ScorchMark[] = [];
   private seenIds = new Set<number>();
@@ -180,16 +204,33 @@ export class VfxSystem {
   private lastShakeOffset = { x: 0, y: 0 };
   private hitstopTimer = 0;
   private groundY = 604;
+  private reducedFlash = false;
+  private shakeEnabled = true;
+
+  setReducedFlash(enabled: boolean): void {
+    this.reducedFlash = enabled;
+  }
+
+  setScreenShakeEnabled(enabled: boolean): void {
+    this.shakeEnabled = enabled;
+    if (!enabled) {
+      this.shakeMagnitude = 0;
+      this.lastShakeOffset = { x: 0, y: 0 };
+    }
+  }
 
   setGroundY(groundY: number): void {
     this.groundY = groundY;
   }
 
   getShakeMagnitude(): number {
-    return this.shakeMagnitude;
+    return this.shakeEnabled ? this.shakeMagnitude : 0;
   }
 
   getShakeOffset(paused = false): { x: number; y: number } {
+    if (!this.shakeEnabled) {
+      return { x: 0, y: 0 };
+    }
     if (paused) return this.lastShakeOffset;
     if (this.shakeMagnitude <= 0.15) {
       this.lastShakeOffset = { x: 0, y: 0 };
@@ -211,6 +252,7 @@ export class VfxSystem {
   }
 
   addShake(amount: number): void {
+    if (!this.shakeEnabled) return;
     this.shakeMagnitude = Math.min(20, Math.max(this.shakeMagnitude, amount));
   }
 
@@ -224,6 +266,8 @@ export class VfxSystem {
     this.rings.length = 0;
     this.slashes.length = 0;
     this.lightning.length = 0;
+    this.afterimages.length = 0;
+    this.beams.length = 0;
     this.texts.length = 0;
     this.scorches.length = 0;
     this.seenIds.clear();
@@ -363,6 +407,41 @@ export class VfxSystem {
     }
   }
 
+  private pushFloatingText(item: FloatingText): void {
+    if (item.bubble) {
+      const norm = item.text.trim().toUpperCase();
+      for (let i = 0; i < this.texts.length; i++) {
+        const ex = this.texts[i]!;
+        if (!ex.bubble) continue;
+        const dist = Math.hypot(ex.x - item.x, ex.y - item.y);
+        const ageSec = ex.maxLife - ex.life;
+        if (ex.text.trim().toUpperCase() === norm && (dist < 90 || (ageSec < 0.18 && dist < 160))) {
+          ex.life = Math.max(ex.life, item.life);
+          ex.maxLife = Math.max(ex.maxLife, item.maxLife);
+          ex.scale = Math.min(1.55, Math.max(ex.scale, item.scale) * 1.08);
+          ex.x = ex.x * 0.5 + item.x * 0.5;
+          ex.y = Math.min(ex.y, item.y);
+          return;
+        }
+      }
+      // Offset overlapping different-word bubbles upward so both read crisply
+      for (let pass = 0; pass < 3; pass++) {
+        let bumped = false;
+        for (let i = 0; i < this.texts.length; i++) {
+          const ex = this.texts[i]!;
+          if (!ex.bubble) continue;
+          if (Math.hypot(ex.x - item.x, ex.y - item.y) < 70) {
+            item.y -= 42;
+            bumped = true;
+            break;
+          }
+        }
+        if (!bumped) break;
+      }
+    }
+    pushCapped(this.texts, item, MAX_TEXTS);
+  }
+
   private spawnFromEvent(ev: VfxEvent): void {
     const intensity = Math.max(0.4, Math.min(2.4, ev.intensity ?? 1));
     switch (ev.type) {
@@ -381,26 +460,22 @@ export class VfxSystem {
         }
         if ((ev.radius ?? 56) >= 64) {
           const word = (ev.radius ?? 56) >= 92 ? 'BOOM!' : 'BAM!';
-          pushCapped(
-            this.texts,
-            {
-              x: ev.x + (Math.random() - 0.5) * 26,
-              y: ev.y - (ev.radius ?? 56) * 0.65,
-              vx: (Math.random() - 0.5) * 24,
-              vy: -68,
-              text: word,
-              color: '#fff6b8',
-              life: 0.58,
-              maxLife: 0.58,
-              scale: (ev.radius ?? 56) >= 92 ? 1.15 : 0.9,
-              bubble: true,
-              bubbleFill: '#ff6d1f',
-              rot: (Math.random() - 0.5) * 0.28,
-              gravity: 30,
-              crit: false,
-            },
-            MAX_TEXTS,
-          );
+          this.pushFloatingText({
+            x: ev.x + (Math.random() - 0.5) * 26,
+            y: ev.y - (ev.radius ?? 56) * 0.65,
+            vx: (Math.random() - 0.5) * 24,
+            vy: -68,
+            text: word,
+            color: '#fff6b8',
+            life: 0.58,
+            maxLife: 0.58,
+            scale: (ev.radius ?? 56) >= 92 ? 1.15 : 0.9,
+            bubble: true,
+            bubbleFill: '#ff6d1f',
+            rot: (Math.random() - 0.5) * 0.28,
+            gravity: 30,
+            crit: false,
+          });
         }
         break;
       case 'muzzle': {
@@ -635,26 +710,22 @@ export class VfxSystem {
               : upper.includes('GUARD') || upper.includes('BLOCK')
                 ? '#7a8a96'
                 : '#ffbe2e';
-        pushCapped(
-          this.texts,
-          {
-            x: ev.x + (Math.random() - 0.5) * 16,
-            y: ev.y,
-            vx: isComicWord ? (Math.random() - 0.5) * 28 : (Math.random() - 0.5) * 95,
-            vy: isComicWord ? -92 : isCrit ? -168 : -132 - Math.random() * 34,
-            text: ev.text,
-            color: ev.color ?? (isComicWord ? '#fff9d1' : isCrit ? '#ffe04d' : '#fff4c4'),
-            life,
-            maxLife: life,
-            scale: Math.max(0.85, Math.min(1.65, isCrit ? intensity * 1.18 : intensity)),
-            bubble: isComicWord,
-            bubbleFill,
-            rot: isComicWord ? (Math.random() - 0.5) * 0.24 : 0,
-            gravity: isComicWord ? 75 : 340,
-            crit: isCrit,
-          },
-          MAX_TEXTS,
-        );
+        this.pushFloatingText({
+          x: ev.x + (Math.random() - 0.5) * 16,
+          y: ev.y,
+          vx: isComicWord ? (Math.random() - 0.5) * 28 : (Math.random() - 0.5) * 95,
+          vy: isComicWord ? -92 : isCrit ? -168 : -132 - Math.random() * 34,
+          text: ev.text,
+          color: ev.color ?? (isComicWord ? '#fff9d1' : isCrit ? '#ffe04d' : '#fff4c4'),
+          life,
+          maxLife: life,
+          scale: Math.max(0.85, Math.min(1.65, isCrit ? intensity * 1.18 : intensity)),
+          bubble: isComicWord,
+          bubbleFill,
+          rot: isComicWord ? (Math.random() - 0.5) * 0.24 : 0,
+          gravity: isComicWord ? 75 : 340,
+          crit: isCrit,
+        });
         break;
       }
       case 'shield_hit':
@@ -695,26 +766,22 @@ export class VfxSystem {
           this.spawnHexShards(ev.x, ev.y, 4, '#7bf6ff');
         } else if (ev.type === 'shield_break') {
           this.spawnHexShards(ev.x, ev.y, 12, color);
-          pushCapped(
-            this.texts,
-            {
-              x: ev.x,
-              y: ev.y - 34,
-              vx: 0,
-              vy: -88,
-              text: 'BREAK!',
-              color: '#fff8c4',
-              life: 0.72,
-              maxLife: 0.72,
-              scale: 1.12,
-              bubble: true,
-              bubbleFill: '#ff4b36',
-              rot: -0.1,
-              gravity: 60,
-              crit: true,
-            },
-            MAX_TEXTS,
-          );
+          this.pushFloatingText({
+            x: ev.x,
+            y: ev.y - 34,
+            vx: 0,
+            vy: -88,
+            text: 'BREAK!',
+            color: '#fff8c4',
+            life: 0.72,
+            maxLife: 0.72,
+            scale: 1.12,
+            bubble: true,
+            bubbleFill: '#ff4b36',
+            rot: -0.1,
+            gravity: 60,
+            crit: true,
+          });
           this.addShake(7.5);
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
         } else if (ev.type === 'boss_roar') {
@@ -728,26 +795,22 @@ export class VfxSystem {
         break;
       }
       case 'flip': {
-        pushCapped(
-          this.texts,
-          {
-            x: ev.x,
-            y: ev.y - 26,
-            vx: 0,
-            vy: -96,
-            text: ev.text ?? 'FLIP!',
-            color: '#fff8c4',
-            life: 0.74,
-            maxLife: 0.74,
-            scale: 1.15,
-            bubble: true,
-            bubbleFill: '#ff9d24',
-            rot: 0.08,
-            gravity: 60,
-            crit: true,
-          },
-          MAX_TEXTS,
-        );
+        this.pushFloatingText({
+          x: ev.x,
+          y: ev.y - 26,
+          vx: 0,
+          vy: -96,
+          text: ev.text ?? 'FLIP!',
+          color: '#fff8c4',
+          life: 0.74,
+          maxLife: 0.74,
+          scale: 1.15,
+          bubble: true,
+          bubbleFill: '#ff9d24',
+          rot: 0.08,
+          gravity: 60,
+          crit: true,
+        });
         this.addShake(5.2);
         this.spawnExplosion(ev.x, ev.y + 12, 26, '#ffd257', '#fff8d1', 0.45, false);
         break;
@@ -970,6 +1033,215 @@ export class VfxSystem {
           );
         }
         this.addShake(5.5 * intensity);
+        break;
+      }
+      case 'emp_ring': {
+        const endR = ev.radius ?? 175;
+        const col = ev.color ?? '#63f0ff';
+        for (let r = 0; r < 2; r++) {
+          pushCapped(
+            this.rings,
+            {
+              x: ev.x,
+              y: ev.y,
+              startR: 12 + r * 14,
+              endR: endR * (r === 0 ? 1 : 0.72),
+              life: 0.34 + r * 0.1,
+              maxLife: 0.34 + r * 0.1,
+              color: r === 0 ? col : '#ffffff',
+              lineWidth: r === 0 ? 6.5 : 3.2,
+            },
+            MAX_RING_FX,
+          );
+        }
+        // Radial jagged EMP arcs around perimeter
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + Math.random() * 0.35;
+          const x2 = ev.x + Math.cos(a) * endR * 0.85;
+          const y2 = ev.y + Math.sin(a) * endR * 0.85;
+          const pts: Array<{ x: number; y: number }> = [{ x: ev.x, y: ev.y }];
+          for (let s = 1; s < 5; s++) {
+            const t = s / 5;
+            pts.push({
+              x: ev.x + (x2 - ev.x) * t + (Math.random() - 0.5) * 26,
+              y: ev.y + (y2 - ev.y) * t + (Math.random() - 0.5) * 26,
+            });
+          }
+          pts.push({ x: x2, y: y2 });
+          pushCapped(
+            this.lightning,
+            { x1: ev.x, y1: ev.y, x2, y2, life: 0.22, maxLife: 0.22, color: col, points: pts },
+            MAX_LIGHTNING,
+          );
+        }
+        this.spawnHexShards(ev.x, ev.y, 8, col);
+        this.addShake(4.8 * intensity);
+        break;
+      }
+      case 'cryo_burst': {
+        const rad = ev.radius ?? 68;
+        const col = ev.color ?? '#8ef6ff';
+        pushCapped(
+          this.rings,
+          { x: ev.x, y: ev.y, startR: 8, endR: rad * 1.4, life: 0.32, maxLife: 0.32, color: col, lineWidth: 5 },
+          MAX_RING_FX,
+        );
+        this.spawnHexShards(ev.x, ev.y, 10, '#c8fbff');
+        for (let i = 0; i < 6; i++) {
+          const life = 0.48 + Math.random() * 0.25;
+          pushCapped(
+            this.smoke,
+            {
+              x: ev.x + (Math.random() - 0.5) * rad * 0.7,
+              y: ev.y + (Math.random() - 0.5) * rad * 0.45,
+              vx: (Math.random() - 0.5) * 90,
+              vy: -20 - Math.random() * 48,
+              radius: 10 + Math.random() * 10,
+              grow: 20,
+              life,
+              maxLife: life,
+              color: i % 2 === 0 ? '#e6fcff' : '#80e5ff',
+              outline: 0.35,
+              highlight: true,
+              cluster: false,
+              lobeAngle: Math.random() * Math.PI * 2,
+            },
+            MAX_SMOKE,
+          );
+        }
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 90 + Math.random() * 180;
+          pushCapped(
+            this.sparks,
+            {
+              x: ev.x,
+              y: ev.y,
+              vx: Math.cos(a) * sp,
+              vy: Math.sin(a) * sp - 40,
+              life: 0.3,
+              maxLife: 0.3,
+              color: i % 2 === 0 ? '#ffffff' : col,
+              size: 2.8,
+              gravity: 220,
+            },
+            MAX_SPARKS,
+          );
+        }
+        this.addShake(3.6 * intensity);
+        break;
+      }
+      case 'afterimage': {
+        pushCapped(
+          this.afterimages,
+          {
+            x: ev.x,
+            y: ev.y,
+            facing: (ev.dx ?? 1) >= 0 ? 1 : -1,
+            life: (ev.durationMs ?? 240) / 1000,
+            maxLife: (ev.durationMs ?? 240) / 1000,
+            color: ev.color ?? '#5ee8ff',
+            angle: ev.angle ?? 0,
+          },
+          20,
+        );
+        break;
+      }
+      case 'overdrive_burst': {
+        const col = ev.color ?? '#ffae38';
+        const secCol = ev.secondaryColor ?? '#fff7c4';
+        this.spawnExplosion(ev.x, ev.y, ev.radius ?? 96, col, secCol, 1.35 * intensity, !this.reducedFlash);
+        for (let r = 0; r < 2; r++) {
+          pushCapped(
+            this.rings,
+            {
+              x: ev.x,
+              y: ev.y,
+              startR: 16,
+              endR: (ev.radius ?? 96) * (1.8 + r * 0.55),
+              life: 0.42 + r * 0.14,
+              maxLife: 0.42 + r * 0.14,
+              color: r === 0 ? secCol : col,
+              lineWidth: r === 0 ? 7 : 4.5,
+            },
+            MAX_RING_FX,
+          );
+        }
+        pushCapped(
+          this.beams,
+          {
+            x1: ev.x,
+            y1: ev.y - 380,
+            x2: ev.x,
+            y2: ev.y + 42,
+            life: 0.34,
+            maxLife: 0.34,
+            width: 58,
+            color: col,
+            vertical: true,
+          },
+          12,
+        );
+        this.pushFloatingText({
+          x: ev.x,
+          y: ev.y - 68,
+          vx: 0,
+          vy: -76,
+          text: ev.text ?? 'OVERDRIVE!',
+          color: '#fffce0',
+          life: 0.92,
+          maxLife: 0.92,
+          scale: 1.18,
+          bubble: true,
+          bubbleFill: col,
+          rot: -0.06,
+          gravity: 40,
+          crit: true,
+        });
+        this.addShake(9.5 * intensity);
+        break;
+      }
+      case 'sniper_line': {
+        const x2 = ev.dx !== undefined ? ev.x + ev.dx : ev.x + 560;
+        const y2 = ev.dy !== undefined ? ev.y + ev.dy : ev.y;
+        pushCapped(
+          this.beams,
+          {
+            x1: ev.x,
+            y1: ev.y,
+            x2,
+            y2,
+            life: (ev.durationMs ?? 200) / 1000,
+            maxLife: (ev.durationMs ?? 200) / 1000,
+            width: ev.radius ?? 8,
+            color: ev.color ?? '#ff3824',
+            vertical: false,
+          },
+          12,
+        );
+        break;
+      }
+      case 'orbital_strike': {
+        const w = ev.radius ?? 56;
+        const col = ev.color ?? '#d56bff';
+        pushCapped(
+          this.beams,
+          {
+            x1: ev.x,
+            y1: Math.min(-40, ev.y - 680),
+            x2: ev.x,
+            y2: ev.y + 8,
+            life: (ev.durationMs ?? 420) / 1000,
+            maxLife: (ev.durationMs ?? 420) / 1000,
+            width: w,
+            color: col,
+            vertical: true,
+          },
+          12,
+        );
+        this.spawnExplosion(ev.x, ev.y, Math.max(54, w * 1.15), col, '#ffffff', 1.25 * intensity, !this.reducedFlash);
+        this.spawnScorchMark(ev.x, Math.max(52, w * 1.15), ev.y);
+        this.addShake(10.5 * intensity);
         break;
       }
     }
@@ -1229,6 +1501,14 @@ export class VfxSystem {
       this.lightning[i]!.life -= dt;
       if (this.lightning[i]!.life <= 0) this.lightning.splice(i, 1);
     }
+    for (let i = this.afterimages.length - 1; i >= 0; i--) {
+      this.afterimages[i]!.life -= dt;
+      if (this.afterimages[i]!.life <= 0) this.afterimages.splice(i, 1);
+    }
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      this.beams[i]!.life -= dt;
+      if (this.beams[i]!.life <= 0) this.beams.splice(i, 1);
+    }
     for (let i = this.texts.length - 1; i >= 0; i--) {
       const t = this.texts[i]!;
       t.life -= dt;
@@ -1404,6 +1684,66 @@ export class VfxSystem {
       ctx.beginPath();
       ctx.arc(0, 0, s.radius - 2, -0.62, 0.62);
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // Dash ghost afterimages (behind bright particles)
+    for (let i = 0; i < this.afterimages.length; i++) {
+      const a = this.afterimages[i]!;
+      const ratio = Math.max(0, a.life / a.maxLife);
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.rotate(a.angle);
+      ctx.scale(a.facing, 1);
+      ctx.globalAlpha = ratio * 0.42;
+      ctx.fillStyle = a.color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      // Sleek tank silhouette ghost
+      ctx.beginPath();
+      ctx.moveTo(-38, -2);
+      ctx.lineTo(-34, -36);
+      ctx.lineTo(-10, -48);
+      ctx.lineTo(28, -38);
+      ctx.lineTo(42, -16);
+      ctx.lineTo(38, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Lingering sniper laser lines & towering orbital strike beam pillars
+    for (let i = 0; i < this.beams.length; i++) {
+      const b = this.beams[i]!;
+      const ratio = Math.max(0, b.life / b.maxLife);
+      const flashScale = this.reducedFlash ? 0.55 : 1;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, ratio * 1.25 * flashScale);
+      ctx.lineCap = 'round';
+      if (b.vertical) {
+        const bw = b.width * (0.45 + ratio * 0.72);
+        const grad = ctx.createLinearGradient(b.x1 - bw, 0, b.x1 + bw, 0);
+        grad.addColorStop(0, withAlpha(b.color, 0));
+        grad.addColorStop(0.28, b.color);
+        grad.addColorStop(0.5, '#ffffff');
+        grad.addColorStop(0.72, b.color);
+        grad.addColorStop(1, withAlpha(b.color, 0));
+        ctx.fillStyle = grad;
+        ctx.fillRect(b.x1 - bw, b.y1, bw * 2, b.y2 - b.y1);
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.fillRect(b.x1 - bw * 0.24, b.y1, bw * 0.48, b.y2 - b.y1);
+      } else {
+        ctx.strokeStyle = b.color;
+        ctx.lineWidth = Math.max(2, b.width * ratio);
+        ctx.beginPath();
+        ctx.moveTo(b.x1, b.y1);
+        ctx.lineTo(b.x2, b.y2);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1, b.width * 0.4 * ratio);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 

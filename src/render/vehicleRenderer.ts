@@ -8,7 +8,9 @@ import {
   getSlotUpgradeLevel,
   type BossSnapshot,
   type ChassisId,
+  type DeployableSnapshot,
   type EnemyArchetype,
+  type EnemyEliteKind,
   type EntitySnapshot,
   type HullId,
   type PaintScheme,
@@ -61,6 +63,13 @@ export interface VehicleDrawState {
   burning?: boolean;
   overcharge?: boolean;
   rapidFire?: boolean;
+  overdriving?: boolean;
+  overdriveColor?: string;
+  chilled?: boolean;
+  eliteKind?: EnemyEliteKind;
+  sniperLockProgress?: number;
+  sniperTargetX?: number;
+  sniperTargetY?: number;
   dashing?: boolean;
   grounded?: boolean;
   groundDist?: number;
@@ -346,6 +355,190 @@ function drawChassis(
       drawPod(24);
       return -28 + hoverBob;
     }
+    case 'chassis_mag_track': {
+      // Magnetic levitation hover arc track with glowing cyan coils & anchored armor bumper
+      const magPulse = 0.65 + Math.sin(timeSec * 16) * 0.3;
+      const hoverBob = Math.sin(timeSec * 7.2) * 1.8;
+
+      // Ground magnetic induction arcs underneath track
+      const fade = grounded ? 1 : Math.max(0.12, 1 - groundDist / 90);
+      if (fade > 0.08) {
+        ctx.save();
+        ctx.strokeStyle = withAlpha('#38e8ff', 0.62 * magPulse * fade);
+        ctx.lineWidth = 2.6;
+        const arcY = Math.max(0, Math.min(84, groundDist - 2));
+        for (const cx of [-26, 0, 26]) {
+          ctx.beginPath();
+          ctx.ellipse(cx, arcY, 13 + magPulse * 3, 3.2, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // Subtle vertical arc ticks between track bottom and induction ring
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = withAlpha('#a8f8ff', 0.55 * fade);
+        for (const cx of [-22, 0, 22]) {
+          ctx.beginPath();
+          ctx.moveTo(cx, -5 + hoverBob);
+          ctx.lineTo(cx + Math.sin(timeSec * 38 + cx) * 3, arcY);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Outer heavy beveled mag-rail frame
+      drawSteelPlate(
+        ctx,
+        -42,
+        -25 + hoverBob,
+        84,
+        19,
+        '#3a4e61',
+        '#1d2a36',
+        7,
+        2.9,
+        0.34,
+        paint.trimColor || INK,
+      );
+      // Recessed glowing cyan magnetic track strip
+      traceRoundRect(ctx, -36, -15 + hoverBob, 72, 6, 3);
+      ctx.fillStyle = '#0d1a26';
+      ctx.fill();
+      ctx.fillStyle = withAlpha('#48f2ff', 0.72 + magPulse * 0.25);
+      const waveShift = ((timeSec * 90) % 18 + 18) % 18;
+      for (let gx = -34 + waveShift * 0.5; gx < 32; gx += 18) {
+        ctx.fillRect(gx, -14 + hoverBob, 11, 4);
+      }
+
+      // Three protruding copper-cyan levitation coil pods
+      for (const cx of [-26, 0, 26]) {
+        drawSteelPlate(
+          ctx,
+          cx - 7,
+          -28 + hoverBob,
+          14,
+          14,
+          paint.primaryColor,
+          paint.secondaryColor,
+          3,
+          2.2,
+          0.3,
+          paint.trimColor || INK,
+        );
+        ctx.fillStyle = '#7bf8ff';
+        ctx.fillRect(cx - 4, -22 + hoverBob, 8, 4.5);
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(cx - 4, -22 + hoverBob, 8, 4.5);
+        drawRivet(ctx, cx, -25.5 + hoverBob, 1.3, '#e8e0cf');
+      }
+
+      // Armored sloped front prow skid guard
+      tracePolygon(ctx, [
+        [34, -24 + hoverBob],
+        [46, -18 + hoverBob],
+        [42, -8 + hoverBob],
+        [34, -10 + hoverBob],
+      ]);
+      ctx.fillStyle = paint.accentColor;
+      ctx.fill();
+      ctx.strokeStyle = paint.trimColor || INK;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      return -28 + hoverBob;
+    }
+    case 'chassis_omni_wheel': {
+      // Giant omnidirectional claw-tread heavy wheels with articulated steel suspension arms
+      const drawOmniPod = (wx: number, wy: number, r: number, spinMul: number, isFront: boolean) => {
+        ctx.save();
+        ctx.translate(wx, wy);
+        ctx.rotate(wheelAngle * spinMul);
+
+        // Heavy tire drum ring
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#25211e';
+        ctx.fill();
+        ctx.strokeStyle = paint.trimColor || INK;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // 8 radial steel omni-roller claws around perimeter
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          ctx.save();
+          ctx.rotate(a);
+          tracePolygon(ctx, [
+            [r - 5, -5.2],
+            [r + 4.8, -3.2],
+            [r + 6.2, 0],
+            [r + 4.8, 3.2],
+            [r - 5, 5.2],
+          ]);
+          ctx.fillStyle = i % 2 === 0 ? '#aeb8bf' : '#78848c';
+          ctx.fill();
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = 1.8;
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+          // Bright diagonal claw grip edge
+          ctx.fillStyle = isFront ? paint.accentColor : '#dbe4e8';
+          ctx.fillRect(r - 1.5, -2.1, 4.5, 1.8);
+          ctx.restore();
+        }
+
+        // Inner armored turbine hub
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+        ctx.fillStyle = paint.secondaryColor;
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // Cross locking spokes
+        ctx.strokeStyle = '#d4dce0';
+        ctx.lineWidth = 2.6;
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 4;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -r * 0.56, Math.sin(a) * -r * 0.56);
+          ctx.lineTo(Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
+        ctx.fillStyle = '#f2a43b';
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      // High-clearance suspension bridge spine
+      drawSteelPlate(
+        ctx,
+        -34,
+        -34,
+        68,
+        13,
+        paint.secondaryColor,
+        shadeColor(paint.secondaryColor, -0.35),
+        4,
+        2.6,
+        0.22,
+        paint.trimColor || INK,
+      );
+      drawHazardStripes(ctx, -22, -31, 44, 5, 4, paint.accentColor, '#1b1612');
+      // Suspension fender struts gripping the giant wheels
+      drawSteelPlate(ctx, -38, -28, 22, 10, paint.primaryColor, paint.secondaryColor, 3, 2.2, 0.26, paint.trimColor || INK);
+      drawSteelPlate(ctx, 16, -28, 22, 10, paint.primaryColor, paint.secondaryColor, 3, 2.2, 0.26, paint.trimColor || INK);
+
+      // Rear & front oversized omni-claw wheels
+      drawOmniPod(-24, -22, 19.5, 1.0, false);
+      drawOmniPod(24, -22, 20.5, 1.08, true);
+      return -28;
+    }
   }
 }
 
@@ -496,6 +689,100 @@ function drawPilot(
     ctx.strokeStyle = INK;
     ctx.lineWidth = 1.6;
     ctx.stroke();
+  } else if (pilot.id === 'pilot_vance') {
+    // Vance: polar cryo ranger helmet with fur-lined collar, swept frosty scarf & wide ski visor
+    traceRoundRect(ctx, -11, -13, 22, 6, 3);
+    ctx.fillStyle = '#e6f5fa';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, -20.5, 10.6, Math.PI * 0.84, Math.PI * 2.16);
+    ctx.closePath();
+    ctx.fillStyle = pilot.helmetColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.3;
+    ctx.stroke();
+    // Side cryo earpiece antenna
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-7, -21);
+    ctx.lineTo(-10, -31);
+    ctx.stroke();
+    ctx.fillStyle = '#66e6ff';
+    ctx.beginPath();
+    ctx.arc(-10, -31, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    // Polar ski visor goggles glowing ice-cyan
+    traceRoundRect(ctx, -0.5, -22.5, 11, 7, 3);
+    ctx.fillStyle = pilot.goggleColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.fillRect(1.5, -21, 6.5, 2.2);
+    // Frosted face mask edge
+    ctx.fillStyle = '#314454';
+    ctx.fillRect(1, -15.2, 8.5, 3.6);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(1, -15.2, 8.5, 3.6);
+  } else if (pilot.id === 'pilot_nova') {
+    // Nova: sleek orbital star-ace helmet with twin fin wings, violet ponytail & magenta-cyan AR visor
+    ctx.beginPath();
+    ctx.moveTo(-7, -23);
+    ctx.quadraticCurveTo(-18, -30 + scarfWave * 0.4, -22, -20 + scarfWave * 0.3);
+    ctx.quadraticCurveTo(-13, -17, -6, -19);
+    ctx.closePath();
+    ctx.fillStyle = pilot.hairColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    // Swept orbital ear wing fin
+    tracePolygon(ctx, [
+      [-6, -24],
+      [-15, -33],
+      [-4, -29],
+    ]);
+    ctx.fillStyle = pilot.accentColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, -20.5, 10.6, Math.PI * 0.8, Math.PI * 2.2);
+    ctx.closePath();
+    ctx.fillStyle = pilot.helmetColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.3;
+    ctx.stroke();
+    // Luminous cyan-to-magenta AR visor sweep
+    const vg = ctx.createLinearGradient(0, -23, 11, -17);
+    vg.addColorStop(0, '#63f7ff');
+    vg.addColorStop(1, '#ff4eb8');
+    traceRoundRect(ctx, -0.5, -22.5, 11.2, 6.4, 3);
+    ctx.fillStyle = vg;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillRect(2, -21, 5, 1.8);
+    // Tiny orbital crown star crest
+    ctx.fillStyle = '#ffe58f';
+    ctx.beginPath();
+    ctx.arc(-2, -27.5, 2.2, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     // Rin: sleek futuristic aviation visor helmet
     ctx.beginPath();
@@ -517,8 +804,8 @@ function drawPilot(
     ctx.fillRect(2.5, -20.8, 5.5, 1.8);
   }
 
-  // Facial expression (hidden behind Rin's visor except determined mouth)
-  if (pilot.id !== 'pilot_rin') {
+  // Facial expression (hidden behind full visors except determined mouth)
+  if (pilot.id !== 'pilot_rin' && pilot.id !== 'pilot_vance' && pilot.id !== 'pilot_nova') {
     ctx.fillStyle = INK;
     if (shocked) {
       ctx.beginPath();
@@ -592,6 +879,100 @@ function drawPilot(
   ctx.restore();
 }
 
+function drawPaintPatternOverlay(
+  ctx: CanvasRenderingContext2D,
+  paint: PaintScheme,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seed: number,
+): void {
+  if (paint.id === 'paint_arctic_camo') {
+    // Angular splinter arctic glacier camo polygons + cyan frost sheen
+    ctx.save();
+    ctx.fillStyle = 'rgba(240, 250, 255, 0.52)';
+    tracePolygon(ctx, [
+      [x + w * 0.08, y + h * 0.1],
+      [x + w * 0.36, y + h * 0.04],
+      [x + w * 0.24, y + h * 0.58],
+      [x + w * 0.02, y + h * 0.44],
+    ]);
+    ctx.fill();
+    tracePolygon(ctx, [
+      [x + w * 0.56, y + h * 0.32],
+      [x + w * 0.88, y + h * 0.18],
+      [x + w * 0.96, y + h * 0.68],
+      [x + w * 0.64, y + h * 0.72],
+    ]);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(66, 104, 130, 0.38)';
+    tracePolygon(ctx, [
+      [x + w * 0.32, y + h * 0.46],
+      [x + w * 0.58, y + h * 0.4],
+      [x + w * 0.48, y + h * 0.96],
+      [x + w * 0.2, y + h * 0.9],
+    ]);
+    ctx.fill();
+    // Crisp cyan ice accent seam
+    ctx.strokeStyle = 'rgba(114, 240, 255, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h * 0.24);
+    ctx.lineTo(x + w, y + h * 0.14);
+    ctx.stroke();
+    ctx.restore();
+  } else if (paint.id === 'paint_gold_champion') {
+    // Gleaming specular gold championship bands + gleaming diamond highlights
+    ctx.save();
+    const sheen = ctx.createLinearGradient(x, y, x + w * 0.9, y + h);
+    sheen.addColorStop(0, 'rgba(255, 250, 210, 0.45)');
+    sheen.addColorStop(0.32, 'rgba(255, 250, 210, 0.0)');
+    sheen.addColorStop(0.5, 'rgba(255, 244, 168, 0.56)');
+    sheen.addColorStop(0.68, 'rgba(255, 244, 168, 0.0)');
+    sheen.addColorStop(1, 'rgba(156, 98, 12, 0.28)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(x, y, w, h);
+
+    // Champion twin cream-gold racing pinstripe
+    ctx.fillStyle = 'rgba(255, 250, 214, 0.68)';
+    ctx.fillRect(x, y + h * 0.18, w, 3.2);
+    ctx.fillStyle = 'rgba(110, 68, 8, 0.48)';
+    ctx.fillRect(x, y + h * 0.26, w, 2.2);
+    ctx.restore();
+  } else if (paint.id === 'paint_neon_cyber') {
+    // Glowing cyberpunk magenta + cyan circuit grid trace lines
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 10, 26, 0.34)';
+    ctx.fillRect(x, y + h * 0.62, w, h * 0.38);
+    ctx.strokeStyle = 'rgba(99, 247, 255, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + 6, y + h * 0.28);
+    ctx.lineTo(x + w * 0.44, y + h * 0.28);
+    ctx.lineTo(x + w * 0.56, y + h * 0.52);
+    ctx.lineTo(x + w - 6, y + h * 0.52);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 62, 165, 0.88)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x + 2, y + h * 0.72);
+    ctx.lineTo(x + w * 0.68, y + h * 0.72);
+    ctx.lineTo(x + w * 0.78, y + h * 0.3);
+    ctx.lineTo(x + w - 2, y + h * 0.3);
+    ctx.stroke();
+
+    ctx.fillStyle = '#63f7ff';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.44, y + h * 0.28, 2.2, 0, Math.PI * 2);
+    ctx.arc(x + w * 0.68, y + h * 0.72, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  void seed;
+}
+
 function drawHull(
   ctx: CanvasRenderingContext2D,
   hullId: HullId,
@@ -625,6 +1006,7 @@ function drawHull(
       ctx.fill();
       ctx.clip();
       drawWearOverlay(ctx, -38, baseY - 38, 76, 38, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -38, baseY - 38, 76, 38, seed);
       // Accent racing stripe + decal trim
       ctx.fillStyle = paint.accentColor;
       ctx.fillRect(-14, baseY - 18, 54, 5);
@@ -670,6 +1052,7 @@ function drawHull(
       traceRoundRect(ctx, -39, baseY - 37, 82, 36, 9);
       ctx.clip();
       drawWearOverlay(ctx, -40, baseY - 38, 84, 38, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -40, baseY - 38, 84, 38, seed);
       // Decal accent stencil stripe
       ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.28);
       ctx.fillRect(-38, baseY - 29, 78, 4);
@@ -707,6 +1090,7 @@ function drawHull(
       traceRoundRect(ctx, -37, baseY - 39, 76, 36, 13);
       ctx.clip();
       drawWearOverlay(ctx, -38, baseY - 40, 78, 38, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -38, baseY - 40, 78, 38, seed);
       ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.22);
       ctx.fillRect(-34, baseY - 31, 68, 4);
       ctx.restore();
@@ -792,6 +1176,7 @@ function drawHull(
       ctx.fill();
       ctx.clip();
       drawWearOverlay(ctx, -34, baseY - 54, 68, 36, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -34, baseY - 54, 68, 36, seed);
       // Glowing command visor slit
       ctx.fillStyle = paint.accentColor;
       ctx.fillRect(10, baseY - 36, 24, 6);
@@ -815,6 +1200,169 @@ function drawHull(
         emblemSize: p.emblemSize,
         secondaryX: 36,
         secondaryY: baseY - 12,
+      };
+    }
+
+    case 'hull_titan': {
+      // Ultra-heavy Titan Bulwark: twin-layer composite armor blocks + shoulder reactive armor bricks
+      const trim = paint.trimColor || INK;
+      // Dual heavy rear reactor exhaust stacks
+      drawSteelPlate(ctx, -49, baseY - 54, 11, 32, '#423c36', '#211d1a', 3, 2.4, 0.16, trim);
+      drawSteelPlate(ctx, -39, baseY - 58, 9, 28, '#534b43', '#292420', 3, 2.2, 0.2, trim);
+
+      // Base massive armored skirt hull
+      drawSteelPlate(ctx, -44, baseY - 40, 92, 40, paint.secondaryColor, shadeColor(paint.secondaryColor, -0.34), 8, 3.4, 0.26, trim);
+      // Upper layered bulwark chest plate with clipped paint & wear
+      drawSteelPlate(ctx, -38, baseY - 52, 82, 42, paint.primaryColor, paint.secondaryColor, 9, 3.3, 0.34, trim);
+      ctx.save();
+      traceRoundRect(ctx, -37, baseY - 51, 80, 40, 8);
+      ctx.clip();
+      drawWearOverlay(ctx, -38, baseY - 52, 82, 42, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -38, baseY - 52, 82, 42, seed);
+      ctx.fillStyle = withAlpha(paint.decalTint || '#f7ebd2', 0.24);
+      ctx.fillRect(-38, baseY - 36, 82, 4);
+      ctx.restore();
+
+      // Rear & front bolted reactive armor shoulder bricks (ERA blocks)
+      for (const bx of [-42, -26, 20, 34]) {
+        const tilted = bx > 0;
+        ctx.save();
+        ctx.translate(bx, baseY - 44);
+        ctx.rotate(tilted ? 0.22 : -0.18);
+        drawSteelPlate(ctx, -7, -10, 14, 18, shadeColor(paint.primaryColor, 0.12), paint.secondaryColor, 3, 2.4, 0.38, trim);
+        ctx.fillStyle = paint.accentColor;
+        ctx.fillRect(-4.5, -2, 9, 4);
+        drawRivet(ctx, 0, -6.5, 1.4, '#e8dfcc');
+        ctx.restore();
+      }
+
+      // Heavy reinforced lower bulldozer bumper with hazard stripes
+      drawSteelPlate(ctx, 26, baseY - 22, 22, 20, '#5a5650', '#2b2824', 4, 2.8, 0.28, trim);
+      drawHazardStripes(ctx, 29, baseY - 18, 16, 12, 5, paint.accentColor, trim);
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(29, baseY - 18, 16, 12);
+
+      // Massive recessed turret bastion collar
+      drawSteelPlate(ctx, -18, baseY - 58, 44, 16, shadeColor(paint.primaryColor, 0.14), paint.secondaryColor, 6, 2.8, 0.32, trim);
+      drawRivetRow(ctx, -34, baseY - 10, 22, baseY - 10, 5, 2.1, paint.decalTint || '#c8bfb0');
+      drawRivetRow(ctx, -28, baseY - 45, 26, baseY - 45, 5, 2.0, paint.decalTint || '#c8bfb0');
+
+      return {
+        turretX: 14,
+        turretY: baseY - 44,
+        hatchX: -12,
+        hatchY: baseY - 56,
+        emblemX: -2,
+        emblemY: baseY - 24,
+        emblemSize: p.emblemSize + 3,
+        secondaryX: 40,
+        secondaryY: baseY - 16,
+      };
+    }
+
+    case 'hull_viper': {
+      // Sleek low-slung predatory assault hull + swept rear aero stabilizer spoiler
+      const trim = paint.trimColor || INK;
+      // Tall swept rear aero spoiler wing
+      tracePolygon(ctx, [
+        [-30, baseY - 26],
+        [-42, baseY - 52],
+        [-34, baseY - 54],
+        [-22, baseY - 30],
+      ]);
+      ctx.fillStyle = paint.secondaryColor;
+      ctx.fill();
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 2.6;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      tracePolygon(ctx, [
+        [-50, baseY - 54],
+        [-28, baseY - 50],
+        [-30, baseY - 43],
+        [-48, baseY - 47],
+      ]);
+      ctx.fillStyle = paint.accentColor;
+      ctx.fill();
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Rear twin jet vents
+      drawSteelPlate(ctx, -40, baseY - 22, 12, 14, '#36323a', '#1b1820', 3, 2.2, 0.16, trim);
+      ctx.fillStyle = '#5ee8ff';
+      ctx.fillRect(-39, baseY - 18, 5, 6);
+
+      // Low aggressive wedge carapace
+      ctx.save();
+      tracePolygon(ctx, [
+        [-36, baseY - 2],
+        [-34, baseY - 24],
+        [-14, baseY - 34],
+        [20, baseY - 28],
+        [46, baseY - 10],
+        [40, baseY - 1],
+      ]);
+      const vg = ctx.createLinearGradient(-10, baseY - 34, 24, baseY);
+      vg.addColorStop(0, shadeColor(paint.primaryColor, 0.28));
+      vg.addColorStop(0.55, paint.primaryColor);
+      vg.addColorStop(1, paint.secondaryColor);
+      ctx.fillStyle = vg;
+      ctx.fill();
+      ctx.clip();
+      drawWearOverlay(ctx, -38, baseY - 34, 86, 34, paint.wearLevel, seed);
+      drawPaintPatternOverlay(ctx, paint, -38, baseY - 34, 86, 34, seed);
+      // Swept forward fang racing stripe
+      tracePolygon(ctx, [
+        [-24, baseY - 22],
+        [38, baseY - 12],
+        [36, baseY - 6],
+        [-28, baseY - 15],
+      ]);
+      ctx.fillStyle = paint.accentColor;
+      ctx.fill();
+      ctx.restore();
+
+      tracePolygon(ctx, [
+        [-36, baseY - 2],
+        [-34, baseY - 24],
+        [-14, baseY - 34],
+        [20, baseY - 28],
+        [46, baseY - 10],
+        [40, baseY - 1],
+      ]);
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Forward recessed amber/cyan predator eye vent
+      tracePolygon(ctx, [
+        [20, baseY - 22],
+        [35, baseY - 16],
+        [32, baseY - 12],
+        [19, baseY - 17],
+      ]);
+      ctx.fillStyle = '#fff5b8';
+      ctx.fill();
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      drawRivetRow(ctx, -26, baseY - 6, 30, baseY - 6, 5, 1.7, paint.decalTint || '#c2b9ab');
+
+      return {
+        turretX: 6,
+        turretY: baseY - 25,
+        hatchX: -12,
+        hatchY: baseY - 32,
+        emblemX: 0,
+        emblemY: baseY - 16,
+        emblemSize: p.emblemSize + 1,
+        secondaryX: 35,
+        secondaryY: baseY - 10,
       };
     }
   }
@@ -1043,6 +1591,73 @@ function drawPrimaryWeapon(
       ctx.fillRect(36, -6, 5, 12);
       if (muzzleFlash > 0.05) {
         drawMuzzleFlash(ctx, 46, 0, 0.78 + muzzleFlash * 0.45, '#53f3ff');
+      }
+      ctx.restore();
+      break;
+    }
+    case 'primary_shotgun': {
+      // Heavy wide-bore double-barrel flak shotgun with perforated heat shroud vents
+      drawSteelPlate(ctx, -12, -12, 24, 24, paint.secondaryColor, '#27221d', 5, 2.8, 0.24, trim);
+      drawHazardStripes(ctx, -8, 4, 14, 5, 3, '#ff9824', '#1a1511');
+      ctx.save();
+      ctx.translate(-recoil * 1.15, 0);
+      // Thick twin parallel flak barrels
+      drawSteelPlate(ctx, 8, -10.5, 34, 9.5, '#868077', '#3f3b36', 2, 2.6, 0.36, trim);
+      drawSteelPlate(ctx, 8, 1, 34, 9.5, '#767068', '#36322d', 2, 2.6, 0.28, trim);
+      drawHeatTint(12, -9.5, 26, 7.5);
+      drawHeatTint(12, 2, 26, 7.5);
+      // Perforated cooling shroud slots
+      ctx.fillStyle = '#181411';
+      for (const vx of [15, 22, 29]) {
+        ctx.fillRect(vx, -7.2, 4, 3);
+        ctx.fillRect(vx, 4.2, 4, 3);
+      }
+      // Flared wide twin muzzle choke collar
+      drawSteelPlate(ctx, 37, -13, 10, 26, '#504b45', '#23201c', 2, 2.8, 0.3, trim);
+      ctx.fillStyle = '#14100d';
+      ctx.fillRect(43, -9.5, 3, 7);
+      ctx.fillRect(43, 2.5, 3, 7);
+      if (muzzleFlash > 0.05) {
+        drawMuzzleFlash(ctx, 49, 0, 1.18 + muzzleFlash * 0.65, '#ffaa30');
+      }
+      ctx.restore();
+      break;
+    }
+    case 'primary_missile': {
+      // Quad-cell honeycomb homing missile launcher pod with glowing red warhead tips
+      drawSteelPlate(ctx, -12, -13, 20, 26, paint.secondaryColor, '#26211c', 4, 2.8, 0.24, trim);
+      ctx.save();
+      ctx.translate(-recoil * 0.7, 0);
+      // Armored boxy launcher pod
+      drawSteelPlate(ctx, 4, -17, 36, 34, '#6d7069', '#343732', 5, 3, 0.32, trim);
+      drawHazardStripes(ctx, 10, -15, 22, 5, 4, paint.accentColor, '#1c1712');
+      // 2x2 honeycomb missile cell recesses + protruding warhead cones
+      for (const cy of [-7.5, 7.5]) {
+        for (const cx of [14, 28]) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 5.4, 0, Math.PI * 2);
+          ctx.fillStyle = '#171412';
+          ctx.fill();
+          ctx.strokeStyle = trim;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx + 1.2, cy, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = muzzleFlash > 0.2 && cx === 28 ? '#ffe56b' : '#ff5733';
+          ctx.fill();
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+      // Upper radar rangefinder dome
+      drawSteelPlate(ctx, 8, -22, 16, 6, '#3e5363', '#1e2b35', 3, 2, 0.3, trim);
+      ctx.fillStyle = '#63f7ff';
+      ctx.fillRect(19, -20.5, 3.5, 3);
+      if (muzzleFlash > 0.05) {
+        drawMuzzleFlash(ctx, 42, -7.5, 0.75 + muzzleFlash * 0.5, '#ff8e30');
+        drawMuzzleFlash(ctx, 42, 7.5, 0.65 + muzzleFlash * 0.45, '#ffd452');
       }
       ctx.restore();
       break;
@@ -1276,6 +1891,79 @@ function drawSecondaryWeapon(
       }
       break;
     }
+
+    case 'secondary_emp': {
+      // Electromagnetic pulse resonant coil tower with crackling plasma rings
+      const pulse = active ? 0.9 + Math.sin(t * 36) * 0.25 : 0.45 + Math.sin(t * 8) * 0.2;
+      drawSteelPlate(ctx, -10, -9, 18, 18, '#364d61', '#1b2936', 4, 2.5, 0.28);
+      // Central resonant core mast
+      drawSteelPlate(ctx, 5, -5.5, 24, 11, '#587894', '#273a4a', 3, 2.4, 0.34);
+      // Three copper/cyan toroidal tesla induction rings
+      for (const rx of [12, 19, 26]) {
+        traceRoundRect(ctx, rx - 2.2, -11.5, 4.4, 23, 2.2);
+        ctx.fillStyle = active ? '#88faff' : '#58dff7';
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      // Emitter orb tip
+      ctx.beginPath();
+      ctx.arc(32, 0, active ? 7.5 : 5, 0, Math.PI * 2);
+      ctx.fillStyle = active ? '#ffffff' : '#6beeff';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      if (active) {
+        ctx.strokeStyle = withAlpha('#6beeff', pulse);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(32, 0, 14 + Math.sin(t * 28) * 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(32, 0, 22 + Math.cos(t * 24) * 5, -0.9, 0.9);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'secondary_turret': {
+      // Folded deployable sentry turret mounting rack with glowing ammo pack
+      const deployAngle = active ? -0.35 : 0.08;
+      ctx.rotate(deployAngle);
+      // Steel mounting bracket
+      drawSteelPlate(ctx, -10, -8, 20, 16, '#5c6157', '#2f322c', 3, 2.4, 0.25);
+      // Folded mini sentry pod
+      drawSteelPlate(ctx, 6, -9, 22, 18, '#7a8a91', '#38454a', 4, 2.4, 0.3);
+      ctx.fillStyle = active ? '#7ef5a8' : '#5ee8ff';
+      ctx.fillRect(10, -4, 6, 8);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(10, -4, 6, 8);
+      // Folded twin barrels & compact folded tripod legs
+      drawSteelPlate(ctx, 25, -5.5, 11, 4.5, '#adb6ba', '#4c5457', 1.5, 1.8, 0.35);
+      drawSteelPlate(ctx, 25, 1, 11, 4.5, '#adb6ba', '#4c5457', 1.5, 1.8, 0.35);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(12, 8);
+      ctx.lineTo(4, 15);
+      ctx.moveTo(22, 8);
+      ctx.lineTo(28, 15);
+      ctx.stroke();
+      if (active) {
+        ctx.strokeStyle = '#7bf5a8';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(17, 0, 16, -0.7, 0.7);
+        ctx.stroke();
+      }
+      break;
+    }
   }
   ctx.restore();
 }
@@ -1359,6 +2047,8 @@ function drawShieldDome(
 function drawArchetypeForeground(
   ctx: CanvasRenderingContext2D,
   archetype: EnemyArchetype,
+  timeSec: number,
+  sniperLockProgress = 0,
 ): void {
   if (archetype === 'shield_bruiser') {
     // Anchored heavy bolted front riot shield slab rendered cleanly in foreground covering fender & wheels
@@ -1367,6 +2057,41 @@ function drawArchetypeForeground(
     drawHazardStripes(ctx, 39, -52, 11, 34, 4, '#ff7d2e', '#1e1915');
     drawRivet(ctx, 44.5, -58, 1.8, '#e3ba5a');
     drawRivet(ctx, 44.5, -12, 1.8, '#e3ba5a');
+  } else if (archetype === 'sniper_mech') {
+    // Elongated sniper barrel shroud + optical red laser rangefinder scope
+    drawSteelPlate(ctx, 18, -56, 36, 7, '#4f545c', '#25282e', 2, 2.2, 0.34);
+    drawSteelPlate(ctx, 48, -58, 8, 11, '#31343a', '#17181c', 1.5, 2, 0.28);
+    // Optical top scope lens glowing crimson
+    drawSteelPlate(ctx, 6, -66, 20, 9, '#393e45', '#1d2024', 3, 2, 0.28);
+    const lockGlow = sniperLockProgress > 0.05 ? 0.75 + Math.sin(timeSec * 30) * 0.25 : 0.45;
+    ctx.beginPath();
+    ctx.arc(27, -61.5, sniperLockProgress > 0.6 ? 4.4 : 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha('#ff3824', lockGlow);
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  } else if (archetype === 'cryo_bomber') {
+    // Pressurized icy blue-white cryo crystal tank strapped to rear dorsal deck
+    drawSteelPlate(ctx, -38, -68, 22, 34, '#cfeefa', '#5ea6c4', 8, 2.6, 0.42);
+    ctx.fillStyle = '#5ee8ff';
+    ctx.fillRect(-33, -62, 12, 22);
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.fillRect(-31, -60, 4, 18);
+    // Steel containment straps
+    ctx.fillStyle = '#334857';
+    ctx.fillRect(-39, -56, 24, 4);
+    ctx.fillRect(-39, -42, 24, 4);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(-39, -56, 24, 4);
+    ctx.strokeRect(-39, -42, 24, 4);
+    // Frost vent plume
+    const frostPuff = 0.45 + Math.sin(timeSec * 14) * 0.25;
+    ctx.fillStyle = withAlpha('#c4f8ff', frostPuff);
+    ctx.beginPath();
+    ctx.arc(-27, -73 - Math.sin(timeSec * 8) * 3, 5.5, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
 
@@ -1383,6 +2108,22 @@ function drawArchetypeBadge(
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.arc(0, -40, 42, -Math.PI * 0.78, -Math.PI * 0.22);
+    ctx.stroke();
+    ctx.restore();
+  } else if (archetype === 'sniper_mech') {
+    ctx.save();
+    ctx.strokeStyle = '#ff4430';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -42, 46, -Math.PI * 0.65, -Math.PI * 0.35);
+    ctx.stroke();
+    ctx.restore();
+  } else if (archetype === 'cryo_bomber') {
+    ctx.save();
+    ctx.strokeStyle = '#8ef6ff';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(-24, -52, 16, Math.PI * 0.7, Math.PI * 1.6);
     ctx.stroke();
     ctx.restore();
   }
@@ -1603,9 +2344,9 @@ function renderVehicleRig(
     state,
   );
 
-  // 8) Foreground enemy attachments (shield_bruiser riot shield in front!)
+  // 8) Foreground enemy attachments (shield_bruiser riot shield, sniper scope, cryo canister!)
   if (state.archetype) {
-    drawArchetypeForeground(ctx, state.archetype);
+    drawArchetypeForeground(ctx, state.archetype, state.timeSec, state.sniperLockProgress ?? 0);
   }
 
   // 8.5) Upgrade milestone visual evolution (Lv.3+ gold trim, Lv.6 cyan awakened core/rings)
@@ -1676,6 +2417,95 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.beginPath();
     ctx.ellipse(0, -40, 62, 46, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  // Overdrive pilot energy aura behind vehicle
+  if (state.overdriving) {
+    const odColor = state.overdriveColor || '#ffae38';
+    const odPulse = 0.75 + Math.sin(state.timeSec * 22) * 0.25;
+    ctx.save();
+    const grad = ctx.createRadialGradient(0, -42, 12, 0, -42, 74 * odPulse);
+    grad.addColorStop(0, withAlpha('#ffffff', 0.42));
+    grad.addColorStop(0.5, withAlpha(odColor, 0.36));
+    grad.addColorStop(1, withAlpha(odColor, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, -42, 74 * odPulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Jagged rising overdrive energy flames
+    ctx.strokeStyle = withAlpha(odColor, 0.85);
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = -Math.PI + (i / 5) * Math.PI;
+      const fx = Math.cos(a) * 52;
+      const fy = -26 + Math.sin(a) * 32;
+      const lift = 18 + Math.sin(state.timeSec * 26 + i * 1.9) * 10;
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx * 1.08, fy - lift);
+    }
+    ctx.stroke();
+
+    // Ground energy ring
+    ctx.strokeStyle = withAlpha(odColor, 0.78);
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 58 + Math.sin(state.timeSec * 16) * 4, 11, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Elite enemy halo behind vehicle (armored / berserk / volatile)
+  if (state.eliteKind) {
+    ctx.save();
+    if (state.eliteKind === 'armored') {
+      ctx.strokeStyle = withAlpha('#ffbe38', 0.82);
+      ctx.lineWidth = 3.6;
+      ctx.setLineDash([12, 6]);
+      ctx.lineDashOffset = -state.timeSec * 36;
+      ctx.beginPath();
+      ctx.ellipse(0, -42, 58, 44, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (state.eliteKind === 'berserk') {
+      const pulse = 0.7 + Math.sin(state.timeSec * 24) * 0.25;
+      ctx.strokeStyle = withAlpha('#ff2e2e', pulse);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(0, -42, 58, 46, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      // Rising scarlet rage spikes
+      ctx.fillStyle = withAlpha('#ff3824', 0.78);
+      for (let i = -2; i <= 2; i++) {
+        const sx = i * 18;
+        const sh = 14 + Math.sin(state.timeSec * 22 + i * 1.7) * 6;
+        tracePolygon(ctx, [
+          [sx - 6, -12],
+          [sx, -12 - sh],
+          [sx + 6, -12],
+        ]);
+        ctx.fill();
+      }
+    } else if (state.eliteKind === 'volatile') {
+      const blink = 0.45 + Math.sin(state.timeSec * 20) * 0.45;
+      ctx.strokeStyle = withAlpha('#ff7824', blink);
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(0, -42, 54 + blink * 6, 40 + blink * 5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const a = state.timeSec * 3.5 + (i * Math.PI) / 2;
+        ctx.fillStyle = blink > 0.65 ? '#fff59c' : '#ff5e1c';
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 52, -42 + Math.sin(a) * 34, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 
@@ -1809,6 +2639,71 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     );
   }
 
+  // Chilled / frost-slow translucent ice crystal encasement
+  if (state.chilled) {
+    ctx.save();
+    const frostPulse = 0.72 + Math.sin(state.timeSec * 10) * 0.15;
+    ctx.fillStyle = withAlpha('#8ef2ff', 0.24 * frostPulse);
+    ctx.strokeStyle = withAlpha('#c4fbff', 0.85);
+    ctx.lineWidth = 2.2;
+    tracePolygon(ctx, [
+      [-46, -6],
+      [-40, -34],
+      [-24, -46],
+      [-14, -22],
+      [-18, -2],
+    ]);
+    ctx.fill();
+    ctx.stroke();
+    tracePolygon(ctx, [
+      [16, -2],
+      [22, -32],
+      [34, -48],
+      [44, -22],
+      [46, -4],
+    ]);
+    ctx.fill();
+    ctx.stroke();
+    // Frost shard glint line
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-34, -28);
+    ctx.lineTo(-26, -38);
+    ctx.moveTo(28, -26);
+    ctx.lineTo(34, -38);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Upright compact elite crest diamond badge above shoulder (no long text)
+  if (state.eliteKind) {
+    const badgeColor =
+      state.eliteKind === 'armored'
+        ? '#ffbe38'
+        : state.eliteKind === 'berserk'
+          ? '#ff3824'
+          : '#ff7d24';
+    ctx.save();
+    ctx.translate(0, -104 + Math.sin(state.timeSec * 8) * 2.5);
+    tracePolygon(ctx, [
+      [0, -8],
+      [8, 0],
+      [0, 8],
+      [-8, 0],
+    ]);
+    ctx.fillStyle = badgeColor;
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fff9d6';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -1822,6 +2717,7 @@ export function drawEntityVehicle(
   if (!entity.alive) return;
   const cx = entity.x;
   const bottomY = entity.y + entity.height;
+  const pilot = getPilotById(entity.blueprint.pilotId);
   drawVehicle(ctx, {
     blueprint: entity.blueprint,
     cx,
@@ -1848,6 +2744,13 @@ export function drawEntityVehicle(
     burning: entity.flags.burningTimerMs > 0,
     overcharge: entity.flags.overchargeTimerMs > 0,
     rapidFire: entity.flags.rapidFireTimerMs > 0,
+    overdriving: Boolean(entity.flags.overdriving || (entity.overdriveActiveMs ?? 0) > 0),
+    overdriveColor: pilot.overdriveColor,
+    chilled: Boolean(entity.flags.chilled || (entity.cryoSlowTimerMs ?? 0) > 0),
+    eliteKind: entity.eliteKind,
+    sniperLockProgress: entity.sniperLockProgress ?? 0,
+    sniperTargetX: entity.sniperTargetX,
+    sniperTargetY: entity.sniperTargetY,
     dashing: entity.flags.dashing,
     grounded: entity.flags.grounded,
     groundDist,
@@ -1858,6 +2761,169 @@ export function drawEntityVehicle(
     archetype: entity.archetype,
     isEnemy: entity.team === 'enemy',
   });
+}
+
+/**
+ * Draws the sniper mech's world-space crimson laser lock sightline & pulsing target reticle.
+ */
+export function drawSniperLockLine(
+  ctx: CanvasRenderingContext2D,
+  entity: EntitySnapshot,
+  timeSec: number,
+): void {
+  if (!entity.alive || entity.archetype !== 'sniper_mech') return;
+  const prog = entity.sniperLockProgress ?? 0;
+  if (prog <= 0.02) return;
+  const tx = entity.sniperTargetX;
+  const ty = entity.sniperTargetY;
+  if (tx === undefined || ty === undefined) return;
+
+  const ox = entity.x + entity.facing * 26;
+  const oy = entity.y + entity.height - 61;
+  const critical = prog > 0.72;
+  const blink = critical ? (Math.sin(timeSec * 48) > -0.2 ? 1 : 0.35) : 0.65 + prog * 0.35;
+
+  ctx.save();
+  // Soft outer crimson beam glow
+  ctx.strokeStyle = withAlpha('#ff3824', (0.28 + prog * 0.35) * blink);
+  ctx.lineWidth = critical ? 6 : 3.6;
+  ctx.beginPath();
+  ctx.moveTo(ox, oy);
+  ctx.lineTo(tx, ty);
+  ctx.stroke();
+
+  // Sharp core laser sightline
+  ctx.strokeStyle = critical ? '#fff0b8' : '#ff4d36';
+  ctx.lineWidth = critical ? 2.2 : 1.6;
+  if (!critical) {
+    ctx.setLineDash([12, 6]);
+    ctx.lineDashOffset = -timeSec * 90;
+  }
+  ctx.beginPath();
+  ctx.moveTo(ox, oy);
+  ctx.lineTo(tx, ty);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Target lock crosshair ring shrinking toward center
+  const rr = Math.max(7, 26 - prog * 18);
+  ctx.strokeStyle = critical ? '#fff08a' : '#ff3b24';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(tx, ty, rr, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#ff3824';
+  ctx.beginPath();
+  ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Draws a deployed automatic sentry turret with tripod base, rotating barrel, life ring & HP bar.
+ */
+export function drawDeployableTurret(
+  ctx: CanvasRenderingContext2D,
+  turret: DeployableSnapshot,
+  timeSec: number,
+): void {
+  if (!turret.alive) return;
+  const cx = turret.x;
+  const bottomY = turret.y + turret.height;
+  const headY = bottomY - 26;
+  const isPlayerTeam = turret.team === 'player' || turret.team === 'p2';
+  const accent = isPlayerTeam ? (turret.team === 'p2' ? '#56d8f5' : '#63f7b8') : '#ff7d2e';
+  const bodyColor = isPlayerTeam ? '#5b7685' : '#734239';
+  const bodyDark = isPlayerTeam ? '#2d3d47' : '#3d201a';
+  const tier = Math.max(1, turret.levelTier || 1);
+
+  ctx.save();
+  // Ground shadow
+  ctx.fillStyle = 'rgba(10, 8, 6, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(cx, bottomY + 1, 20, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Life duration ring underneath tripod base
+  const lifeRatio = Math.max(0, Math.min(1, turret.lifeRatio));
+  ctx.strokeStyle = withAlpha(INK, 0.55);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(cx, bottomY - 1, 22, 6, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = lifeRatio > 0.25 ? accent : '#ff4b36';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.ellipse(cx, bottomY - 1, 22, 6, 0, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * lifeRatio);
+  ctx.stroke();
+
+  // Heavy bolted tripod legs
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(cx, headY + 6);
+  ctx.lineTo(cx - 17, bottomY - 1);
+  ctx.moveTo(cx, headY + 6);
+  ctx.lineTo(cx + 17, bottomY - 1);
+  ctx.moveTo(cx, headY + 6);
+  ctx.lineTo(cx, bottomY - 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#6c7275';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  // Swiveling turret hub pedestal
+  drawSteelPlate(ctx, cx - 10, headY - 2, 20, 14, '#4e5459', '#25282b', 4, 2.2, 0.26);
+
+  // Rotating turret weapon head
+  ctx.save();
+  ctx.translate(cx, headY - 2);
+  ctx.rotate(turret.aimAngle);
+  // Rear ammunition box
+  drawSteelPlate(ctx, -16, -9, 14, 18, bodyDark, '#1a1614', 3, 2, 0.16);
+  // Gun barrel(s): dual heavy barrels at tier >= 2!
+  if (tier >= 2) {
+    drawSteelPlate(ctx, 4, -8, 22, 6, '#adb6ba', '#4c5457', 1.5, 2, 0.34);
+    drawSteelPlate(ctx, 4, 2, 22, 6, '#adb6ba', '#4c5457', 1.5, 2, 0.3);
+  } else {
+    drawSteelPlate(ctx, 4, -4, 22, 8, '#adb6ba', '#4c5457', 1.5, 2, 0.34);
+  }
+  // Armored head housing
+  drawSteelPlate(ctx, -9, -11, 20, 22, bodyColor, bodyDark, 6, 2.4, 0.34);
+  // Glowing optic sensor dot
+  ctx.beginPath();
+  ctx.arc(6, -5, 3, 0, Math.PI * 2);
+  ctx.fillStyle = tier >= 3 ? '#ffe052' : accent;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  if (turret.muzzleFlash > 0.05) {
+    drawMuzzleFlash(ctx, 27, 0, 0.45 + turret.muzzleFlash * 0.35, accent);
+  }
+  ctx.restore();
+
+  // Compact overhead HP bar
+  const barW = 34;
+  const hpRatio = turret.maxHp > 0 ? Math.max(0, Math.min(1, turret.hp / turret.maxHp)) : 0;
+  const bx = cx - barW * 0.5;
+  const by = headY - 24;
+  traceRoundRect(ctx, bx, by, barW, 5, 2);
+  ctx.fillStyle = '#181310';
+  ctx.fill();
+  if (hpRatio > 0) {
+    traceRoundRect(ctx, bx + 1, by + 1, (barW - 2) * hpRatio, 3, 1.2);
+    ctx.fillStyle = hpRatio > 0.35 ? accent : '#ff4b36';
+    ctx.fill();
+  }
+  traceRoundRect(ctx, bx, by, barW, 5, 2);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  void timeSec;
+  ctx.restore();
 }
 
 function drawWeakPointReticle(
@@ -1923,7 +2989,14 @@ export function drawBossLaserOverlay(
 ): void {
   if (!boss.alive || boss.attackState !== 'laser_sweep') return;
   const { originX, originY, angle, length } = getBossLaserSpec(boss);
-  const beamColor = boss.id === 'dome_overlord' ? '#5ef2ff' : '#ff7726';
+  const beamColor =
+    boss.id === 'dome_overlord'
+      ? '#5ef2ff'
+      : boss.id === 'frost_colossus'
+        ? '#7ef6ff'
+        : boss.id === 'omega_titan'
+          ? '#e066ff'
+          : '#ff7726';
   const thickness = 20 + Math.sin(timeSec * 42) * 5;
 
   // Clip ray visually at ground line if pointing downward into deck
@@ -2009,9 +3082,14 @@ export function drawBoss(
     !dying && (boss.attackState === 'telegraph' || boss.attackState === 'laser_sweep')
       ? 0.65 + Math.sin(timeSec * 28) * 0.35
       : 0;
-  const hoverOffset = boss.id === 'dome_overlord' ? (dying ? Math.sin(timeSec * 22) * 3 : Math.sin(timeSec * 4.5) * 8) : 0;
+  const hoverOffset =
+    boss.id === 'dome_overlord' || boss.id === 'omega_titan'
+      ? dying
+        ? Math.sin(timeSec * 22) * 3
+        : Math.sin(timeSec * 4.5) * 8
+      : 0;
   const bodyMotion =
-    boss.id === 'dome_overlord'
+    boss.id === 'dome_overlord' || boss.id === 'omega_titan'
       ? hoverOffset
       : boss.attackState === 'charge'
         ? Math.sin(timeSec * 36) * 4
@@ -2295,6 +3373,218 @@ export function drawBoss(
     drawSteelPlate(ctx, -38, -h + 2 + bob, 76, 28, shadeColor(boss.primaryColor, 0.12), boss.secondaryColor, 8, 3.2, 0.3);
     ctx.fillStyle = isOverdrive ? '#ff461e' : '#ffdf6b';
     ctx.fillRect(6, -h + 12 + bob, 22, 7);
+  } else if (boss.id === 'frost_colossus') {
+    // Frost Colossus: twin giant counter-rotating helical ice drills + crystalline frosted carapace
+    // Heavy frosted treads
+    drawTreadUnit(ctx, -hw * 0.88, -38, hw * 1.76, 38, wheelSpin * 0.85, {
+      id: 'paint_arctic_camo',
+      slot: 'paint',
+      name: '',
+      nameEn: '',
+      tag: '',
+      iconKey: '',
+      weight: 0,
+      unlock: { type: 'default' },
+      statMods: {},
+      primaryColor: boss.primaryColor,
+      secondaryColor: boss.secondaryColor,
+      accentColor: boss.accentColor,
+      trimColor: INK,
+      decalTint: '#eefaff',
+      wearLevel: 0.45,
+    });
+
+    // Main glacial armored fortress body
+    drawSteelPlate(ctx, -hw * 0.8, -h + 22 + bob, hw * 1.6, h - 56, boss.primaryColor, boss.secondaryColor, 16, 4, 0.32);
+
+    // Jagged translucent crystalline ice dorsal armor plates
+    for (const [ix, ih] of [
+      [-hw * 0.62, 42],
+      [-hw * 0.25, 56],
+      [hw * 0.12, 48],
+    ] as const) {
+      tracePolygon(ctx, [
+        [ix - 18, -h + 28 + bob],
+        [ix - 4, -h + 28 - ih + bob],
+        [ix + 20, -h + 28 + bob],
+      ]);
+      ctx.fillStyle = '#9ef4ff';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      // White specular facet highlight
+      tracePolygon(ctx, [
+        [ix - 12, -h + 26 + bob],
+        [ix - 4, -h + 32 - ih + bob],
+        [ix + 4, -h + 26 + bob],
+      ]);
+      ctx.fillStyle = 'rgba(255,255,255,0.68)';
+      ctx.fill();
+    }
+
+    // Glowing cryo heart window in torso
+    const cryoGlow = 0.72 + Math.sin(timeSec * (isOverdrive ? 20 : 8)) * 0.25;
+    traceRoundRect(ctx, -hw * 0.3, -h * 0.62 + bob, hw * 0.6, h * 0.34, 12);
+    ctx.fillStyle = '#0e2230';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+    const cg = ctx.createRadialGradient(0, -h * 0.45 + bob, 4, 0, -h * 0.45 + bob, hw * 0.34);
+    cg.addColorStop(0, '#ffffff');
+    cg.addColorStop(0.42, '#7ef6ff');
+    cg.addColorStop(1, withAlpha('#1a7fa6', cryoGlow));
+    traceRoundRect(ctx, -hw * 0.24, -h * 0.58 + bob, hw * 0.48, h * 0.26, 8);
+    ctx.fillStyle = cg;
+    ctx.fill();
+
+    // Giant twin helical ice drill arms (upper & lower, rotating fast during charge!)
+    const drillSpin = dying ? 0 : (timeSec * (boss.attackState === 'charge' ? 28 : 10)) % 1;
+    const drawIceDrill = (dy: number, scale: number, dirSign: number) => {
+      ctx.save();
+      ctx.translate(hw * 0.46, dy + bob);
+      ctx.scale(scale, scale);
+      drawSteelPlate(ctx, -18, -20, 32, 40, '#3a5d73', '#1c303d', 6, 3, 0.32);
+      tracePolygon(ctx, [
+        [10, -24],
+        [84, 0],
+        [10, 24],
+      ]);
+      const dg = ctx.createLinearGradient(10, -24, 10, 24);
+      dg.addColorStop(0, '#f0fdff');
+      dg.addColorStop(0.45, '#72e3f7');
+      dg.addColorStop(1, '#266882');
+      ctx.fillStyle = dg;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3.2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.6;
+      for (let i = 0; i < 4; i++) {
+        const k = (i + (dirSign > 0 ? drillSpin : 1 - drillSpin)) / 4;
+        const gx = 12 + k * 66;
+        const hh = (1 - k) * 22;
+        ctx.beginPath();
+        ctx.moveTo(gx - 5, -hh);
+        ctx.lineTo(gx + 5, hh);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+    drawIceDrill(-h * 0.68, 0.85, -1);
+    drawIceDrill(-h * 0.36, 1.05, 1);
+
+    // Visor crown head
+    drawSteelPlate(ctx, -34, -h + 4 + bob, 72, 26, '#5f91ad', '#2c4a5e', 8, 3.2, 0.34);
+    ctx.fillStyle = isOverdrive ? '#ff5436' : '#9af9ff';
+    ctx.fillRect(4, -h + 13 + bob, 26, 7);
+    drawRivetRow(ctx, -hw * 0.72, -48 + bob, hw * 0.32, -48 + bob, 5, 2.6, '#d9f6ff');
+  } else if (boss.id === 'omega_titan') {
+    // Omega Titan: heavy levitating orbital dreadnought battleship with twin wing thrusters & orbital cannons
+    const hover = hoverOffset;
+
+    // Swept rear & side armored thruster wings
+    for (const side of [-1, 1] as const) {
+      const wx = side * hw * 0.82;
+      tracePolygon(ctx, [
+        [side * hw * 0.4, -h * 0.54 + hover],
+        [wx + side * 26, -h * 0.78 + hover],
+        [wx + side * 12, -h * 0.34 + hover],
+        [side * hw * 0.42, -h * 0.24 + hover],
+      ]);
+      ctx.fillStyle = shadeColor(boss.primaryColor, side > 0 ? 0.12 : -0.08);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3.8;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Violet-cyan plasma thruster plume underneath each wing
+      const plumeH = 34 + Math.sin(timeSec * 28 + side) * 10;
+      const pg = ctx.createLinearGradient(wx, -h * 0.34 + hover, wx, -h * 0.34 + hover + plumeH);
+      pg.addColorStop(0, '#ffffff');
+      pg.addColorStop(0.32, '#63f7ff');
+      pg.addColorStop(0.7, '#e066ff');
+      pg.addColorStop(1, 'rgba(224,102,255,0)');
+      tracePolygon(ctx, [
+        [wx - 18, -h * 0.34 + hover],
+        [wx + 18, -h * 0.34 + hover],
+        [wx, -h * 0.34 + hover + plumeH],
+      ]);
+      ctx.fillStyle = pg;
+      ctx.fill();
+
+      // Wingtip neon energy trim strip
+      ctx.fillStyle = isOverdrive ? '#ff4d94' : '#63f7ff';
+      ctx.fillRect(wx - 12, -h * 0.46 + hover, 24, 6);
+    }
+
+    // Central dreadnought thruster belly cone
+    const midPlume = 28 + Math.sin(timeSec * 32) * 8;
+    const mpg = ctx.createLinearGradient(0, -34 + hover, 0, -34 + hover + midPlume);
+    mpg.addColorStop(0, '#ffffff');
+    mpg.addColorStop(0.5, '#e066ff');
+    mpg.addColorStop(1, 'rgba(224,102,255,0)');
+    tracePolygon(ctx, [
+      [-28, -34 + hover],
+      [28, -34 + hover],
+      [0, -34 + hover + midPlume],
+    ]);
+    ctx.fillStyle = mpg;
+    ctx.fill();
+
+    // Main hexagonal battleship hull
+    drawSteelPlate(ctx, -hw * 0.78, -h * 0.72 + hover, hw * 1.56, h * 0.48, boss.primaryColor, boss.secondaryColor, 18, 4.2, 0.34);
+
+    // Upper orbital command bridge citadel with glowing energy pylons
+    drawSteelPlate(ctx, -hw * 0.46, -h * 0.94 + hover, hw * 0.92, h * 0.3, shadeColor(boss.primaryColor, 0.16), boss.secondaryColor, 12, 3.6, 0.38);
+    // Glowing neon cyber circuit trim lines across hull
+    ctx.strokeStyle = '#63f7ff';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.7, -h * 0.56 + hover);
+    ctx.lineTo(-hw * 0.3, -h * 0.56 + hover);
+    ctx.lineTo(-hw * 0.18, -h * 0.36 + hover);
+    ctx.moveTo(hw * 0.7, -h * 0.56 + hover);
+    ctx.lineTo(hw * 0.3, -h * 0.56 + hover);
+    ctx.stroke();
+
+    // Twin front orbital rail cannons
+    drawSteelPlate(ctx, hw * 0.32, -h * 0.56 + hover, 70, 12, '#8c80b8', '#332954', 3, 2.8, 0.38);
+    drawSteelPlate(ctx, hw * 0.3, -h * 0.38 + hover, 62, 12, '#7b6ea8', '#2a2147', 3, 2.8, 0.34);
+    ctx.fillStyle = '#e066ff';
+    ctx.fillRect(hw * 0.46, -h * 0.52 + hover, 36, 4);
+    ctx.fillRect(hw * 0.42, -h * 0.34 + hover, 32, 4);
+
+    // Central orbital bridge eye slit
+    traceRoundRect(ctx, -36, -h * 0.84 + hover, 72, 15, 7);
+    ctx.fillStyle = '#120a24';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+    ctx.fillStyle = isOverdrive ? '#ff427d' : '#63f7ff';
+    ctx.beginPath();
+    ctx.arc(12, -h * 0.765 + hover, 6.2 + telegraphGlow * 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Floating orbital ring halo encircling core
+    ctx.save();
+    ctx.strokeStyle = withAlpha('#e066ff', 0.65 + Math.sin(timeSec * 12) * 0.25);
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([14, 10]);
+    ctx.lineDashOffset = -timeSec * 52;
+    ctx.beginPath();
+    ctx.ellipse(0, -h * 0.48 + hover, hw * 0.98, 22, -0.06, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    drawRivetRow(ctx, -hw * 0.68, -h * 0.32 + hover, hw * 0.18, -h * 0.32 + hover, 6, 2.6, '#d9d2ff');
   } else {
     // dome_overlord: hovering storm fortress citadel (synced hoverOffset!)
     const hover = hoverOffset;

@@ -148,14 +148,26 @@ export function drawProceduralBackground(
   skyTint?: string,
   cameraY = 0,
 ): void {
-  const isFoundry = themeKey.includes('foundry');
-  const isFortress = themeKey.includes('fortress');
-  const isArena = themeKey.includes('arena') || themeKey.includes('pit') || themeKey.includes('dock');
+  const isGlacier = themeKey.includes('glacier') || themeKey.includes('frost');
+  const isOrbital = themeKey.includes('orbital') || themeKey.includes('sky');
+  const isFoundry = themeKey.includes('foundry') || themeKey.includes('furnace');
+  const isFortress = themeKey.includes('fortress') || themeKey.includes('dock');
+  const isArena =
+    !isGlacier && !isOrbital && (themeKey.includes('arena') || themeKey.includes('pit'));
   const vertShift = Math.max(-28, Math.min(28, -cameraY * 0.25));
 
   // Atmospheric gradient sky (overscanned vertically so upward cameraY never reveals bare gap)
   const skyGrad = ctx.createLinearGradient(0, -40, 0, groundY + vertShift + 40);
-  if (isFoundry) {
+  if (isGlacier) {
+    skyGrad.addColorStop(0, '#0f283b');
+    skyGrad.addColorStop(0.48, '#285675');
+    skyGrad.addColorStop(1, '#84b8d1');
+  } else if (isOrbital) {
+    skyGrad.addColorStop(0, '#14112e');
+    skyGrad.addColorStop(0.42, '#432863');
+    skyGrad.addColorStop(0.78, '#b85b6a');
+    skyGrad.addColorStop(1, '#f0a66e');
+  } else if (isFoundry) {
     skyGrad.addColorStop(0, '#1e1210');
     skyGrad.addColorStop(0.55, '#4c261c');
     skyGrad.addColorStop(1, '#9e4b24');
@@ -184,16 +196,48 @@ export function drawProceduralBackground(
   const farStartIdx = Math.floor((cameraX * 0.14) / farSpan) - 2;
   const farEndIdx = farStartIdx + Math.ceil(width / farSpan) + 5;
   ctx.save();
+  if (isGlacier) {
+    // Soft arctic aurora ribbon drifting high in sky
+    const ag = ctx.createLinearGradient(0, 30, 0, 210);
+    ag.addColorStop(0, 'rgba(98, 255, 224, 0)');
+    ag.addColorStop(0.5, `rgba(98, 245, 232, ${(0.18 + Math.sin(timeSec * 0.9) * 0.06).toFixed(3)})`);
+    ag.addColorStop(1, 'rgba(130, 180, 255, 0)');
+    ctx.fillStyle = ag;
+    ctx.beginPath();
+    ctx.moveTo(0, 140);
+    for (let x = 0; x <= width; x += 64) {
+      ctx.lineTo(x, 110 + Math.sin(timeSec * 0.6 + x * 0.008) * 32);
+    }
+    ctx.lineTo(width, 230);
+    ctx.lineTo(0, 230);
+    ctx.closePath();
+    ctx.fill();
+  } else if (isOrbital) {
+    // Curved orbital planetary ring arc & distant sun glow
+    ctx.strokeStyle = 'rgba(255, 210, 152, 0.25)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.ellipse(width * 0.5, groundY + 460, width * 0.92, 520, -0.05, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(110, 242, 255, 0.28)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
   for (let i = farStartIdx; i <= farEndIdx; i++) {
     const x = Math.round(i * farSpan - cameraX * 0.14);
     const cloudY = 95 + hash01(i * 1.37 + 11.3) * 90;
-    const cloudColor = isFoundry
-      ? 'rgba(56, 26, 18, 0.55)'
-      : isFortress
-        ? 'rgba(20, 32, 46, 0.6)'
-        : isArena
-          ? 'rgba(22, 18, 16, 0.45)'
-          : 'rgba(66, 56, 48, 0.42)';
+    const cloudColor = isGlacier
+      ? 'rgba(218, 244, 255, 0.26)'
+      : isOrbital
+        ? 'rgba(255, 196, 158, 0.22)'
+        : isFoundry
+          ? 'rgba(56, 26, 18, 0.55)'
+          : isFortress
+            ? 'rgba(20, 32, 46, 0.6)'
+            : isArena
+              ? 'rgba(22, 18, 16, 0.45)'
+              : 'rgba(66, 56, 48, 0.42)';
     ctx.fillStyle = cloudColor;
     ctx.beginPath();
     ctx.arc(x, cloudY, 74, 0, Math.PI * 2);
@@ -204,10 +248,68 @@ export function drawProceduralBackground(
   ctx.restore();
 
   // Midground architecture by theme (stable world indices, zero scroll flicker!)
-  const midSpan = isFortress ? 260 : 180;
+  const midSpan = isFortress ? 260 : isGlacier ? 220 : 180;
   const midStartIdx = Math.floor((cameraX * 0.32) / midSpan) - 2;
   const midEndIdx = midStartIdx + Math.ceil(width / midSpan) + 4;
-  if (isFoundry) {
+  if (isGlacier) {
+    // Jagged glacial peaks & steel polar research rigs
+    for (let i = midStartIdx; i <= midEndIdx; i++) {
+      const x = Math.round(i * midSpan - cameraX * 0.32);
+      const peakH = 190 + (Math.abs(i * 47) % 130);
+      tracePolygon(ctx, [
+        [x - 20, groundY],
+        [x + 62, groundY - peakH],
+        [x + 118, groundY - peakH * 0.62],
+        [x + 158, groundY - peakH * 0.85],
+        [x + 235, groundY],
+      ]);
+      ctx.fillStyle = '#3c6b87';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      // Bright snowcap bevel facet
+      tracePolygon(ctx, [
+        [x + 62, groundY - peakH],
+        [x + 88, groundY - peakH + 46],
+        [x + 42, groundY - peakH + 62],
+      ]);
+      ctx.fillStyle = '#d9f4ff';
+      ctx.fill();
+      if (Math.abs(i) % 2 === 0) {
+        // Polar steel rig tower
+        drawSteelPlate(ctx, x + 98, groundY - 170, 32, 170, '#5a6d7a', '#2c3840', 3, 2.2, 0.25);
+        ctx.fillStyle = '#78f2ff';
+        ctx.fillRect(x + 106, groundY - 150, 16, 6);
+      }
+    }
+  } else if (isOrbital) {
+    // Silhouetted orbital shipyards, skybridge trusses & sunward beacon towers
+    for (let i = midStartIdx; i <= midEndIdx; i++) {
+      const x = Math.round(i * midSpan - cameraX * 0.32);
+      const towerH = 180 + (Math.abs(i * 37) % 150);
+      ctx.fillStyle = '#2d1e4a';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.4;
+      ctx.fillRect(x + 24, groundY - towerH, 68, towerH);
+      ctx.strokeRect(x + 24, groundY - towerH, 68, towerH);
+      // Glowing orbital windows & beacon mast
+      ctx.fillStyle = Math.abs(i) % 2 === 0 ? '#63f7ff' : '#ff4eb8';
+      for (let wy = groundY - towerH + 22; wy < groundY - 36; wy += 32) {
+        ctx.fillRect(x + 36, wy, 44, 6);
+      }
+      ctx.strokeStyle = '#ff98d6';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 58, groundY - towerH);
+      ctx.lineTo(x + 58, groundY - towerH - 42);
+      ctx.stroke();
+      ctx.fillStyle = '#fff5b8';
+      ctx.beginPath();
+      ctx.arc(x + 58, groundY - towerH - 42, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isFoundry) {
     // Massive steel columns, hanging chains & molten slag glow
     for (let i = midStartIdx; i <= midEndIdx; i++) {
       const x = Math.round(i * midSpan - cameraX * 0.32);
@@ -339,9 +441,17 @@ export function drawAtmosphereOverlay(
   timeSec: number,
   cameraX = 0,
 ): void {
+  const isGlacier = themeKey.includes('glacier') || themeKey.includes('frost');
+  const isOrbital = themeKey.includes('orbital') || themeKey.includes('sky');
   const isFoundry = themeKey.includes('foundry') || themeKey.includes('furnace');
   const isFortress = themeKey.includes('fortress') || themeKey.includes('dock');
-  const isArena = themeKey.includes('arena') || themeKey.includes('pit') || themeKey.includes('dock') || themeKey.includes('furnace');
+  const isArena =
+    themeKey.includes('arena') ||
+    themeKey.includes('pit') ||
+    themeKey.includes('dock') ||
+    themeKey.includes('furnace') ||
+    themeKey.includes('frost') ||
+    themeKey.includes('sky');
 
   ctx.save();
   if (isArena) {
@@ -350,7 +460,15 @@ export function drawAtmosphereOverlay(
       const lx = width * (i === 0 ? 0.16 : 0.84);
       const sway = Math.sin(timeSec * 0.85 + i * 2.4) * 140 + (i === 0 ? 110 : -110);
       const sg = ctx.createLinearGradient(lx, 0, lx + sway, groundY);
-      const beamCol = isFortress ? '170, 232, 255' : isFoundry ? '255, 190, 110' : '255, 226, 154';
+      const beamCol = isGlacier
+        ? '148, 240, 255'
+        : isOrbital
+          ? '230, 148, 255'
+          : isFortress
+            ? '170, 232, 255'
+            : isFoundry
+              ? '255, 190, 110'
+              : '255, 226, 154';
       sg.addColorStop(0, `rgba(${beamCol}, 0.14)`);
       sg.addColorStop(0.7, `rgba(${beamCol}, 0.04)`);
       sg.addColorStop(1, `rgba(${beamCol}, 0)`);
@@ -379,7 +497,50 @@ export function drawAtmosphereOverlay(
     }
   }
 
-  if (isFoundry) {
+  if (isGlacier) {
+    // Low frost mist hugging glacial floor
+    const mist = ctx.createLinearGradient(0, groundY - 96, 0, groundY + 12);
+    mist.addColorStop(0, 'rgba(195, 244, 255, 0)');
+    mist.addColorStop(1, 'rgba(195, 244, 255, 0.22)');
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, groundY - 96, width, 108);
+
+    // Swirling polar snowfall flakes
+    for (let i = 0; i < 42; i++) {
+      const spd = 72 + (i % 5) * 28;
+      const drift = Math.sin(timeSec * (1.2 + (i % 3) * 0.4) + i * 1.7) * 32;
+      const sx = ((hash01(i * 13.7) * width - timeSec * 52 - cameraX * 0.16 + drift) % width + width) % width;
+      const sy = (hash01(i * 19.3) * groundY + timeSec * spd) % groundY;
+      const r = 1.6 + (i % 3) * 1.1;
+      ctx.fillStyle = i % 4 === 0 ? 'rgba(170, 245, 255, 0.72)' : 'rgba(244, 252, 255, 0.68)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isOrbital) {
+    // Sweeping sunlit high-altitude cloud streams
+    for (let i = 0; i < 7; i++) {
+      const cy = 65 + hash01(i * 7.1) * (groundY - 190);
+      const cw = 180 + (i % 3) * 95;
+      const spd = 28 + (i % 4) * 16;
+      const cx = ((hash01(i * 5.9) * (width + cw) - timeSec * spd - cameraX * 0.1) % (width + cw) + (width + cw)) % (width + cw) - cw;
+      const cg = ctx.createLinearGradient(cx, cy, cx + cw, cy);
+      cg.addColorStop(0, 'rgba(255, 214, 168, 0)');
+      cg.addColorStop(0.5, i % 2 === 0 ? 'rgba(255, 224, 184, 0.16)' : 'rgba(182, 134, 255, 0.14)');
+      cg.addColorStop(1, 'rgba(255, 214, 168, 0)');
+      ctx.fillStyle = cg;
+      ctx.fillRect(cx, cy, cw, 16 + (i % 3) * 8);
+    }
+    // Golden orbital sunset dust motes
+    for (let i = 0; i < 22; i++) {
+      const dx = ((hash01(i * 11.1) * width + timeSec * (24 + (i % 4) * 8) - cameraX * 0.12) % width + width) % width;
+      const dy = 70 + hash01(i * 6.7) * (groundY - 110) + Math.sin(timeSec * 1.6 + i) * 12;
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(110, 246, 255, 0.42)' : 'rgba(255, 232, 168, 0.42)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 1.5 + (i % 3) * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isFoundry) {
     // Bottom warm molten heat glow pulse
     const pulse = 0.09 + Math.sin(timeSec * 2.4) * 0.04;
     const heat = ctx.createLinearGradient(0, groundY - 140, 0, groundY);
@@ -1206,6 +1367,62 @@ export function drawPlatform(
       ctx.lineTo(tx + 36, y + height);
       ctx.stroke();
     }
+  } else if (p.kind === 'ice_deck') {
+    // Low-friction crystalline ice deck with diagonal specular stripes & icicles underneath
+    const ig = ctx.createLinearGradient(x, y, x, y + height);
+    ig.addColorStop(0, '#dbf8ff');
+    ig.addColorStop(0.35, '#86d8f0');
+    ig.addColorStop(1, '#397b99');
+    traceRoundRect(ctx, x, y, width, height, 5);
+    ctx.fillStyle = ig;
+    ctx.fill();
+
+    // Diagonal translucent glossy ice sheen stripes
+    ctx.save();
+    traceRoundRect(ctx, x + 2, y + 1, width - 4, height - 2, 4);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    for (let sx = x - 18; sx < x + width + 24; sx += 38) {
+      tracePolygon(ctx, [
+        [sx, y + height],
+        [sx + 10, y + height],
+        [sx + 24, y],
+        [sx + 14, y],
+      ]);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillRect(x, y, width, 3.5);
+    ctx.restore();
+
+    traceRoundRect(ctx, x, y, width, height, 5);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    // Soft rounded hanging frost glaze along bottom rim (4–9px, avoids reading like spikes)
+    ctx.save();
+    const baseY = y + height - 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x + 6, baseY);
+    for (let ix = x + 6; ix < x + width - 10; ix += 22) {
+      const segW = Math.min(22, x + width - 6 - ix);
+      const drop = 4 + hash01(ix * 0.23) * 5;
+      ctx.quadraticCurveTo(ix + segW * 0.35, baseY + drop, ix + segW * 0.55, baseY + drop * 0.85);
+      ctx.quadraticCurveTo(ix + segW * 0.82, baseY + drop * 0.35, ix + segW, baseY);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(208, 246, 255, 0.72)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(66, 138, 174, 0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp icy cyan caution corners instead of yellow
+    drawHazardStripes(ctx, x + 3, y + 2, 18, 5, 4, '#6cf6ff', '#1b3545');
+    drawHazardStripes(ctx, x + width - 21, y + 2, 18, 5, 4, '#6cf6ff', '#1b3545');
+    return;
   } else {
     drawSteelPlate(ctx, x, y, width, height, '#7a7e7b', '#3e4240', 4, 2.8, 0.32);
   }
@@ -1941,6 +2158,98 @@ export function drawHazard(ctx: CanvasRenderingContext2D, h: HazardSnapshot, tim
       }
       break;
     }
+    case 'cryo_vent': {
+      // Pressurized liquid-nitrogen polar frost grate valve
+      drawSteelPlate(ctx, h.x - 4, h.y + 6, h.width + 8, h.height, '#3c5d73', '#1c3140', 4, 2.5, 0.28);
+      drawHazardStripes(ctx, h.x + 2, h.y + 8, h.width - 4, 6, 5, '#7ef6ff', '#162936');
+      if (h.active) {
+        const g = ctx.createLinearGradient(0, h.y - 54, 0, h.y + 12);
+        g.addColorStop(0, 'rgba(180, 248, 255, 0.08)');
+        g.addColorStop(0.35, 'rgba(104, 232, 255, 0.68)');
+        g.addColorStop(0.8, 'rgba(210, 252, 255, 0.92)');
+        g.addColorStop(1, '#ffffff');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        const cols = Math.max(5, Math.round(h.width / 22));
+        ctx.moveTo(h.x + 2, h.y + 10);
+        for (let i = 0; i <= cols; i++) {
+          const px = h.x + 2 + (i / cols) * (h.width - 4);
+          const wave = Math.sin(timeSec * 22 + i * 1.9) * 8;
+          ctx.lineTo(px, h.y - 50 + (i % 2 === 0 ? wave : wave - 6));
+        }
+        ctx.lineTo(h.x + h.width - 2, h.y + 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(220, 252, 255, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Swirling diamond cryo crystals rising inside mist
+        for (let i = 0; i < 6; i++) {
+          const life = (timeSec * 2.2 + i * 0.17) % 1;
+          const cx = h.x + 12 + hash01(i * 9.3 + h.x) * Math.max(10, h.width - 24);
+          const cy = h.y + 6 - life * 58;
+          ctx.fillStyle = `rgba(255, 255, 255, ${(1 - life) * 0.85})`;
+          tracePolygon(ctx, [
+            [cx, cy - 5],
+            [cx + 4, cy],
+            [cx, cy + 5],
+            [cx - 4, cy],
+          ]);
+          ctx.fill();
+        }
+      } else if (h.warning) {
+        const pulse = 0.4 + Math.sin(timeSec * 22) * 0.35;
+        ctx.fillStyle = `rgba(128, 242, 255, ${pulse})`;
+        ctx.fillRect(h.x + 4, h.y + 1, h.width - 8, 8);
+      }
+      break;
+    }
+    case 'updraft_vent': {
+      // Giant vertical orbital air-lift turbine vent with rising wind ribbon streams
+      const baseY = h.y + h.height;
+      // Soft translucent upward column guide
+      const ag = ctx.createLinearGradient(0, h.y, 0, baseY);
+      ag.addColorStop(0, 'rgba(130, 242, 255, 0)');
+      ag.addColorStop(0.5, 'rgba(130, 242, 255, 0.14)');
+      ag.addColorStop(1, 'rgba(180, 250, 255, 0.34)');
+      ctx.fillStyle = ag;
+      ctx.fillRect(h.x, h.y, h.width, h.height);
+
+      // Floor turbine fan grating housing
+      drawSteelPlate(ctx, h.x - 6, baseY - 14, h.width + 12, 16, '#485d6b', '#212d36', 4, 2.6, 0.28);
+      drawHazardStripes(ctx, h.x, baseY - 11, h.width, 5, 6, '#6cf6ff', '#162129');
+
+      // Animated rising wind streaks & upward chevron arrows
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) {
+        const sx = h.x + ((i + 0.5) / 4) * h.width;
+        const cycle = (timeSec * 1.9 + i * 0.26) % 1;
+        const sy = baseY - 16 - cycle * Math.max(40, h.height - 26);
+        const alpha = Math.sin(cycle * Math.PI) * 0.72;
+        ctx.strokeStyle = `rgba(218, 252, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.sin(cycle * 9 + i) * 5, sy + 24);
+        ctx.lineTo(sx - Math.sin(cycle * 9 + i) * 5, sy);
+        ctx.stroke();
+      }
+      // Subtle repeating rising chevron signifier in column center
+      const cx = h.x + h.width * 0.5;
+      for (let k = 0; k < 2; k++) {
+        const cPhase = (timeSec * 1.3 + k * 0.5) % 1;
+        const cy = baseY - 24 - cPhase * Math.max(40, h.height - 40);
+        const ca = Math.sin(cPhase * Math.PI) * 0.58;
+        ctx.strokeStyle = `rgba(128, 245, 255, ${ca.toFixed(3)})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx - 16, cy + 9);
+        ctx.lineTo(cx, cy - 4);
+        ctx.lineTo(cx + 16, cy + 9);
+        ctx.stroke();
+      }
+      break;
+    }
   }
   ctx.restore();
 }
@@ -2427,6 +2736,164 @@ export function drawProjectile(
       ctx.stroke();
       break;
     }
+    case 'pellet': {
+      // Superheated steel buckshot bead with fiery orange-gold streak tail
+      ctx.strokeStyle = withAlpha(p.color || '#ff9e38', 0.72);
+      ctx.lineWidth = Math.max(2.6, p.radius * 0.9);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-16, 0);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(3.6, p.radius), 0, Math.PI * 2);
+      ctx.fillStyle = '#fff5b8';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      break;
+    }
+    case 'missile': {
+      // Sleek finned homing missile + billowing white smoke cone & fiery thruster
+      const flicker = paused ? 5 : Math.abs(Math.sin(timeSec * 40 + p.x * 0.04)) * 7;
+      ctx.fillStyle = 'rgba(242, 242, 240, 0.78)';
+      ctx.beginPath();
+      ctx.arc(-20, 0, 5 + (paused ? 0 : Math.sin(timeSec * 28) * 1.4), 0, Math.PI * 2);
+      ctx.fill();
+      tracePolygon(ctx, [
+        [-12, -4],
+        [-22 - flicker, 0],
+        [-12, 4],
+      ]);
+      ctx.fillStyle = '#ffdf5e';
+      ctx.fill();
+      // Tail stabilizer fins
+      tracePolygon(ctx, [
+        [-12, -9],
+        [-5, -4],
+        [-12, -3],
+      ]);
+      ctx.fillStyle = '#595550';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      tracePolygon(ctx, [
+        [-12, 9],
+        [-5, 4],
+        [-12, 3],
+      ]);
+      ctx.fill();
+      ctx.stroke();
+      // Missile body + pointed crimson seeker cone
+      traceRoundRect(ctx, -11, -4.8, 19, 9.6, 3);
+      ctx.fillStyle = '#e8e4da';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      tracePolygon(ctx, [
+        [7, -4.8],
+        [15, 0],
+        [7, 4.8],
+      ]);
+      ctx.fillStyle = p.color || '#ff5230';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'cryo_orb': {
+      // Rotating crystalline ice-orb sphere with radiating frost halo
+      ctx.rotate(paused ? 0 : timeSec * 8);
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 1.45, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha('#7ef6ff', 0.32);
+      ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const rr = i % 2 === 0 ? p.radius * 1.25 : p.radius * 0.72;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.color || '#8ef6ff';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 0.44, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      break;
+    }
+    case 'turret_bullet': {
+      // Crisp bright cyan-gold compact autocannon dart
+      traceRoundRect(ctx, -8, -2.6, 16, 5.2, 2.5);
+      ctx.fillStyle = p.color || '#6cf6b8';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-3, -1.1, 8, 2.2);
+      break;
+    }
+    case 'emp_wave': {
+      // Expanding electromagnetic crescent arc crackling with blue-white charge
+      const r = Math.max(16, p.radius * 1.4);
+      ctx.strokeStyle = p.color || '#63f0ff';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, 0, r, -0.78, 0.78);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, 0, r * 0.94, -0.62, 0.62);
+      ctx.stroke();
+      break;
+    }
+    case 'orbital_beam': {
+      // Undo projectile rotation so vertical sky pillar stays perfectly upright!
+      ctx.rotate(-p.angle);
+      const prog = p.maxLifeMs > 0 ? Math.min(1, p.ageMs / p.maxLifeMs) : 0.6;
+      const col = p.color || '#e066ff';
+      const beamTop = -Math.max(520, p.y + 80);
+      const beamBottom = 64;
+      if (prog < 0.45) {
+        // Red pulsing targeting warning column before orbital discharge
+        const blink = 0.42 + Math.sin(timeSec * 36) * 0.3;
+        const ww = Math.max(8, p.radius * 0.85);
+        ctx.fillStyle = withAlpha('#ff3824', blink * 0.48);
+        ctx.fillRect(-ww, beamTop, ww * 2, beamBottom - beamTop);
+        ctx.strokeStyle = withAlpha('#ff4d36', blink * 0.9);
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath();
+        ctx.moveTo(0, beamTop);
+        ctx.lineTo(0, beamBottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // Blinding thick white-blue-violet orbital laser beam
+        const w = Math.max(26, p.radius * 2.2);
+        const bg = ctx.createLinearGradient(-w, 0, w, 0);
+        bg.addColorStop(0, withAlpha(col, 0));
+        bg.addColorStop(0.24, col);
+        bg.addColorStop(0.5, '#ffffff');
+        bg.addColorStop(0.76, '#63f7ff');
+        bg.addColorStop(1, withAlpha('#63f7ff', 0));
+        ctx.fillStyle = bg;
+        ctx.fillRect(-w, beamTop, w * 2, beamBottom - beamTop);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-w * 0.32, beamTop, w * 0.64, beamBottom - beamTop);
+      }
+      break;
+    }
   }
   ctx.restore();
 }
@@ -2605,16 +3072,139 @@ export function drawEntityWorldHud(
   ctx.restore();
 }
 
-export function drawScreenOverlays(
+/**
+ * Draws a minimal diegetic world-space target arrow/light pillar during tutorial mode (no long prose).
+ */
+export function drawTutorialWorldBeacon(
   ctx: CanvasRenderingContext2D,
   snapshot: GameSnapshot,
   timeSec: number,
 ): void {
+  const step = snapshot.tutorialStep;
+  if (!step || step.completed) return;
+
+  const player = snapshot.entities.find((e) => e.isPlayer && e.alive);
+  if (!player) return;
+
+  const id = step.id.toLowerCase();
+  let targetX = player.x + 220;
+  let targetY = snapshot.groundY;
+  let beaconColor = '#ffbe38';
+
+  if (id.includes('move') || id.includes('jump')) {
+    const pad = snapshot.jumpPads?.[0];
+    const plat = snapshot.platforms.find((p) => !p.broken && p.y < snapshot.groundY - 40);
+    if (pad) {
+      targetX = pad.x + pad.width * 0.5;
+      targetY = pad.y;
+    } else if (plat) {
+      targetX = plat.x + plat.width * 0.5;
+      targetY = plat.y;
+    } else {
+      targetX = Math.min(snapshot.worldWidth - 120, player.x + 210);
+      targetY = snapshot.groundY;
+    }
+    beaconColor = '#63f7ff';
+  } else if (id.includes('barrel')) {
+    const barrel = snapshot.props?.find((pr) => pr.kind === 'barrel' && pr.alive);
+    if (barrel) {
+      targetX = barrel.x + barrel.width * 0.5;
+      targetY = barrel.y;
+    } else {
+      targetX = Math.min(snapshot.worldWidth - 120, player.x + 220);
+    }
+    beaconColor = '#ff7024';
+  } else if (id.includes('door') && snapshot.secretDoor && snapshot.secretDoor.active) {
+    targetX = snapshot.secretDoor.x + snapshot.secretDoor.width * 0.5;
+    targetY = snapshot.secretDoor.y;
+    beaconColor = '#ffae38';
+  } else if (
+    id.includes('melee') ||
+    id.includes('primary') ||
+    id.includes('secondary') ||
+    id.includes('overdrive') ||
+    id.includes('attack')
+  ) {
+    const enemy = snapshot.entities.find((e) => !e.isPlayer && e.alive);
+    const crate = snapshot.crates[0];
+    if (enemy) {
+      targetX = enemy.x;
+      targetY = enemy.y;
+      beaconColor = id.includes('overdrive') ? '#d56bff' : '#ff5926';
+    } else if (crate) {
+      targetX = crate.x;
+      targetY = crate.y;
+      beaconColor = '#ff9e38';
+    } else if (id.includes('overdrive')) {
+      targetX = player.x;
+      targetY = player.y;
+      beaconColor = '#d56bff';
+    }
+  } else if (id.includes('dash')) {
+    targetX = player.x + player.facing * 92;
+    targetY = player.y + 18;
+    beaconColor = '#63f7ff';
+  } else {
+    targetX = player.x + 150;
+    targetY = player.y;
+    beaconColor = '#63f7ff';
+  }
+
+  const pulse = 0.55 + Math.sin(timeSec * 6.5) * 0.28;
+  const bob = Math.sin(timeSec * 9) * 8;
+
+  ctx.save();
+  // Vertical translucent light pillar anchored at target
+  const grad = ctx.createLinearGradient(targetX, targetY - 190, targetX, targetY + 12);
+  grad.addColorStop(0, withAlpha(beaconColor, 0));
+  grad.addColorStop(1, withAlpha(beaconColor, 0.26 * pulse));
+  ctx.fillStyle = grad;
+  ctx.fillRect(targetX - 24, targetY - 190, 48, 202);
+
+  // Downward bouncing bold comic chevron arrow
+  const ay = targetY - 68 + bob;
+  tracePolygon(ctx, [
+    [targetX - 18, ay - 22],
+    [targetX + 18, ay - 22],
+    [targetX + 18, ay - 4],
+    [targetX + 26, ay - 4],
+    [targetX, ay + 20],
+    [targetX - 26, ay - 4],
+    [targetX - 18, ay - 4],
+  ]);
+  ctx.fillStyle = beaconColor;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Compact key glyph cap inside/above arrow (zero descriptive text)
+  if (step.keyHint) {
+    const label = step.keyHint.trim();
+    ctx.font = '900 13px "Arial Black", monospace';
+    const textW = typeof ctx.measureText === 'function' ? ctx.measureText(label).width : label.length * 9;
+    const boxW = Math.max(48, Math.ceil(textW) + 22);
+    drawSteelPlate(ctx, targetX - boxW * 0.5, ay - 54, boxW, 24, '#1e1915', '#14100d', 5, 2.4, 0.2, beaconColor);
+    ctx.fillStyle = '#fff9d6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, targetX, ay - 41.5);
+  }
+  ctx.restore();
+}
+
+export function drawScreenOverlays(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+  timeSec: number,
+  reducedFlash = false,
+): void {
   // Flashing comic GO! >>> arrow when zone is cleared
-  if (snapshot.advanceArrowVisible && snapshot.mode === 'pve' && !snapshot.isBossZone) {
+  if (snapshot.advanceArrowVisible && (snapshot.mode === 'pve' || snapshot.mode === 'tutorial') && !snapshot.isBossZone) {
     const pulse = Math.sin(timeSec * 10);
-    if (pulse > -0.45) {
-      const ax = LOGICAL_WIDTH - 118 + pulse * 10;
+    if (reducedFlash || pulse > -0.45) {
+      const ax = LOGICAL_WIDTH - 118 + (reducedFlash ? 0 : pulse * 10);
       const ay = 268;
       ctx.save();
       tracePolygon(ctx, [
@@ -2651,7 +3241,7 @@ export function drawScreenOverlays(
     drawHazardStripes(ctx, 0, barY - 52, LOGICAL_WIDTH, 10, 14, '#ff5926', '#181210');
     drawHazardStripes(ctx, 0, barY + 42, LOGICAL_WIDTH, 10, 14, '#ff5926', '#181210');
 
-    const blink = Math.sin(timeSec * 18) > -0.35;
+    const blink = reducedFlash || Math.sin(timeSec * 18) > -0.35;
     if (blink) {
       ctx.fillStyle = '#ffdf5e';
       ctx.strokeStyle = INK;
@@ -2668,7 +3258,7 @@ export function drawScreenOverlays(
 
   // Sudden death intense crimson edge vignette pulse
   if (snapshot.suddenDeath && (snapshot.phase === 'sudden_death' || snapshot.phase === 'playing')) {
-    const pulse = 0.22 + Math.sin(timeSec * 12) * 0.12;
+    const pulse = reducedFlash ? 0.16 : 0.22 + Math.sin(timeSec * 12) * 0.12;
     const vg = ctx.createRadialGradient(
       LOGICAL_WIDTH * 0.5,
       LOGICAL_HEIGHT * 0.5,

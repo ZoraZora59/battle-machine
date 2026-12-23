@@ -10,13 +10,14 @@ interface TrackPattern {
   waveLead: OscillatorType;
   drumStyle: 'march' | 'rock' | 'heavy' | 'boss' | 'calm';
   driveBass: boolean;
+  powerChords?: boolean;
   oneShot?: boolean;
 }
 
 const LOOKAHEAD_INTERVAL_MS = 25;
 const SCHEDULE_AHEAD_SEC = 0.11;
-const MAX_BGM_VOICES = 14;
-const MAX_SFX_VOICES = 20;
+const MAX_BGM_VOICES = 26;
+const MAX_SFX_VOICES = 24;
 
 // MIDI note -> frequency
 function midiToHz(note: number): number {
@@ -48,6 +49,7 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'square',
     drumStyle: 'rock',
     driveBass: true,
+    powerChords: true,
   },
   garage: {
     bpm: 102,
@@ -70,6 +72,7 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'square',
     drumStyle: 'march',
     driveBass: true,
+    powerChords: true,
   },
   foundry: {
     bpm: 138,
@@ -81,6 +84,7 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'sawtooth',
     drumStyle: 'heavy',
     driveBass: true,
+    powerChords: true,
   },
   fortress: {
     bpm: 142,
@@ -92,6 +96,54 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'sawtooth',
     drumStyle: 'heavy',
     driveBass: true,
+    powerChords: true,
+  },
+  glacier: {
+    bpm: 136,
+    bassA: [43, 0, 43, 46, 48, 0, 46, 43, 41, 0, 41, 43, 46, 48, 50, 0],
+    bassB: [43, 43, 46, 48, 50, 0, 48, 46, 41, 41, 44, 48, 50, 48, 46, 44],
+    leadA: [67, 70, 74, 0, 72, 70, 67, 0, 65, 69, 72, 0, 70, 67, 65, 0],
+    leadB: [74, 0, 77, 74, 72, 70, 74, 0, 72, 69, 67, 69, 70, 72, 74, 0],
+    waveBass: 'sawtooth',
+    waveLead: 'triangle',
+    drumStyle: 'march',
+    driveBass: true,
+    powerChords: true,
+  },
+  orbital: {
+    bpm: 144,
+    bassA: [45, 45, 57, 45, 48, 48, 60, 48, 43, 43, 55, 43, 41, 41, 53, 41],
+    bassB: [45, 52, 48, 55, 50, 57, 48, 52, 43, 50, 47, 52, 45, 48, 52, 55],
+    leadA: [69, 72, 76, 0, 79, 76, 72, 74, 71, 0, 74, 76, 72, 71, 69, 0],
+    leadB: [76, 79, 81, 0, 79, 76, 74, 76, 74, 71, 69, 71, 72, 76, 79, 0],
+    waveBass: 'sawtooth',
+    waveLead: 'square',
+    drumStyle: 'rock',
+    driveBass: true,
+    powerChords: true,
+  },
+  endless: {
+    bpm: 150,
+    bassA: [38, 38, 41, 38, 43, 38, 44, 43, 38, 38, 41, 43, 45, 43, 41, 38],
+    bassB: [38, 41, 38, 43, 45, 44, 43, 41, 36, 36, 39, 41, 43, 41, 39, 36],
+    leadA: [62, 65, 69, 62, 67, 65, 62, 60, 62, 65, 69, 72, 70, 69, 67, 65],
+    leadB: [69, 72, 74, 0, 72, 69, 67, 69, 70, 69, 67, 65, 62, 65, 67, 0],
+    waveBass: 'sawtooth',
+    waveLead: 'sawtooth',
+    drumStyle: 'heavy',
+    driveBass: true,
+    powerChords: true,
+  },
+  tutorial: {
+    bpm: 118,
+    bassA: [48, 0, 48, 0, 52, 0, 55, 0, 45, 0, 45, 0, 48, 0, 52, 0],
+    bassB: [41, 0, 41, 0, 45, 0, 48, 0, 43, 0, 43, 0, 47, 0, 50, 0],
+    leadA: [60, 0, 64, 67, 69, 0, 67, 64, 60, 0, 62, 64, 67, 0, 64, 0],
+    leadB: [65, 0, 69, 72, 71, 0, 69, 67, 64, 67, 72, 0, 71, 69, 67, 0],
+    waveBass: 'triangle',
+    waveLead: 'triangle',
+    drumStyle: 'calm',
+    driveBass: false,
   },
   boss: {
     bpm: 156,
@@ -103,6 +155,7 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'sawtooth',
     drumStyle: 'boss',
     driveBass: true,
+    powerChords: true,
   },
   pvp: {
     bpm: 146,
@@ -114,6 +167,7 @@ const TRACK_PATTERNS: Record<BgmTrackId, TrackPattern> = {
     waveLead: 'sawtooth',
     drumStyle: 'rock',
     driveBass: true,
+    powerChords: true,
   },
   victory: {
     bpm: 128,
@@ -421,6 +475,62 @@ export function createAudioController(): AudioControllerLike {
     }
   }
 
+  /** Dual-oscillator slightly detuned distorted power-chord layer for heavy industrial combat tracks. */
+  function playDetunedPowerChordAt(
+    startTime: number,
+    rootMidi: number,
+    duration: number,
+    volume: number,
+    target: AudioNode | null,
+  ): void {
+    if (!ctx || !target) return;
+    const release = reserveVoice('bgm');
+    if (!release) return;
+    let filter: BiquadFilterNode | null = null;
+    let outGain: GainNode | null = null;
+    try {
+      const rootHz = midiToHz(rootMidi + 12);
+      const fifthHz = midiToHz(rootMidi + 19);
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
+      oscA.type = 'sawtooth';
+      oscB.type = 'sawtooth';
+      oscA.frequency.setValueAtTime(rootHz, startTime);
+      oscB.frequency.setValueAtTime(fifthHz, startTime);
+      oscA.detune.setValueAtTime(-7, startTime);
+      oscB.detune.setValueAtTime(7, startTime);
+
+      filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1450, startTime);
+      filter.frequency.exponentialRampToValueAtTime(620, startTime + duration);
+
+      outGain = ctx.createGain();
+      outGain.gain.setValueAtTime(0.0001, startTime);
+      outGain.gain.linearRampToValueAtTime(volume, startTime + 0.009);
+      outGain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      oscA.connect(filter);
+      oscB.connect(filter);
+      filter.connect(outGain);
+      outGain.connect(target);
+
+      oscA.onended = () => {
+        disconnectSafe(filter);
+        disconnectSafe(outGain);
+        release();
+      };
+      oscA.start(startTime);
+      oscB.start(startTime);
+      oscA.stop(startTime + duration + 0.03);
+      oscB.stop(startTime + duration + 0.03);
+    } catch {
+      disconnectSafe(filter);
+      disconnectSafe(outGain);
+      release();
+    }
+  }
+
   function playNoiseAt(
     startTime: number,
     duration: number,
@@ -484,7 +594,7 @@ export function createAudioController(): AudioControllerLike {
     const minGap =
       event.type === 'fire_mg' || event.type === 'melee_saw' || event.type === 'melee_flame'
         ? 45
-        : event.type === 'hit_armor'
+        : event.type === 'hit_armor' || event.type === 'cryo_hit'
           ? 38
           : 25;
     const prev = lastEventTime.get(event.type) ?? -9999;
@@ -496,6 +606,7 @@ export function createAudioController(): AudioControllerLike {
     // Subtle ±5% pitch randomization for natural rapid-fire crunch
     const jitter =
       event.type === 'fire_mg' ||
+      event.type === 'fire_shotgun' ||
       event.type === 'hit_armor' ||
       event.type === 'melee_saw' ||
       event.type === 'melee_flame' ||
@@ -531,6 +642,16 @@ export function createAudioController(): AudioControllerLike {
         playToneAt(now, 880 * pitch, 200 * pitch, 0.19, 'sine', 0.26 * vol, sfxGain, 'sfx', pan);
         playToneAt(now, 440 * pitch, 125 * pitch, 0.17, 'sawtooth', 0.13 * vol, driveOut, 'sfx', pan);
         break;
+      case 'fire_shotgun':
+        playToneAt(now, 150 * pitch, 34, 0.24, 'sine', 0.42 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 210 * pitch, 48, 0.18, 'sawtooth', 0.24 * vol, driveOut, 'sfx', pan);
+        playNoiseAt(now, 0.22, 0.42 * vol, 'bandpass', 1480 * pitch, 220, sfxGain, 'sfx', pan, 0.9);
+        playNoiseAt(now + 0.02, 0.14, 0.22 * vol, 'highpass', 2400 * pitch, 720, sfxGain, 'sfx', pan);
+        break;
+      case 'fire_missile':
+        playToneAt(now, 260 * pitch, 540 * pitch, 0.18, 'triangle', 0.22 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.34, 0.3 * vol, 'bandpass', 880 * pitch, 2400 * pitch, sfxGain, 'sfx', pan, 1.3);
+        break;
       case 'melee_saw':
         playToneAt(now, 125 * pitch, 162 * pitch, 0.11, 'sawtooth', 0.15 * vol, driveOut, 'sfx', pan);
         playNoiseAt(now, 0.09, 0.14 * vol, 'bandpass', 1950 * pitch, 2900 * pitch, sfxGain, 'sfx', pan, 2.0);
@@ -550,6 +671,57 @@ export function createAudioController(): AudioControllerLike {
       case 'melee_hook':
         playToneAt(now, 580 * pitch, 1020 * pitch, 0.11, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
         playMetallicFm(now, 320 * pitch, 640 * pitch, 220, 0.15, 0.14 * vol, sfxGain, pan);
+        break;
+      case 'melee_emp':
+        playToneAt(now, 460 * pitch, 54, 0.34, 'sine', 0.36 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now, 920 * pitch, 140 * pitch, 0.26, 'sawtooth', 0.18 * vol, driveOut, 'sfx', pan);
+        playMetallicFm(now, 640 * pitch, 1290 * pitch, 720, 0.24, 0.2 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.22, 0.24 * vol, 'highpass', 3200, 680, sfxGain, 'sfx', pan);
+        break;
+      case 'turret_deploy':
+        playToneAt(now, 140 * pitch, 52, 0.14, 'triangle', 0.28 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.05, 420 * pitch, 580 * pitch, 0.07, 'square', 0.14 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.11, 640 * pitch, 880 * pitch, 0.08, 'square', 0.14 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.17, 880 * pitch, 1120 * pitch, 0.12, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'dash_boost':
+        playToneAt(now, 180 * pitch, 460 * pitch, 0.16, 'triangle', 0.22 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now, 0.22, 0.3 * vol, 'bandpass', 720 * pitch, 2600 * pitch, sfxGain, 'sfx', pan, 1.0);
+        break;
+      case 'overdrive_activate':
+        playToneAt(now, 110 * pitch, 48, 0.42, 'sine', 0.44 * vol, sfxGain, 'sfx', pan);
+        [293, 440, 587, 880].forEach((hz, idx) => {
+          playToneAt(now + idx * 0.045, hz * pitch, hz * pitch * 1.04, 0.44 - idx * 0.05, 'sawtooth', 0.14 * vol, driveOut, 'sfx', pan);
+        });
+        playMetallicFm(now + 0.06, 880 * pitch, 1760 * pitch, 480, 0.32, 0.18 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.36, 0.26 * vol, 'bandpass', 900, 3400, sfxGain, 'sfx', pan);
+        break;
+      case 'chip_pick':
+        [587, 784, 1046].forEach((hz, idx) => {
+          playToneAt(now + idx * 0.055, hz * pitch, hz * pitch * 1.02, 0.14, 'triangle', 0.18 * vol, sfxGain, 'sfx', pan);
+        });
+        break;
+      case 'combo_up':
+        playToneAt(now, 520 * pitch, 780 * pitch, 0.1, 'square', 0.14 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.05, 780 * pitch, 1040 * pitch, 0.13, 'triangle', 0.16 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'sniper_lock':
+        playToneAt(now, 1320 * pitch, 1780 * pitch, 0.09, 'sine', 0.16 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.07, 1780 * pitch, 2120 * pitch, 0.09, 'square', 0.09 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'cryo_hit':
+        playMetallicFm(now, 1420 * pitch, 2480 * pitch, 620, 0.18, 0.2 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.16, 0.18 * vol, 'highpass', 3600 * pitch, 1400, sfxGain, 'sfx', pan);
+        break;
+      case 'achievement_unlock':
+        [523, 659, 784, 1046, 1318].forEach((hz, idx) => {
+          playToneAt(now + idx * 0.085, hz * pitch, hz * pitch, idx === 4 ? 0.42 : 0.14, idx >= 3 ? 'sawtooth' : 'square', 0.16 * vol, sfxGain, 'sfx', pan);
+        });
+        break;
+      case 'level_up':
+        [440, 554, 659, 880, 1108].forEach((hz, idx) => {
+          playToneAt(now + idx * 0.07, hz * pitch, hz * pitch * 1.01, idx === 4 ? 0.4 : 0.13, 'triangle', 0.22 * vol, sfxGain, 'sfx', pan);
+        });
         break;
       case 'hit_armor':
         playMetallicFm(now, 430 * pitch, 910 * pitch, 380, 0.095, 0.2 * vol, sfxGain, pan);
@@ -697,6 +869,22 @@ export function createAudioController(): AudioControllerLike {
         bassTarget,
         'bgm',
       );
+      // Heavy industrial dual-oscillator detuned distorted rhythm power-chord layer
+      const chordHit =
+        pattern.powerChords &&
+        bgmDrive &&
+        (pattern.drumStyle === 'boss'
+          ? idx % 4 === 0 || idx === 14
+          : idx % 4 === 0 || (isBarB && idx === 10));
+      if (chordHit) {
+        playDetunedPowerChordAt(
+          when,
+          bassNote,
+          stepSec * (pattern.drumStyle === 'boss' ? 1.35 : 1.7),
+          pattern.drumStyle === 'boss' ? 0.055 : 0.048,
+          bgmDrive,
+        );
+      }
     }
 
     // Play FULL melody on ALL tracks including 'calm' (fixed odd-beat swallowing bug!)
@@ -718,7 +906,7 @@ export function createAudioController(): AudioControllerLike {
       }
     }
 
-    // Procedural arcade heavy-metal drum kit
+    // Procedural arcade heavy-metal drum kit (punchier layered kick & snare)
     const isKick =
       pattern.drumStyle === 'boss'
         ? idx % 4 === 0 || idx === 14 || (isBarB && idx === 10)
@@ -739,13 +927,33 @@ export function createAudioController(): AudioControllerLike {
           : idx % 2 === 1 && (idx % 4 === 2 || pattern.drumStyle === 'rock');
 
     if (isKick) {
-      playToneAt(when, 132, 36, 0.115, 'sine', pattern.drumStyle === 'calm' ? 0.16 : 0.25, bgmGain, 'bgm');
+      const isCalm = pattern.drumStyle === 'calm';
+      playToneAt(when, isCalm ? 124 : 148, 34, isCalm ? 0.115 : 0.13, 'sine', isCalm ? 0.17 : 0.28, bgmGain, 'bgm');
+      if (!isCalm) {
+        // Tight beater transient click for punchy arcade kick cut-through
+        playNoiseAt(when, 0.018, 0.06, 'bandpass', 2200, 900, bgmGain, 'bgm', 0, 1.8);
+      }
     }
     if (isSnare) {
-      playNoiseAt(when, 0.095, pattern.drumStyle === 'calm' ? 0.075 : 0.125, 'bandpass', 1850, 520, bgmGain, 'bgm');
+      const isCalm = pattern.drumStyle === 'calm';
+      playNoiseAt(when, 0.1, isCalm ? 0.075 : 0.135, 'bandpass', 1850, 500, bgmGain, 'bgm');
+      if (!isCalm) {
+        playToneAt(when, 210, 118, 0.06, 'triangle', 0.095, bgmGain, 'bgm');
+        playNoiseAt(when, 0.065, 0.068, 'highpass', 3600, 1800, bgmGain, 'bgm');
+      }
     }
     if (isHat) {
-      playNoiseAt(when, 0.03, pattern.drumStyle === 'calm' ? 0.035 : 0.055, 'highpass', 5400, 3800, bgmGain, 'bgm');
+      const openHat = (pattern.drumStyle === 'heavy' || pattern.drumStyle === 'boss') && idx === 14;
+      playNoiseAt(
+        when,
+        openHat ? 0.095 : 0.03,
+        pattern.drumStyle === 'calm' ? 0.035 : openHat ? 0.062 : 0.055,
+        'highpass',
+        openHat ? 4800 : 5400,
+        openHat ? 3200 : 3800,
+        bgmGain,
+        'bgm',
+      );
     }
   }
 

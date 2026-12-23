@@ -1,14 +1,21 @@
 import {
+  computeBuildSynergies,
   computeCombatStats,
   getChassisById,
+  getComboRank,
   getHullById,
   sanitizeUpgradeLevels,
+  type ActiveSynergySnapshot,
   type AudioEvent,
   type AudioEventType,
   type BossSnapshot,
   type CombatStats,
+  type ComboRank,
   type CrateSnapshot,
+  type DailyMutatorId,
+  type DeployableSnapshot,
   type EnemyArchetype,
+  type EnemyEliteKind,
   type EntitySnapshot,
   type GameMode,
   type HazardDef,
@@ -279,6 +286,31 @@ export interface RuntimeEntity extends EntitySnapshot {
   landingSquash: number;
   shieldParryFlash: number;
   standingPlatformIdx: number;
+  dashCooldownMs: number;
+  dashMaxCooldownMs: number;
+  dashTimerMs: number;
+  dashDir: 1 | -1;
+  dashPrevInput: boolean;
+  dashArcTimerMs: number;
+  overdriveGauge: number;
+  overdriveActiveMs: number;
+  overdriveChargeLockMs: number;
+  overdriveOrbitalTimerMs: number;
+  eliteKind?: EnemyEliteKind;
+  cryoSlowTimerMs: number;
+  sniperLockProgress: number;
+  sniperTargetX: number;
+  sniperTargetY: number;
+  activeSynergies: ActiveSynergySnapshot[];
+  chipIds: string[];
+  comboRank: ComboRank;
+  titanReactionCooldownMs: number;
+  titanShieldMs: number;
+  viperFirstStrikeReady: boolean;
+  omniSlamCooldownMs: number;
+  magFluxAccumMs: number;
+  orbitalBeaconTimerMs: number;
+  reviveAvailable: boolean;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -312,6 +344,29 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
   chainLightningDamage?: number;
   singularityRadius?: number;
   overheatedShot?: boolean;
+  cryoSlowMs?: number;
+  homingStrength?: number;
+  isDragonBreath?: boolean;
+  armorShred?: boolean;
+  empShieldBreak?: boolean;
+  orbitalTargetX?: number;
+  orbitalTargetY?: number;
+  orbitalDelayMs?: number;
+  sourceTurretId?: string;
+}
+
+export interface RuntimeDeployable extends DeployableSnapshot {
+  ageMs: number;
+  maxLifeMs: number;
+  fireCooldownMs: number;
+  missileCooldownMs: number;
+  vy: number;
+  grounded: boolean;
+  hitFlash: number;
+  damage: number;
+  range: number;
+  detonated: boolean;
+  ownerIsPlayer: boolean;
 }
 
 export interface RuntimePickup extends PickupSnapshot {
@@ -386,8 +441,12 @@ export interface CombatContext {
   stats: MatchStats;
   suddenDeath: boolean;
   hasShieldRule: boolean;
+  dailyMutators?: DailyMutatorId[];
+  deployables?: RuntimeDeployable[];
+  gravityScale?: number;
   nextEntityId: () => string;
   nextProjectileId: () => string;
+  nextDeployableId?: () => string;
   requestCameraShake: (amount: number) => void;
   requestHitstop?: (ms: number) => void;
   requestSlowMo?: (scale: number, durationMs: number) => void;
@@ -398,6 +457,17 @@ export interface CombatContext {
   onPlatformDamaged?: (platIdx: number, hp: number, hitFlash: number, broken: boolean) => void;
   onPlatformBroken?: (platIdx: number) => void;
   onPropDestroyed?: (prop: RuntimeProp, source: RuntimeEntity | null) => void;
+  onDashUsed?: (ent: RuntimeEntity) => void;
+  onOverdriveUsed?: (ent: RuntimeEntity) => void;
+  onEliteKilled?: (victim: RuntimeEntity, killerId: string | null) => void;
+}
+
+export interface BossOrbitalStrike {
+  x: number;
+  timerMs: number;
+  maxTimerMs: number;
+  radius: number;
+  damage: number;
 }
 
 export interface RuntimeBoss extends BossSnapshot {
@@ -423,6 +493,8 @@ export interface RuntimeBoss extends BossSnapshot {
   burnSourceId: string | null;
   burnSourceTeam: TeamSide | null;
   damageScale: number;
+  cryoSlowTimerMs?: number;
+  orbitalStrikes?: BossOrbitalStrike[];
 }
 
 export function createEmptyMatchStats(): MatchStats {
@@ -460,6 +532,7 @@ export function createRuntimeEntity(options: {
   reserveAmmo: number;
   maxShieldCharges: number;
   hpScale?: number;
+  eliteKind?: EnemyEliteKind;
   enemyMeta?: EnemyAiMemory;
 }): RuntimeEntity {
   const hull = getHullById(options.blueprint.hullId);
@@ -469,6 +542,11 @@ export function createRuntimeEntity(options: {
   const maxHp = Math.max(30, Math.round(stats.hp * (options.hpScale ?? 1)));
   const width = hull.profile.bodyWidth;
   const height = hull.profile.bodyHeight + chassis.profile.clearance;
+  const synergiesEnabled =
+    options.isPlayer || options.team === 'player' || options.team === 'p2';
+  const activeSynergies = synergiesEnabled
+    ? computeBuildSynergies(options.blueprint).active
+    : [];
 
   return {
     id: options.id,
@@ -527,6 +605,8 @@ export function createRuntimeEntity(options: {
       grounded: true,
       dashing: false,
       meleeActive: false,
+      overdriving: false,
+      chilled: false,
     },
     stats,
     upgradeLevels,
@@ -575,6 +655,31 @@ export function createRuntimeEntity(options: {
     landingSquash: 0,
     shieldParryFlash: 0,
     standingPlatformIdx: -1,
+    dashCooldownMs: 0,
+    dashMaxCooldownMs: 1800,
+    dashTimerMs: 0,
+    dashDir: options.facing,
+    dashPrevInput: false,
+    dashArcTimerMs: 0,
+    overdriveGauge: 0,
+    overdriveActiveMs: 0,
+    overdriveChargeLockMs: 0,
+    overdriveOrbitalTimerMs: 0,
+    eliteKind: options.eliteKind,
+    cryoSlowTimerMs: 0,
+    sniperLockProgress: 0,
+    sniperTargetX: options.x + options.facing * 240,
+    sniperTargetY: options.groundY - height * 0.5,
+    activeSynergies,
+    chipIds: [],
+    comboRank: getComboRank(0),
+    titanReactionCooldownMs: 0,
+    titanShieldMs: 0,
+    viperFirstStrikeReady: true,
+    omniSlamCooldownMs: 0,
+    magFluxAccumMs: 0,
+    orbitalBeaconTimerMs: 6000,
+    reviveAvailable: false,
     enemyMeta: options.enemyMeta,
   };
 }
@@ -628,7 +733,44 @@ export function toEntitySnapshot(e: RuntimeEntity): EntitySnapshot {
     landingSquash: e.landingSquash,
     shieldParryFlash: e.shieldParryFlash,
     comboCount: e.comboCount,
-    flags: { ...e.flags },
+    overdriveGauge: clamp(e.overdriveGauge, 0, 100),
+    overdriveActiveMs: Math.max(0, e.overdriveActiveMs),
+    dashCooldownProgress:
+      e.dashMaxCooldownMs > 0
+        ? clamp(1 - e.dashCooldownMs / e.dashMaxCooldownMs, 0, 1)
+        : 1,
+    dashTimerMs: Math.max(0, e.dashTimerMs),
+    eliteKind: e.eliteKind,
+    cryoSlowTimerMs: Math.max(0, e.cryoSlowTimerMs),
+    sniperLockProgress: clamp(e.sniperLockProgress, 0, 1),
+    sniperTargetX: e.sniperTargetX,
+    sniperTargetY: e.sniperTargetY,
+    activeSynergies: e.activeSynergies.length > 0 ? e.activeSynergies.map((s) => ({ ...s })) : undefined,
+    flags: {
+      ...e.flags,
+      overdriving: e.overdriveActiveMs > 0,
+      chilled: e.cryoSlowTimerMs > 0,
+    },
+  };
+}
+
+export function toDeployableSnapshot(d: RuntimeDeployable): DeployableSnapshot {
+  return {
+    id: d.id,
+    ownerId: d.ownerId,
+    team: d.team,
+    kind: d.kind,
+    x: d.x,
+    y: d.y,
+    width: d.width,
+    height: d.height,
+    hp: d.hp,
+    maxHp: d.maxHp,
+    aimAngle: d.aimAngle,
+    muzzleFlash: d.muzzleFlash,
+    lifeRatio: d.maxLifeMs > 0 ? clamp(1 - d.ageMs / d.maxLifeMs, 0, 1) : 0,
+    alive: d.alive,
+    levelTier: d.levelTier,
   };
 }
 

@@ -10,6 +10,19 @@ import {
   isPartUnlockedByContext,
 } from './partsCatalog';
 import {
+  ACHIEVEMENTS,
+  ACTIVE_CONTRACT_SLOTS,
+  createDefaultCareerStats,
+  createDefaultPreferences,
+  createInitialContracts,
+  evaluateProgressionUpdate,
+  getAchievementById,
+  getContractTemplateById,
+  getPilotLevelInfo,
+  rollNextContract,
+  syncAchievements,
+} from './progression';
+import {
   AI_DIFFICULTIES,
   PVP_UPGRADE_POINT_BUDGET,
   clampLevel,
@@ -20,10 +33,16 @@ import {
 import {
   SAVE_VERSION,
   type AiDifficulty,
+  type BossRushGrade,
+  type CareerStats,
+  type ContractProgress,
   type EmblemConfig,
+  type ProgressionReport,
+  type ProgressionRewardResult,
   type PveStageId,
   type SaveData,
   type UpgradablePartId,
+  type UserPreferences,
   type VehicleBlueprint,
   type VehicleUpgradeLevels,
 } from './types';
@@ -79,11 +98,27 @@ function cloneSave(save: SaveData): SaveData {
     stageBestGrades: { ...(save.stageBestGrades ?? {}) },
     stageBestScores: { ...(save.stageBestScores ?? {}) },
     pvpRecord: { ...save.pvpRecord },
+    unlockedAchievementIds: [...(save.unlockedAchievementIds ?? [])],
+    claimedAchievementIds: [...(save.claimedAchievementIds ?? [])],
+    activeContracts: (save.activeContracts ?? []).map((c) => ({ ...c })),
+    dailyCompletedDates: [...(save.dailyCompletedDates ?? [])],
+    dailyBestScores: { ...(save.dailyBestScores ?? {}) },
+    careerStats: { ...(save.careerStats ?? createDefaultCareerStats()) },
+    preferences: { ...(save.preferences ?? createDefaultPreferences()) },
   };
 }
 
-const VALID_STAGE_IDS = new Set<string>(['ruins', 'foundry', 'fortress']);
+const VALID_STAGE_IDS = new Set<string>(['ruins', 'foundry', 'fortress', 'glacier', 'orbital']);
+const VALID_ACHIEVEMENT_IDS = new Set<string>(ACHIEVEMENTS.map((a) => a.id));
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const GRADE_RANK: Readonly<Record<'S' | 'A' | 'B' | 'C', number>> = {
+  S: 4,
+  A: 3,
+  B: 2,
+  C: 1,
+};
+const BOSS_RUSH_GRADE_RANK: Readonly<Record<BossRushGrade, number>> = {
+  'S+': 5,
   S: 4,
   A: 3,
   B: 2,
@@ -135,7 +170,93 @@ export function createDefaultSaveData(now: number = Date.now()): SaveData {
     sfxVolume: 0.8,
     aiDifficulty: 'normal',
     lastUpdatedAt: now,
+    tutorialCompleted: false,
+    pilotXp: 0,
+    pilotLevel: 1,
+    unlockedAchievementIds: [],
+    claimedAchievementIds: [],
+    activeContracts: createInitialContracts(now),
+    completedContractCount: 0,
+    endlessBestWave: 0,
+    endlessBestScore: 0,
+    dailyCompletedDates: [],
+    dailyBestScores: {},
+    careerStats: createDefaultCareerStats(),
+    preferences: createDefaultPreferences(),
   };
+}
+
+function sanitizeCareerStats(raw: unknown): CareerStats {
+  const base = createDefaultCareerStats();
+  if (!raw || typeof raw !== 'object') return base;
+  const src = raw as Partial<CareerStats>;
+  return {
+    totalKills: nonNegInt(src.totalKills),
+    totalBossKills: nonNegInt(src.totalBossKills),
+    totalDamageDealt: nonNegInt(src.totalDamageDealt),
+    totalMatchesPlayed: nonNegInt(src.totalMatchesPlayed),
+    totalPveClears: nonNegInt(src.totalPveClears),
+    totalPvpWins: nonNegInt(src.totalPvpWins),
+    totalCratesBroken: nonNegInt(src.totalCratesBroken),
+    totalSecretDoorsUsed: nonNegInt(src.totalSecretDoorsUsed),
+    totalOverdrivesUsed: nonNegInt(src.totalOverdrivesUsed),
+    totalPerfectParries: nonNegInt(src.totalPerfectParries),
+    totalFlips: nonNegInt(src.totalFlips),
+    totalElitesKilled: nonNegInt(src.totalElitesKilled),
+    totalChipsPicked: nonNegInt(src.totalChipsPicked),
+    maxComboEver: nonNegInt(src.maxComboEver),
+    totalScrapEarned: nonNegInt(src.totalScrapEarned),
+  };
+}
+
+function sanitizePreferences(raw: unknown): UserPreferences {
+  const base = createDefaultPreferences();
+  if (!raw || typeof raw !== 'object') return base;
+  const src = raw as Partial<UserPreferences>;
+  return {
+    screenShake: typeof src.screenShake === 'boolean' ? src.screenShake : base.screenShake,
+    reducedFlash: typeof src.reducedFlash === 'boolean' ? src.reducedFlash : base.reducedFlash,
+    showDpsMeter: typeof src.showDpsMeter === 'boolean' ? src.showDpsMeter : base.showDpsMeter,
+  };
+}
+
+function sanitizeContracts(raw: unknown, seed: number): ContractProgress[] {
+  const list: ContractProgress[] = [];
+  const seenTemplate = new Set<string>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const src = item as Partial<ContractProgress>;
+      if (typeof src.templateId !== 'string') continue;
+      const tpl = getContractTemplateById(src.templateId);
+      if (!tpl || seenTemplate.has(tpl.id)) continue;
+      seenTemplate.add(tpl.id);
+      const current = Math.min(tpl.target, nonNegInt(src.current));
+      const completed = Boolean(src.completed) || current >= tpl.target;
+      const claimed = completed && Boolean(src.claimed);
+      list.push({
+        id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : `${tpl.id}_restored`,
+        templateId: tpl.id,
+        title: tpl.title,
+        chip: tpl.chip,
+        metric: tpl.metric,
+        current,
+        target: tpl.target,
+        rewardScrap: tpl.rewardScrap,
+        rewardXp: tpl.rewardXp,
+        icon: tpl.icon,
+        completed,
+        claimed,
+      });
+      if (list.length >= ACTIVE_CONTRACT_SLOTS) break;
+    }
+  }
+  while (list.length < ACTIVE_CONTRACT_SLOTS) {
+    const next = rollNextContract(Array.from(seenTemplate), seed + list.length * 7919);
+    seenTemplate.add(next.templateId);
+    list.push(next);
+  }
+  return list;
 }
 
 function mergeWithDefaults(raw: unknown): SaveData {
@@ -272,6 +393,62 @@ function mergeWithDefaults(raw: unknown): SaveData {
       ? (obj.aiDifficulty as AiDifficulty)
       : defaults.aiDifficulty;
 
+  const pilotXp = nonNegInt(obj.pilotXp);
+  const pilotLevel = getPilotLevelInfo(pilotXp).level;
+
+  const unlockedAchievementIds = Array.isArray(obj.unlockedAchievementIds)
+    ? Array.from(
+        new Set(
+          obj.unlockedAchievementIds.filter(
+            (id): id is string => typeof id === 'string' && VALID_ACHIEVEMENT_IDS.has(id),
+          ),
+        ),
+      )
+    : [];
+  const unlockedAchSet = new Set(unlockedAchievementIds);
+  const claimedAchievementIds = Array.isArray(obj.claimedAchievementIds)
+    ? Array.from(
+        new Set(
+          obj.claimedAchievementIds.filter(
+            (id): id is string => typeof id === 'string' && unlockedAchSet.has(id),
+          ),
+        ),
+      )
+    : [];
+
+  const lastUpdatedAt = typeof obj.lastUpdatedAt === 'number' && Number.isFinite(obj.lastUpdatedAt)
+    ? obj.lastUpdatedAt
+    : Date.now();
+  const activeContracts = sanitizeContracts(obj.activeContracts, lastUpdatedAt);
+
+  const dailyCompletedDates = Array.isArray(obj.dailyCompletedDates)
+    ? Array.from(
+        new Set(
+          obj.dailyCompletedDates.filter(
+            (d): d is string => typeof d === 'string' && DATE_KEY_RE.test(d),
+          ),
+        ),
+      )
+    : [];
+
+  const dailyBestScores: Record<string, number> = {};
+  if (obj.dailyBestScores && typeof obj.dailyBestScores === 'object') {
+    for (const [k, v] of Object.entries(obj.dailyBestScores)) {
+      if (DATE_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        dailyBestScores[k] = Math.round(v);
+      }
+    }
+  }
+
+  const bossRushBestTime =
+    typeof obj.bossRushBestTime === 'number' && Number.isFinite(obj.bossRushBestTime) && obj.bossRushBestTime > 0
+      ? Math.round(obj.bossRushBestTime * 10) / 10
+      : undefined;
+  const bossRushBestGrade =
+    typeof obj.bossRushBestGrade === 'string' && obj.bossRushBestGrade in BOSS_RUSH_GRADE_RANK
+      ? (obj.bossRushBestGrade as BossRushGrade)
+      : undefined;
+
   return {
     version: SAVE_VERSION,
     scrap: typeof obj.scrap === 'number' && Number.isFinite(obj.scrap) ? Math.max(0, Math.floor(obj.scrap)) : defaults.scrap,
@@ -301,7 +478,22 @@ function mergeWithDefaults(raw: unknown): SaveData {
     bgmVolume: clampedVol(obj.bgmVolume, defaults.bgmVolume),
     sfxVolume: clampedVol(obj.sfxVolume, defaults.sfxVolume),
     aiDifficulty,
-    lastUpdatedAt: typeof obj.lastUpdatedAt === 'number' ? obj.lastUpdatedAt : Date.now(),
+    lastUpdatedAt,
+    tutorialCompleted: Boolean(obj.tutorialCompleted),
+    pilotXp,
+    pilotLevel,
+    unlockedAchievementIds,
+    claimedAchievementIds,
+    activeContracts,
+    completedContractCount: nonNegInt(obj.completedContractCount),
+    endlessBestWave: nonNegInt(obj.endlessBestWave),
+    endlessBestScore: nonNegInt(obj.endlessBestScore),
+    ...(bossRushBestTime !== undefined ? { bossRushBestTime } : {}),
+    ...(bossRushBestGrade !== undefined ? { bossRushBestGrade } : {}),
+    dailyCompletedDates,
+    dailyBestScores,
+    careerStats: sanitizeCareerStats(obj.careerStats),
+    preferences: sanitizePreferences(obj.preferences),
   };
 }
 
@@ -343,6 +535,29 @@ export interface StorageManager {
   setMuted(muted: boolean): SaveData;
   setVolumes(bgmVolume: number, sfxVolume: number): SaveData;
   setAiDifficulty(difficulty: AiDifficulty): SaveData;
+  completeTutorial(): SaveData;
+  applyMatchProgression(report: ProgressionReport): ProgressionRewardResult;
+  claimAchievement(id: string): {
+    ok: boolean;
+    rewardScrap: number;
+    rewardXp: number;
+    leveledUp: boolean;
+    save: SaveData;
+  };
+  claimContract(id: string): {
+    ok: boolean;
+    rewardScrap: number;
+    rewardXp: number;
+    leveledUp: boolean;
+    replacement?: ContractProgress;
+    save: SaveData;
+  };
+  recordEndlessRun(wave: number, score: number, scrap: number): SaveData;
+  recordBossRushClear(durationSec: number, grade: BossRushGrade, scrap: number): SaveData;
+  recordDailyCompletion(dateKey: string, score: number, scrap: number): SaveData;
+  setPreferences(partial: Partial<UserPreferences>): SaveData;
+  getHasPendingRewards(): boolean;
+  getPendingRewardCount(): number;
 }
 
 export function createStorageManager(
@@ -567,6 +782,7 @@ export function createStorageManager(
         clearedStageIds: data.clearedStageIds,
         pvpWins: data.pvpRecord.wins,
         sandboxAllUnlocked: data.sandboxAllUnlocked,
+        unlockedAchievementIds: data.unlockedAchievementIds,
       });
     },
     unlockPart(partId, overrideCost) {
@@ -580,6 +796,7 @@ export function createStorageManager(
         clearedStageIds: data.clearedStageIds,
         pvpWins: data.pvpRecord.wins,
         sandboxAllUnlocked: data.sandboxAllUnlocked,
+        unlockedAchievementIds: data.unlockedAchievementIds,
       });
       if (unlocked) {
         return { ok: false, reason: 'already_unlocked', save: data };
@@ -590,6 +807,7 @@ export function createStorageManager(
       }
       data.scrap -= cost;
       data.unlockedPartIds.push(part.id);
+      syncAchievements(data);
       return { ok: true, save: write(data) };
     },
     getPartLevel(partId) {
@@ -611,6 +829,7 @@ export function createStorageManager(
         clearedStageIds: data.clearedStageIds,
         pvpWins: data.pvpRecord.wins,
         sandboxAllUnlocked: data.sandboxAllUnlocked,
+        unlockedAchievementIds: data.unlockedAchievementIds,
       });
       const currentLv = clampLevel(data.partUpgrades?.[partId]);
       if (!unlocked) {
@@ -626,6 +845,7 @@ export function createStorageManager(
       const nextLv = currentLv + 1;
       data.scrap -= cost;
       data.partUpgrades = { ...(data.partUpgrades ?? {}), [partId]: nextLv };
+      syncAchievements(data);
       return { ok: true, level: nextLv, save: write(data) };
     },
     setPartLevelSandbox(partId, level) {
@@ -706,6 +926,7 @@ export function createStorageManager(
         }
       }
       data.scrap = Math.max(0, Math.floor(data.scrap + scrapEarned));
+      syncAchievements(data);
       return write(data);
     },
     recordPvpResult(outcome, scrapEarned = 0) {
@@ -721,6 +942,7 @@ export function createStorageManager(
         data.pvpRecord.draws += 1;
       }
       data.scrap = Math.max(0, Math.floor(data.scrap + scrapEarned));
+      syncAchievements(data);
       return write(data);
     },
     setMuted(muted) {
@@ -738,6 +960,156 @@ export function createStorageManager(
       const data = read();
       data.aiDifficulty = difficulty;
       return write(data);
+    },
+    completeTutorial() {
+      const data = read();
+      data.tutorialCompleted = true;
+      syncAchievements(data);
+      return write(data);
+    },
+    applyMatchProgression(report) {
+      const data = read();
+      const result = evaluateProgressionUpdate(data, report);
+      const saved = write(result.save);
+      return {
+        ...result,
+        save: saved,
+      };
+    },
+    claimAchievement(id) {
+      const data = read();
+      const ach = getAchievementById(id);
+      if (
+        !ach ||
+        !data.unlockedAchievementIds.includes(id) ||
+        data.claimedAchievementIds.includes(id)
+      ) {
+        return { ok: false, rewardScrap: 0, rewardXp: 0, leveledUp: false, save: data };
+      }
+      const prevLevel = getPilotLevelInfo(data.pilotXp).level;
+      data.claimedAchievementIds.push(id);
+      data.scrap = Math.max(0, Math.floor(data.scrap + ach.rewardScrap));
+      data.pilotXp = Math.max(0, Math.floor(data.pilotXp + ach.rewardXp));
+      const newLevel = getPilotLevelInfo(data.pilotXp).level;
+      data.pilotLevel = newLevel;
+      data.careerStats.totalScrapEarned += ach.rewardScrap;
+      syncAchievements(data);
+      const saved = write(data);
+      return {
+        ok: true,
+        rewardScrap: ach.rewardScrap,
+        rewardXp: ach.rewardXp,
+        leveledUp: newLevel > prevLevel,
+        save: saved,
+      };
+    },
+    claimContract(id) {
+      const data = read();
+      const idx = data.activeContracts.findIndex((c) => c.id === id);
+      if (idx < 0) {
+        return { ok: false, rewardScrap: 0, rewardXp: 0, leveledUp: false, save: data };
+      }
+      const contract = data.activeContracts[idx]!;
+      if (!contract.completed || contract.claimed) {
+        return { ok: false, rewardScrap: 0, rewardXp: 0, leveledUp: false, save: data };
+      }
+      const prevLevel = getPilotLevelInfo(data.pilotXp).level;
+      data.scrap = Math.max(0, Math.floor(data.scrap + contract.rewardScrap));
+      data.pilotXp = Math.max(0, Math.floor(data.pilotXp + contract.rewardXp));
+      const newLevel = getPilotLevelInfo(data.pilotXp).level;
+      data.pilotLevel = newLevel;
+      data.completedContractCount += 1;
+      data.careerStats.totalScrapEarned += contract.rewardScrap;
+
+      const existingTemplateIds = data.activeContracts.map((c) => c.templateId);
+      const replacement = rollNextContract(
+        existingTemplateIds,
+        Date.now() + data.completedContractCount * 1013,
+      );
+      data.activeContracts[idx] = replacement;
+      syncAchievements(data);
+      const saved = write(data);
+      return {
+        ok: true,
+        rewardScrap: contract.rewardScrap,
+        rewardXp: contract.rewardXp,
+        leveledUp: newLevel > prevLevel,
+        replacement: { ...replacement },
+        save: saved,
+      };
+    },
+    recordEndlessRun(wave, score, scrap) {
+      const data = read();
+      const safeWave = nonNegInt(wave);
+      const safeScore = nonNegInt(score);
+      const safeScrap = nonNegInt(scrap);
+      if (safeWave > data.endlessBestWave) data.endlessBestWave = safeWave;
+      if (safeScore > data.endlessBestScore) data.endlessBestScore = safeScore;
+      data.scrap = Math.max(0, Math.floor(data.scrap + safeScrap));
+      syncAchievements(data);
+      return write(data);
+    },
+    recordBossRushClear(durationSec, grade, scrap) {
+      const data = read();
+      if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0) {
+        const rounded = Math.round(durationSec * 10) / 10;
+        if (data.bossRushBestTime === undefined || rounded < data.bossRushBestTime) {
+          data.bossRushBestTime = rounded;
+        }
+      }
+      if (grade in BOSS_RUSH_GRADE_RANK) {
+        const prev = data.bossRushBestGrade;
+        if (!prev || BOSS_RUSH_GRADE_RANK[grade] > BOSS_RUSH_GRADE_RANK[prev]) {
+          data.bossRushBestGrade = grade;
+        }
+      }
+      data.scrap = Math.max(0, Math.floor(data.scrap + nonNegInt(scrap)));
+      syncAchievements(data);
+      return write(data);
+    },
+    recordDailyCompletion(dateKey, score, scrap) {
+      const data = read();
+      if (DATE_KEY_RE.test(dateKey)) {
+        if (!data.dailyCompletedDates.includes(dateKey)) {
+          data.dailyCompletedDates.push(dateKey);
+        }
+        const safeScore = nonNegInt(score);
+        const prev = data.dailyBestScores[dateKey];
+        if (prev === undefined || safeScore > prev) {
+          data.dailyBestScores[dateKey] = safeScore;
+        }
+      }
+      data.scrap = Math.max(0, Math.floor(data.scrap + nonNegInt(scrap)));
+      syncAchievements(data);
+      return write(data);
+    },
+    setPreferences(partial) {
+      const data = read();
+      data.preferences = {
+        ...data.preferences,
+        ...(typeof partial.screenShake === 'boolean' ? { screenShake: partial.screenShake } : {}),
+        ...(typeof partial.reducedFlash === 'boolean' ? { reducedFlash: partial.reducedFlash } : {}),
+        ...(typeof partial.showDpsMeter === 'boolean' ? { showDpsMeter: partial.showDpsMeter } : {}),
+      };
+      return write(data);
+    },
+    getPendingRewardCount() {
+      const data = read();
+      const unclaimedAch = data.unlockedAchievementIds.filter(
+        (id) => !data.claimedAchievementIds.includes(id),
+      ).length;
+      const unclaimedContracts = data.activeContracts.filter(
+        (c) => c.completed && !c.claimed,
+      ).length;
+      return unclaimedAch + unclaimedContracts;
+    },
+    getHasPendingRewards() {
+      const data = read();
+      const hasAch = data.unlockedAchievementIds.some(
+        (id) => !data.claimedAchievementIds.includes(id),
+      );
+      if (hasAch) return true;
+      return data.activeContracts.some((c) => c.completed && !c.claimed);
     },
   };
 }

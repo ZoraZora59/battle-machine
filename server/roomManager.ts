@@ -229,6 +229,9 @@ function consumeSeatInput(seat: SeatState | null): InputState {
     fireSecondary: base.fireSecondary || seat.latchedSecondary,
     shield,
     pause: false,
+    // Strictly reject dash/overdrive packets in authoritative PVP rooms.
+    dash: false,
+    overdrive: false,
   };
 
   seat.prevTickJump = jump;

@@ -2,14 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_GROUND_Y,
   MemoryStorageAdapter,
+  PART_SYNERGY_TAGS,
   PRESET_BLUEPRINTS,
   PRESET_EMBLEMS,
   PVE_STAGES,
   PVP_ARENAS,
   SAVE_STORAGE_KEY,
+  SYNERGY_DEFS,
+  ALL_PARTS,
+  PILOT_CATALOG,
   buildSnapshotFromWire,
   cloneBlueprint,
   compareCombatStats,
+  computeBuildSynergies,
   computeCombatStats,
   createDefaultSaveData,
   createNeutralInput,
@@ -199,6 +204,28 @@ describe('shared stats & storage regressions', () => {
     const heavyStats = computeCombatStats(heaviest);
     expect(heavyStats.jumpPower).toBeGreaterThanOrEqual(590);
     expect(simulateEulerJumpHeight(heavyStats.jumpPower)).toBeGreaterThanOrEqual(124);
+
+    // 1.0 heaviest combinations with hull_titan must also clear >= 124px single jump height.
+    const titanHeaviest: VehicleBlueprint = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[0]!),
+      id: 'heavy_titan_tread',
+      hullId: 'hull_titan',
+      chassisId: 'chassis_twin_tread',
+      primaryId: 'primary_railgun',
+      secondaryId: 'secondary_drill',
+    };
+    const titanHeavyStats = computeCombatStats(titanHeaviest);
+    expect(titanHeavyStats.jumpPower).toBeGreaterThanOrEqual(590);
+    expect(simulateEulerJumpHeight(titanHeavyStats.jumpPower)).toBeGreaterThanOrEqual(124);
+
+    const titanMagHeaviest: VehicleBlueprint = {
+      ...titanHeaviest,
+      id: 'heavy_titan_mag',
+      chassisId: 'chassis_mag_track',
+    };
+    const titanMagStats = computeCombatStats(titanMagHeaviest);
+    expect(titanMagStats.jumpPower).toBeGreaterThanOrEqual(590);
+    expect(simulateEulerJumpHeight(titanMagStats.jumpPower)).toBeGreaterThanOrEqual(124);
   });
 
   it('balances weapons, separates contactSawDps, and keeps stat bars consistent', () => {
@@ -265,7 +292,12 @@ describe('shared stats & storage regressions', () => {
       ruins: [1950, 2150],
       foundry: [2000, 2200],
       fortress: [2050, 2250],
+      glacier: [2100, 2250],
+      orbital: [2140, 2260],
     };
+
+    expect(PVE_STAGES).toHaveLength(5);
+    expect(PVP_ARENAS).toHaveLength(5);
 
     for (const stage of PVE_STAGES) {
       const [minW, maxW] = widthRanges[stage.id]!;
@@ -319,8 +351,8 @@ describe('shared stats & storage regressions', () => {
       expect(stage.bossArena!.props?.some((p) => p.kind === 'barrel')).toBe(true);
     }
 
-    // Verify PVE key mechanical signatures across all 3 stages.
-    const [ruins, foundry, fortress] = PVE_STAGES;
+    // Verify PVE key mechanical signatures across all 5 stages.
+    const [ruins, foundry, fortress, glacier, orbital] = PVE_STAGES;
     expect(ruins!.zones[0]!.platforms.some((p) => p.kind === 'ramp')).toBe(true);
     expect(ruins!.zones[0]!.props?.some((p) => p.kind === 'bunker_mg')).toBe(true);
     expect(ruins!.zones[1]!.platforms.some((p) => p.kind === 'scaffold' && p.breakableHp === 45)).toBe(true);
@@ -337,6 +369,23 @@ describe('shared stats & storage regressions', () => {
     expect(fortress!.zones[0]!.props?.some((p) => p.kind === 'bunker_mortar')).toBe(true);
     expect(fortress!.zones[1]!.platforms.filter((p) => p.motion?.axis === 'x').length).toBeGreaterThanOrEqual(2);
     expect(fortress!.zones[2]!.platforms.filter((p) => p.motion?.axis === 'y').length).toBeGreaterThanOrEqual(2);
+    // Stage 4: Glacier Rig
+    expect(glacier!.id).toBe('glacier');
+    expect(glacier!.bgArt).toBe('/assets/art/bg-glacier.png');
+    expect(glacier!.zones[0]!.platforms.some((p) => p.kind === 'ice_deck' && (p.friction ?? 1) < 1)).toBe(true);
+    expect(glacier!.zones[0]!.hazards.some((h) => h.kind === 'cryo_vent')).toBe(true);
+    expect(glacier!.zones[0]!.enemies.some((e) => e.enemyType === 'sniper_mech')).toBe(true);
+    expect(glacier!.zones[0]!.enemies.some((e) => e.enemyType === 'cryo_bomber')).toBe(true);
+    expect(glacier!.boss.id).toBe('frost_colossus');
+    expect(glacier!.boss.phases).toHaveLength(3);
+    // Stage 5: Orbital Elevator
+    expect(orbital!.id).toBe('orbital');
+    expect(orbital!.bgArt).toBe('/assets/art/bg-orbital.png');
+    expect(orbital!.zones[0]!.hazards.some((h) => h.kind === 'updraft_vent')).toBe(true);
+    expect(orbital!.zones[1]!.platforms.filter((p) => p.motion?.axis === 'x').length).toBeGreaterThanOrEqual(2);
+    expect(orbital!.bossArena!.hazards.some((h) => h.kind === 'updraft_vent')).toBe(true);
+    expect(orbital!.boss.id).toBe('omega_titan');
+    expect(orbital!.boss.phases).toHaveLength(4);
 
     for (const arena of PVP_ARENAS) {
       assertPlatformsReachable(arena.platforms, arena.groundY, arena.jumpPads ?? [], `pvp ${arena.id}`);
@@ -474,7 +523,7 @@ describe('shared stats & storage regressions', () => {
       }
     }
 
-    const [ironPit, gearFurnace, mechDock] = PVP_ARENAS;
+    const [ironPit, gearFurnace, mechDock, frostRig, skyDeck] = PVP_ARENAS;
     expect(ironPit!.bgArt).toBe('/assets/art/bg-arena.png');
     expect(ironPit!.platforms.filter((p) => p.kind === 'ramp').length).toBe(2);
     expect(gearFurnace!.bgArt).toBe('/assets/art/bg-arena-furnace.png');
@@ -483,11 +532,113 @@ describe('shared stats & storage regressions', () => {
     expect(mechDock!.bgArt).toBe('/assets/art/bg-arena-dock.png');
     expect(mechDock!.platforms.filter((p) => p.kind === 'elevator' && p.motion?.axis === 'y').length).toBe(2);
     expect((mechDock!.jumpPads?.length ?? 0)).toBe(2);
+    expect(frostRig!.id).toBe('frost_rig');
+    expect(frostRig!.bgArt).toBe('/assets/art/bg-arena-frost.png');
+    expect(frostRig!.platforms.filter((p) => p.kind === 'ice_deck').length).toBe(3);
+    expect(frostRig!.hazards.filter((h) => h.kind === 'cryo_vent').length).toBe(2);
+    expect((frostRig!.jumpPads?.length ?? 0)).toBe(2);
+    expect(skyDeck!.id).toBe('sky_deck');
+    expect(skyDeck!.bgArt).toBe('/assets/art/bg-arena-sky.png');
+    expect(skyDeck!.platforms.filter((p) => p.kind === 'elevator' && p.motion?.axis === 'x').length).toBe(2);
+    expect(skyDeck!.hazards.some((h) => h.kind === 'updraft_vent')).toBe(true);
+    expect(skyDeck!.hazards.filter((h) => h.kind === 'electric_floor').length).toBe(2);
+    expect((skyDeck!.jumpPads?.length ?? 0)).toBe(2);
+  });
+
+  it('computes all 6 build synergies purely across Tier 0/1/2 and tags every combat part and pilot', () => {
+    expect(SYNERGY_DEFS).toHaveLength(6);
+    const synergyIds = SYNERGY_DEFS.map((s) => s.id);
+    expect(synergyIds).toEqual(['heavy', 'pyro', 'volt', 'shred', 'aerial', 'siege']);
+
+    const combatAndPilots = [
+      ...ALL_PARTS.filter(
+        (p) => p.slot === 'hull' || p.slot === 'chassis' || p.slot === 'primary' || p.slot === 'secondary',
+      ),
+      ...PILOT_CATALOG,
+    ];
+    expect(combatAndPilots).toHaveLength(31);
+    for (const part of combatAndPilots) {
+      const tags = (PART_SYNERGY_TAGS as Record<string, readonly string[] | undefined>)[part.id];
+      expect(tags && tags.length > 0, `missing synergy tags for ${part.id}`).toBe(true);
+    }
+
+    const cases: Array<{
+      tag: (typeof SYNERGY_DEFS)[number]['id'];
+      tier2Build: Pick<VehicleBlueprint, 'hullId' | 'chassisId' | 'primaryId' | 'secondaryId' | 'pilotId'>;
+      tier1Build: Pick<VehicleBlueprint, 'hullId' | 'chassisId' | 'primaryId' | 'secondaryId' | 'pilotId'>;
+    }> = [
+      {
+        tag: 'heavy',
+        tier2Build: { hullId: 'hull_titan', chassisId: 'chassis_twin_tread', primaryId: 'primary_howitzer', secondaryId: 'secondary_flipper', pilotId: 'pilot_knox' },
+        tier1Build: { hullId: 'hull_bastion', chassisId: 'chassis_saw_wheel', primaryId: 'primary_twin_mg', secondaryId: 'secondary_chainsaw', pilotId: 'pilot_knox' },
+      },
+      {
+        tag: 'pyro',
+        tier2Build: { hullId: 'hull_scout', chassisId: 'chassis_saw_wheel', primaryId: 'primary_shotgun', secondaryId: 'secondary_flamer', pilotId: 'pilot_maya' },
+        tier1Build: { hullId: 'hull_scout', chassisId: 'chassis_saw_wheel', primaryId: 'primary_howitzer', secondaryId: 'secondary_flamer', pilotId: 'pilot_knox' },
+      },
+      {
+        tag: 'volt',
+        tier2Build: { hullId: 'hull_dome', chassisId: 'chassis_mag_track', primaryId: 'primary_railgun', secondaryId: 'secondary_emp', pilotId: 'pilot_nova' },
+        tier1Build: { hullId: 'hull_scout', chassisId: 'chassis_saw_wheel', primaryId: 'primary_plasma', secondaryId: 'secondary_emp', pilotId: 'pilot_knox' },
+      },
+      {
+        tag: 'shred',
+        tier2Build: { hullId: 'hull_spike', chassisId: 'chassis_saw_wheel', primaryId: 'primary_twin_mg', secondaryId: 'secondary_chainsaw', pilotId: 'pilot_rin' },
+        tier1Build: { hullId: 'hull_bastion', chassisId: 'chassis_saw_wheel', primaryId: 'primary_howitzer', secondaryId: 'secondary_chainsaw', pilotId: 'pilot_knox' },
+      },
+      {
+        tag: 'aerial',
+        tier2Build: { hullId: 'hull_viper', chassisId: 'chassis_omni_wheel', primaryId: 'primary_missile', secondaryId: 'secondary_hook', pilotId: 'pilot_rin' },
+        tier1Build: { hullId: 'hull_scout', chassisId: 'chassis_hover_jet', primaryId: 'primary_howitzer', secondaryId: 'secondary_flamer', pilotId: 'pilot_knox' },
+      },
+      {
+        tag: 'siege',
+        tier2Build: { hullId: 'hull_titan', chassisId: 'chassis_twin_tread', primaryId: 'primary_mortar', secondaryId: 'secondary_turret', pilotId: 'pilot_maya' },
+        tier1Build: { hullId: 'hull_bastion', chassisId: 'chassis_saw_wheel', primaryId: 'primary_howitzer', secondaryId: 'secondary_chainsaw', pilotId: 'pilot_knox' },
+      },
+    ];
+
+    for (const c of cases) {
+      const r2 = computeBuildSynergies(c.tier2Build);
+      expect(r2.all).toHaveLength(6);
+      const entry2 = r2.all.find((e) => e.id === c.tag)!;
+      expect(entry2.count, `${c.tag} tier2 count`).toBeGreaterThanOrEqual(3);
+      expect(entry2.tier, `${c.tag} tier2`).toBe(2);
+      expect(entry2.activeChip).toBe(entry2.tier2Chip);
+      expect(r2.active.some((e) => e.id === c.tag && e.tier === 2)).toBe(true);
+      expect(r2.active.every((e) => e.tier > 0)).toBe(true);
+      // Sorted descending by tier then count.
+      for (let i = 1; i < r2.all.length; i++) {
+        const prev = r2.all[i - 1]!;
+        const curr = r2.all[i]!;
+        expect(prev.tier > curr.tier || (prev.tier === curr.tier && prev.count >= curr.count)).toBe(true);
+      }
+
+      const r1 = computeBuildSynergies(c.tier1Build);
+      const entry1 = r1.all.find((e) => e.id === c.tag)!;
+      expect(entry1.count, `${c.tag} tier1 count`).toBe(2);
+      expect(entry1.tier, `${c.tag} tier1`).toBe(1);
+      expect(entry1.activeChip).toBe(entry1.tier1Chip);
+    }
+
+    // Build with zero active synergies (each tag appears at most once).
+    const noSyn = computeBuildSynergies({
+      hullId: 'hull_scout', // aerial
+      chassisId: 'chassis_saw_wheel', // shred
+      primaryId: 'primary_plasma', // volt
+      secondaryId: 'secondary_flamer', // pyro
+      pilotId: 'pilot_knox', // heavy
+    });
+    expect(noSyn.active).toHaveLength(0);
+    expect(noSyn.all.every((e) => e.tier === 0 && e.activeChip === '')).toBe(true);
   });
 
   it('checks preset blueprint unlock state and combined unlock hints', () => {
     const save = createDefaultSaveData();
-    expect(PRESET_BLUEPRINTS.length).toBe(5);
+    expect(PRESET_BLUEPRINTS.length).toBe(7);
+    expect(PRESET_BLUEPRINTS[5]!.id).toBe('preset_frost_breaker');
+    expect(PRESET_BLUEPRINTS[6]!.id).toBe('preset_sky_hunter');
     expect(isBlueprintUnlocked(PRESET_BLUEPRINTS[0]!, save)).toBe(true);
     expect(isBlueprintUnlocked(PRESET_BLUEPRINTS[1]!, save)).toBe(true);
     expect(getLockedPartsInBlueprint(PRESET_BLUEPRINTS[0]!, save)).toHaveLength(0);

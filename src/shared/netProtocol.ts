@@ -17,6 +17,8 @@ import {
   createNeutralInput,
   type AudioEvent,
   type ChassisId,
+  type ComboRank,
+  type DeployableSnapshot,
   type EmblemConfig,
   type EmblemIcon,
   type EmblemMode,
@@ -102,6 +104,8 @@ export interface WireFramePayload {
   p1RoundsWon?: number;
   p2RoundsWon?: number;
   bestOf?: 1 | 3;
+  deployables?: DeployableSnapshot[];
+  comboRank?: ComboRank;
 }
 
 export type ClientMessage =
@@ -348,6 +352,8 @@ export function sanitizeInput(raw: unknown): InputState {
     shield: Boolean(src.shield),
     interact: Boolean(src.interact),
     pause: false,
+    dash: Boolean(src.dash),
+    overdrive: Boolean(src.overdrive),
   };
 }
 
@@ -384,6 +390,10 @@ export function toWireFrame(
     ...(snapshot.p1RoundsWon !== undefined ? { p1RoundsWon: snapshot.p1RoundsWon } : {}),
     ...(snapshot.p2RoundsWon !== undefined ? { p2RoundsWon: snapshot.p2RoundsWon } : {}),
     ...(snapshot.bestOf !== undefined ? { bestOf: snapshot.bestOf } : {}),
+    ...(snapshot.deployables !== undefined
+      ? { deployables: snapshot.deployables.map((d) => ({ ...d })) }
+      : {}),
+    ...(snapshot.comboRank !== undefined ? { comboRank: snapshot.comboRank } : {}),
   };
 }
 
@@ -448,6 +458,10 @@ export function buildSnapshotFromWire(
     ...(frame.p1RoundsWon !== undefined ? { p1RoundsWon: frame.p1RoundsWon } : {}),
     ...(frame.p2RoundsWon !== undefined ? { p2RoundsWon: frame.p2RoundsWon } : {}),
     ...(frame.bestOf !== undefined ? { bestOf: frame.bestOf } : {}),
+    ...(frame.deployables !== undefined
+      ? { deployables: frame.deployables.map((d) => ({ ...d })) }
+      : {}),
+    ...(frame.comboRank !== undefined ? { comboRank: frame.comboRank } : {}),
     rules: {
       allowPickups: PVP_RULES.allowPickups,
       allowCrates: PVP_RULES.allowCrates,
@@ -513,6 +527,24 @@ export function interpolateSnapshots(
     }
     if (ce.comboCount !== undefined) {
       next.comboCount = ce.comboCount;
+    }
+    if (ce.overdriveGauge !== undefined) {
+      next.overdriveGauge = lerpOptional(pe.overdriveGauge, ce.overdriveGauge, t);
+    }
+    if (ce.overdriveActiveMs !== undefined) {
+      next.overdriveActiveMs = lerpOptional(pe.overdriveActiveMs, ce.overdriveActiveMs, t);
+    }
+    if (ce.dashCooldownProgress !== undefined) {
+      next.dashCooldownProgress = lerpOptional(pe.dashCooldownProgress, ce.dashCooldownProgress, t);
+    }
+    if (ce.dashTimerMs !== undefined) {
+      next.dashTimerMs = lerpOptional(pe.dashTimerMs, ce.dashTimerMs, t);
+    }
+    if (ce.cryoSlowTimerMs !== undefined) {
+      next.cryoSlowTimerMs = lerpOptional(pe.cryoSlowTimerMs, ce.cryoSlowTimerMs, t);
+    }
+    if (ce.sniperLockProgress !== undefined) {
+      next.sniperLockProgress = lerpOptional(pe.sniperLockProgress, ce.sniperLockProgress, t);
     }
     return next;
   });
@@ -605,11 +637,26 @@ export function interpolateSnapshots(
     ? curr.props.map((prop) => ({ ...prop }))
     : undefined;
 
+  let deployables = curr.deployables;
+  if (curr.deployables) {
+    const prevDeploys = new Map((prev.deployables ?? []).map((d) => [d.id, d]));
+    deployables = curr.deployables.map((cd) => {
+      const pd = prevDeploys.get(cd.id);
+      if (!pd) return { ...cd };
+      return {
+        ...cd,
+        aimAngle: lerpAngle(pd.aimAngle, cd.aimAngle, t),
+        lifeRatio: lerp(pd.lifeRatio, cd.lifeRatio, t),
+      };
+    });
+  }
+
   return {
     ...curr,
     platforms,
     ...(jumpPads !== undefined ? { jumpPads } : {}),
     ...(props !== undefined ? { props } : {}),
+    ...(deployables !== undefined ? { deployables } : {}),
     entities,
     projectiles,
   };

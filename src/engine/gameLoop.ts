@@ -4,15 +4,30 @@ import {
   getPveStage,
   type DrainedEvents,
   type GameConfig,
+  type GamePhase,
   type GameSessionLike,
   type GameSnapshot,
   type InputState,
 } from '@shared/index';
+import {
+  BossRushModeState,
+  EndlessModeState,
+  TestRangeModeState,
+  TutorialModeState,
+} from './arcadeModes';
 import { PveModeState } from './pveMode';
 import { PvpModeState } from './pvpMode';
 import { EventQueue, FIXED_DT_MS, MAX_STEP_DT_MS, clamp, createEmptyMatchStats } from './runtime';
 
 export { FIXED_DT_MS, MAX_STEP_DT_MS } from './runtime';
+
+type ActiveModeInstance =
+  | PveModeState
+  | PvpModeState
+  | EndlessModeState
+  | BossRushModeState
+  | TutorialModeState
+  | TestRangeModeState;
 
 function buildIdleSnapshot(): GameSnapshot {
   const stage = getPveStage('ruins');
@@ -75,6 +90,8 @@ interface InputLatch {
   fireSecondary: boolean;
   shield: boolean;
   interact: boolean;
+  dash: boolean;
+  overdrive: boolean;
 }
 
 function createEmptyLatch(): InputLatch {
@@ -84,7 +101,19 @@ function createEmptyLatch(): InputLatch {
     fireSecondary: false,
     shield: false,
     interact: false,
+    dash: false,
+    overdrive: false,
   };
+}
+
+function clearLatch(latch: InputLatch): void {
+  latch.jump = false;
+  latch.firePrimary = false;
+  latch.fireSecondary = false;
+  latch.shield = false;
+  latch.interact = false;
+  latch.dash = false;
+  latch.overdrive = false;
 }
 
 function captureLatch(latch: InputLatch, prev: InputState | null, curr: InputState): void {
@@ -93,6 +122,8 @@ function captureLatch(latch: InputLatch, prev: InputState | null, curr: InputSta
   if (curr.fireSecondary && !prev?.fireSecondary) latch.fireSecondary = true;
   if (curr.shield && !prev?.shield) latch.shield = true;
   if (curr.interact && !prev?.interact) latch.interact = true;
+  if (curr.dash && !prev?.dash) latch.dash = true;
+  if (curr.overdrive && !prev?.overdrive) latch.overdrive = true;
 }
 
 function applyLatch(curr: InputState, latch: InputLatch): InputState {
@@ -101,7 +132,9 @@ function applyLatch(curr: InputState, latch: InputLatch): InputState {
     !latch.firePrimary &&
     !latch.fireSecondary &&
     !latch.shield &&
-    !latch.interact
+    !latch.interact &&
+    !latch.dash &&
+    !latch.overdrive
   ) {
     return curr;
   }
@@ -112,6 +145,8 @@ function applyLatch(curr: InputState, latch: InputLatch): InputState {
     fireSecondary: curr.fireSecondary || latch.fireSecondary,
     shield: curr.shield || latch.shield,
     interact: curr.interact || latch.interact,
+    dash: Boolean(curr.dash || latch.dash),
+    overdrive: Boolean(curr.overdrive || latch.overdrive),
   };
 }
 
@@ -120,7 +155,7 @@ function applyLatch(curr: InputState, latch: InputLatch): InputState {
  */
 export function createGameSession(): GameSessionLike {
   const events = new EventQueue();
-  let activeMode: PveModeState | PvpModeState | null = null;
+  let activeMode: ActiveModeInstance | null = null;
   let paused = false;
   let accumulatorMs = 0;
   let snapshot: GameSnapshot = buildIdleSnapshot();
@@ -130,23 +165,15 @@ export function createGameSession(): GameSessionLike {
   let prevRawP2: InputState | null = null;
 
   const resetLatches = (): void => {
-    p1Latch.jump = false;
-    p1Latch.firePrimary = false;
-    p1Latch.fireSecondary = false;
-    p1Latch.shield = false;
-    p1Latch.interact = false;
-    p2Latch.jump = false;
-    p2Latch.firePrimary = false;
-    p2Latch.fireSecondary = false;
-    p2Latch.shield = false;
-    p2Latch.interact = false;
+    clearLatch(p1Latch);
+    clearLatch(p2Latch);
     prevRawP1 = null;
     prevRawP2 = null;
   };
 
-  const refreshSnapshot = (): GameSnapshot => {
+  const refreshSnapshot = (overridePhase?: GamePhase): GameSnapshot => {
     if (!activeMode) return snapshot;
-    snapshot = activeMode.getSnapshot(paused ? 'paused' : undefined);
+    snapshot = activeMode.getSnapshot(overridePhase ?? (paused ? 'paused' : undefined));
     return snapshot;
   };
 
@@ -157,10 +184,26 @@ export function createGameSession(): GameSessionLike {
       accumulatorMs = 0;
       resetLatches();
 
-      if (config.mode === 'pvp') {
-        activeMode = new PvpModeState(config, events);
-      } else {
-        activeMode = new PveModeState(config, events);
+      switch (config.mode) {
+        case 'pvp':
+          activeMode = new PvpModeState(config, events);
+          break;
+        case 'endless':
+          activeMode = new EndlessModeState(config, events);
+          break;
+        case 'boss_rush':
+          activeMode = new BossRushModeState(config, events);
+          break;
+        case 'tutorial':
+          activeMode = new TutorialModeState(config, events);
+          break;
+        case 'test_range':
+          activeMode = new TestRangeModeState(config, events);
+          break;
+        case 'pve':
+        default:
+          activeMode = new PveModeState(config, events);
+          break;
       }
 
       return refreshSnapshot();
@@ -168,6 +211,13 @@ export function createGameSession(): GameSessionLike {
 
     step(dtMs: number, p1Input: InputState, p2Input?: InputState): GameSnapshot {
       if (!activeMode || paused || activeMode.isFinished()) {
+        return snapshot;
+      }
+
+      // Freeze simulation cleanly while player selects a tactical chip draft card.
+      if (activeMode.getActivePhase() === 'chip_draft') {
+        resetLatches();
+        accumulatorMs = 0;
         return snapshot;
       }
 
@@ -190,16 +240,8 @@ export function createGameSession(): GameSessionLike {
         const effP1 = usedLatch ? p1Input : applyLatch(p1Input, p1Latch);
         const effP2 = p2Input ? (usedLatch ? p2Input : applyLatch(p2Input, p2Latch)) : undefined;
         if (!usedLatch) {
-          p1Latch.jump = false;
-          p1Latch.firePrimary = false;
-          p1Latch.fireSecondary = false;
-          p1Latch.shield = false;
-          p1Latch.interact = false;
-          p2Latch.jump = false;
-          p2Latch.firePrimary = false;
-          p2Latch.fireSecondary = false;
-          p2Latch.shield = false;
-          p2Latch.interact = false;
+          clearLatch(p1Latch);
+          clearLatch(p2Latch);
           usedLatch = true;
         }
         if (activeMode.mode === 'pvp') {
@@ -208,7 +250,7 @@ export function createGameSession(): GameSessionLike {
           activeMode.step(FIXED_DT_MS, effP1);
         }
         stepped = true;
-        if (activeMode.isFinished()) {
+        if (activeMode.isFinished() || activeMode.getActivePhase() === 'chip_draft') {
           accumulatorMs = 0;
           break;
         }
@@ -264,6 +306,52 @@ export function createGameSession(): GameSessionLike {
         refreshSnapshot();
       }
       return triggered;
+    },
+
+    selectChip(chipId: string): boolean {
+      if (!activeMode || activeMode.isFinished()) {
+        return false;
+      }
+      if (
+        activeMode.mode === 'pve' ||
+        activeMode.mode === 'endless' ||
+        activeMode.mode === 'boss_rush'
+      ) {
+        const picked = activeMode.selectChip(chipId);
+        if (picked) {
+          resetLatches();
+          accumulatorMs = 0;
+          refreshSnapshot();
+        }
+        return picked;
+      }
+      return false;
+    },
+
+    rerollChipDraft(): boolean {
+      if (!activeMode || activeMode.isFinished()) {
+        return false;
+      }
+      if (
+        activeMode.mode === 'pve' ||
+        activeMode.mode === 'endless' ||
+        activeMode.mode === 'boss_rush'
+      ) {
+        const rerolled = activeMode.rerollChipDraft();
+        if (rerolled) {
+          refreshSnapshot();
+        }
+        return rerolled;
+      }
+      return false;
+    },
+
+    triggerTestRangeAction(action: 'reset_dummies' | 'fill_overdrive' | 'spawn_barrels'): void {
+      if (!activeMode || activeMode.mode !== 'test_range') {
+        return;
+      }
+      activeMode.triggerTestRangeAction(action);
+      refreshSnapshot();
     },
 
     reset(): void {

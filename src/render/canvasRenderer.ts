@@ -8,13 +8,21 @@ import {
   type GameSnapshot,
   type PlatformDef,
   type TitleShowcaseOptions,
+  type UserPreferences,
   type VehicleBlueprint,
   type VehiclePreviewOptions,
   type VfxEvent,
 } from '@shared/index';
 import { drawRivet, drawSteelPlate, INK, tracePolygon, withAlpha } from './drawUtils';
 import { clearEmblemCache, renderEmblemToContext } from './emblemRenderer';
-import { drawBoss, drawBossLaserOverlay, drawEntityVehicle, drawVehicle } from './vehicleRenderer';
+import {
+  drawBoss,
+  drawBossLaserOverlay,
+  drawDeployableTurret,
+  drawEntityVehicle,
+  drawSniperLockLine,
+  drawVehicle,
+} from './vehicleRenderer';
 import { VfxSystem } from './vfx';
 import {
   AssetImageCache,
@@ -32,6 +40,7 @@ import {
   drawScreenOverlays,
   drawSecretDoor,
   drawStageProps,
+  drawTutorialWorldBeacon,
   drawZoneGate,
 } from './worldRenderer';
 
@@ -40,9 +49,13 @@ const DEFAULT_PRELOAD_URLS = [
   '/assets/art/bg-ruins.png',
   '/assets/art/bg-foundry.png',
   '/assets/art/bg-fortress.png',
+  '/assets/art/bg-glacier.png',
+  '/assets/art/bg-orbital.png',
   '/assets/art/bg-arena.png',
   '/assets/art/bg-arena-furnace.png',
   '/assets/art/bg-arena-dock.png',
+  '/assets/art/bg-arena-frost.png',
+  '/assets/art/bg-arena-sky.png',
 ];
 
 function drawHangarBackdrop(
@@ -132,7 +145,9 @@ function drawHangarBackdrop(
   ctx.fillRect(spotX + scan - 22, groundY + 1, 44, 4);
 }
 
-export function createCanvasRenderer(): CanvasRendererLike {
+export function createCanvasRenderer(): CanvasRendererLike & {
+  setPreferences(prefs: Partial<UserPreferences>): void;
+} {
   let canvas: HTMLCanvasElement | null = null;
   let lastSnapshotTick = -1;
   let battleTimeSec = 0;
@@ -146,6 +161,11 @@ export function createCanvasRenderer(): CanvasRendererLike {
   let lastStyleH = '';
   let lastShakeX = 0;
   let lastShakeY = 0;
+  const preferences: UserPreferences = {
+    screenShake: true,
+    reducedFlash: false,
+    showDpsMeter: true,
+  };
 
   const imageCache = new AssetImageCache();
   const battleVfx = new VfxSystem();
@@ -333,6 +353,18 @@ export function createCanvasRenderer(): CanvasRendererLike {
             if (ent.flags.meleeActive && ent.blueprint.secondaryId === 'secondary_chainsaw') {
               battleVfx.spawnSawSparks(ent.x + ent.facing * 52, ent.y + ent.height * 0.62, ent.facing);
             }
+            if (ent.flags.chilled || (ent.cryoSlowTimerMs ?? 0) > 0) {
+              battleVfx.spawnAmbientSmoke(
+                ent.x + (Math.random() - 0.5) * 32,
+                ent.y + ent.height * 0.55,
+                8,
+                '#c4f8ff',
+                16,
+              );
+            }
+            if (ent.flags.overdriving || (ent.overdriveActiveMs ?? 0) > 0) {
+              battleVfx.spawnSawSparks(ent.x + (Math.random() - 0.5) * 38, ent.y + ent.height * 0.35, Math.random() < 0.5 ? -1 : 1);
+            }
           }
           if (snapshot.props && snapshot.props.length > 0) {
             for (const prop of snapshot.props) {
@@ -374,12 +406,12 @@ export function createCanvasRenderer(): CanvasRendererLike {
         }
       }
 
-      // Unified Math.max camera shake (eliminates double-stacking) & freezes when paused
-      const snapShake = snapshot.cameraShake ?? 0;
-      const vfxShake = battleVfx.getShakeMagnitude();
+      // Unified Math.max camera shake (eliminates double-stacking) & freezes when paused or disabled
+      const snapShake = preferences.screenShake ? (snapshot.cameraShake ?? 0) : 0;
+      const vfxShake = preferences.screenShake ? battleVfx.getShakeMagnitude() : 0;
       const fusedShake = Math.max(snapShake * 0.85, vfxShake);
       if (!paused) {
-        if (fusedShake <= 0.15) {
+        if (!preferences.screenShake || fusedShake <= 0.15) {
           lastShakeX = 0;
           lastShakeY = 0;
         } else {
@@ -427,8 +459,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
         hasBgArt,
       );
 
-      // PVE zone exit steel bulkhead gate (slides open once zone is cleared!)
-      if (snapshot.mode === 'pve') {
+      // PVE / tutorial zone exit steel bulkhead gate (slides open once zone is cleared!)
+      if (snapshot.mode === 'pve' || snapshot.mode === 'tutorial') {
         drawZoneGate(
           ctx,
           snapshot.worldWidth,
@@ -517,6 +549,13 @@ export function createCanvasRenderer(): CanvasRendererLike {
         );
       }
 
+      // Deployed automatic sentry turrets
+      if (snapshot.deployables && snapshot.deployables.length > 0) {
+        for (const dep of snapshot.deployables) {
+          drawDeployableTurret(ctx, dep, battleTimeSec);
+        }
+      }
+
       // Live electromagnetic tether cables from firing vehicle to real flying hook projectiles
       for (const proj of snapshot.projectiles) {
         if (proj.kind !== 'hook') continue;
@@ -531,6 +570,11 @@ export function createCanvasRenderer(): CanvasRendererLike {
             battleTimeSec,
           );
         }
+      }
+
+      // Sniper mech crimson laser lock lines across world space
+      for (const ent of ordered) {
+        drawSniperLockLine(ctx, ent, battleTimeSec);
       }
 
       // Mortar ground impact warning reticles & high-arc apex arrows
@@ -550,6 +594,11 @@ export function createCanvasRenderer(): CanvasRendererLike {
         drawBossLaserOverlay(ctx, snapshot.boss, snapshot.groundY, battleTimeSec);
       }
 
+      // Minimal diegetic tutorial target beacon arrow/light pillar
+      if (snapshot.tutorialStep) {
+        drawTutorialWorldBeacon(ctx, snapshot, battleTimeSec);
+      }
+
       // VFX particles / comic explosions / starburst bubbles / hit text
       battleVfx.renderFront(ctx);
 
@@ -560,8 +609,8 @@ export function createCanvasRenderer(): CanvasRendererLike {
 
       ctx.restore(); // end world space
 
-      // Subtle 1.12x foreground framing girders/hooks for PVE depth (keeps sightlines & HUD clear)
-      if (snapshot.mode === 'pve') {
+      // Subtle 1.12x foreground framing girders/hooks for PVE/tutorial/arcade depth
+      if (snapshot.mode !== 'pvp') {
         drawForegroundParallax(
           ctx,
           LOGICAL_WIDTH,
@@ -573,7 +622,7 @@ export function createCanvasRenderer(): CanvasRendererLike {
       }
 
       // 3) Screen space overlays (GO! arrow, Boss warning banner, sudden death vignette)
-      drawScreenOverlays(ctx, snapshot, battleTimeSec);
+      drawScreenOverlays(ctx, snapshot, battleTimeSec, preferences.reducedFlash);
       ctx.restore();
     },
 
@@ -812,6 +861,24 @@ export function createCanvasRenderer(): CanvasRendererLike {
       ctx.stroke();
 
       ctx.restore();
+    },
+
+    setPreferences(prefs: Partial<UserPreferences>): void {
+      if (prefs.screenShake !== undefined) {
+        preferences.screenShake = Boolean(prefs.screenShake);
+        battleVfx.setScreenShakeEnabled(preferences.screenShake);
+        if (!preferences.screenShake) {
+          lastShakeX = 0;
+          lastShakeY = 0;
+        }
+      }
+      if (prefs.reducedFlash !== undefined) {
+        preferences.reducedFlash = Boolean(prefs.reducedFlash);
+        battleVfx.setReducedFlash(preferences.reducedFlash);
+      }
+      if (prefs.showDpsMeter !== undefined) {
+        preferences.showDpsMeter = Boolean(prefs.showDpsMeter);
+      }
     },
 
     pushVfxEvents(events: VfxEvent[]): void {

@@ -102,11 +102,13 @@ const DIFFICULTY_PROFILES: Readonly<Record<AiDifficulty, DifficultyProfile>> = {
 function isMeleePreferred(ent: RuntimeEntity): boolean {
   const sec = ent.blueprint.secondaryId;
   const ch = ent.blueprint.chassisId;
+  const pri = ent.blueprint.primaryId;
   return (
     sec === 'secondary_chainsaw' ||
     sec === 'secondary_drill' ||
     sec === 'secondary_flipper' ||
-    ch === 'chassis_saw_wheel'
+    ch === 'chassis_saw_wheel' ||
+    pri === 'primary_shotgun'
   );
 }
 
@@ -176,6 +178,8 @@ function detectHazardAhead(
   const feetY = self.y + self.height;
   const probeX = self.x + moveDir * 105;
   for (const h of hazards) {
+    // Updraft vents are beneficial vertical mobility columns, never threats to avoid!
+    if (h.kind === 'updraft_vent') continue;
     if (!h.active && !h.warning) continue;
     if (feetY < h.y - 24) continue;
     const standingIn = self.x >= h.x - 16 && self.x <= h.x + h.width + 16;
@@ -234,12 +238,16 @@ export function computeAiInput(
   const oppVulnerable =
     opponent.flags.flipped || opponent.flags.stunnedTimerMs > 0 || opponent.flags.hooked;
   const hasShieldBreakPrimary =
-    primary.id === 'primary_railgun' || primary.id === 'primary_plasma';
+    primary.id === 'primary_railgun' ||
+    primary.id === 'primary_plasma' ||
+    (primary.id === 'primary_shotgun' && hasPartMilestone(self.blueprint, 'primary', 2)) ||
+    (primary.id === 'primary_missile' && hasPartMilestone(self.blueprint, 'primary', 2));
   const hasShieldBreakSecondary =
     secondary.id === 'secondary_drill' ||
     secondary.id === 'secondary_flamer' ||
+    secondary.id === 'secondary_emp' ||
     (secondary.id === 'secondary_hook' && hasPartMilestone(self.blueprint, 'secondary', 1));
-  const incomingThreat = isNightmare ? analyzeIncomingProjectile(self, projectiles) : null;
+  const incomingThreat = analyzeIncomingProjectile(self, projectiles);
 
   // Determine ideal combat range based on own & opponent loadouts.
   const selfIsMelee = isMeleePreferred(self);
@@ -254,6 +262,12 @@ export function computeAiInput(
   } else if (selfIsMelee && self.ammo <= 1) {
     idealMin = 0;
     idealMax = 88;
+  } else if (primary.id === 'primary_shotgun') {
+    idealMin = 55;
+    idealMax = 185;
+  } else if (primary.id === 'primary_missile') {
+    idealMin = oppIsMelee ? 260 : 210;
+    idealMax = 470;
   } else if (self.blueprint.secondaryId === 'secondary_hook') {
     idealMin = 170;
     idealMax = 285;
@@ -271,13 +285,25 @@ export function computeAiInput(
     idealMax = 480;
   }
 
+  // On slippery ice decks (frost_rig), start decelerating earlier near walls.
+  const stoodPlat = platforms.find(
+    (p) =>
+      !p.broken &&
+      p.friction !== undefined &&
+      p.friction < 1 &&
+      self.x >= p.x &&
+      self.x <= p.x + p.width &&
+      Math.abs(self.y + self.height - getPlatformSurfaceY(p, self.x)) <= 12,
+  );
+  const iceMargin = stoodPlat ? 75 : 0;
+
   // Movement strategy.
   let moveDir: -1 | 0 | 1 = 0;
   if (absDx > idealMax) {
     moveDir = dirToOpp;
   } else if (absDx < idealMin) {
     // Avoid backing into arena corners indefinitely; hop over cornering enemy instead.
-    if (self.x < 120 || self.x > 1160) {
+    if (self.x < 120 + iceMargin || self.x > 1160 - iceMargin) {
       moveDir = dirToOpp;
       mem.wantJump = true;
     } else {
@@ -289,6 +315,18 @@ export function computeAiInput(
       mem.decisionTimerMs = 450 + rng() * 650;
     }
     moveDir = mem.strafeDir;
+  }
+  // Steer toward an updraft vent column when opponent is high above on sky_deck.
+  if (dy < -95 && hazards.length > 0 && absDx > 90) {
+    const updraft = hazards.find(
+      (h) => h.kind === 'updraft_vent' && h.active && Math.abs(h.x + h.width * 0.5 - self.x) < 190,
+    );
+    if (updraft) {
+      const ucx = updraft.x + updraft.width * 0.5;
+      if (Math.abs(ucx - self.x) > 16) {
+        moveDir = ucx > self.x ? 1 : -1;
+      }
+    }
   }
   // Avoid low-HP / detonating barrels and optionally route toward ready jump pads when opponent is elevated.
   const selfCy = self.y + self.height * 0.5;
@@ -417,6 +455,22 @@ export function computeAiInput(
 
   if (nightmareFlipperDeflect) {
     input.fireSecondary = true;
+  } else if (
+    secondary.id === 'secondary_emp' &&
+    self.meleeCooldownMs <= 0 &&
+    ((hasPartMilestone(self.blueprint, 'secondary', 1) && incomingThreat !== null && incomingThreat.dist <= secondaryRange * 0.9) ||
+      (absDx <= secondaryRange * 0.9 && (opponent.flags.shielding || Math.abs(dy) < 95)))
+  ) {
+    // Smart EMP pulse: erases incoming projectiles at Lv.3+ or cracks nearby shields/enemies.
+    input.fireSecondary = rng() < Math.min(1, profile.fireAggression + 0.2);
+  } else if (
+    secondary.id === 'secondary_turret' &&
+    self.meleeCooldownMs <= 0 &&
+    absDx <= 460 &&
+    absDx >= 110
+  ) {
+    // Deploy pocket turret proactively when mid-range.
+    input.fireSecondary = rng() < profile.fireAggression * 0.45;
   } else if (isNightmare && oppVulnerable && absDx <= Math.max(profile.meleeReactionPx, secondaryRange + 16) && Math.abs(dy) < 100 && self.meleeCooldownMs <= 0) {
     input.fireSecondary = true;
   } else if (

@@ -4,13 +4,19 @@ import {
   PVE_RULES,
   cloneBlueprint,
   evaluatePlatforms,
+  getChipById,
   getPlatformSurfaceY,
   getPveStage,
   hasPartMilestone,
+  rollChipDraftChoices,
   rollSecretDoorSpawn,
+  type ActiveChipSnapshot,
   type AiDifficulty,
   type BossDef,
+  type ChipDraftSnapshot,
+  type DailyMutatorId,
   type EnemyArchetype,
+  type EnemyEliteKind,
   type EnemySpawnDef,
   type GameConfig,
   type GamePhase,
@@ -30,8 +36,11 @@ import {
   applyHorizontalMovement,
   createRuntimeJumpPads,
   resolveEntityCollisions,
+  stepDash,
   stepEntityPhysics,
   stepJumpPads,
+  stepUpdraftVents,
+  tryDash,
   tryJump,
 } from './physics';
 import {
@@ -48,6 +57,7 @@ import {
   rectsOverlap,
   toBossSnapshot,
   toCrateSnapshot,
+  toDeployableSnapshot,
   toEntitySnapshot,
   toHazardSnapshot,
   toJumpPadSnapshot,
@@ -59,6 +69,7 @@ import {
   type PlatformRuntimeState,
   type RuntimeBoss,
   type RuntimeCrate,
+  type RuntimeDeployable,
   type RuntimeEntity,
   type RuntimeHazard,
   type RuntimeJumpPad,
@@ -69,17 +80,23 @@ import {
   type WorldBounds,
 } from './runtime';
 import {
+  applyChipImmediateEffect,
   applyDamageToBoss,
   applyDamageToEntity,
   damageProp,
   detonateBarrel,
   stepActiveMelee,
+  stepCryoAndOverdrive,
+  stepDeployables,
   stepEntityTimers,
   stepProjectiles,
   stepShield,
+  triggerDashEffects,
   triggerHardLandingShock,
+  tryActivateOverdrive,
   tryFirePrimary,
   tryTriggerSecondary,
+  updateComboRank,
 } from './weapons';
 
 const CRATE_WIDTH = 44;
@@ -102,7 +119,7 @@ const BUNKER_MG_BURST_INTERVAL_MS = 120;
 const BUNKER_SCORE_REWARD = 220;
 const BUNKER_SCRAP_REWARD = 35;
 
-function findSupportPlatformIdx(
+export function findSupportPlatformIdx(
   cx: number,
   bottomY: number,
   platforms: readonly PlatformDef[],
@@ -123,7 +140,7 @@ function getPlatformKey(plat: PlatformDef, index: number): string {
   return plat.id ?? `plat_${index}`;
 }
 
-function createRuntimeProps(
+export function createRuntimeProps(
   defs: readonly StagePropDef[] | undefined,
   platforms: readonly PlatformDef[],
   groundY: number,
@@ -201,6 +218,30 @@ function computePveGrade(stats: MatchStats, maxHp: number): 'S' | 'A' | 'B' | 'C
   return 'C';
 }
 
+export function addOrStackActiveChip(
+  activeChips: ActiveChipSnapshot[],
+  chipId: string,
+): ActiveChipSnapshot | null {
+  const def = getChipById(chipId);
+  if (!def) return null;
+  const existing = activeChips.find((c) => c.id === chipId);
+  if (existing) {
+    existing.stacks += 1;
+    return existing;
+  }
+  const created: ActiveChipSnapshot = {
+    id: def.id,
+    name: def.name,
+    rarity: def.rarity,
+    chip: def.chip,
+    color: def.color,
+    icon: def.icon,
+    stacks: 1,
+  };
+  activeChips.push(created);
+  return created;
+}
+
 export function createRuntimeHazards(defs: readonly HazardDef[]): RuntimeHazard[] {
   return defs.map((def) => ({
     id: def.id,
@@ -209,7 +250,7 @@ export function createRuntimeHazards(defs: readonly HazardDef[]): RuntimeHazard[
     y: def.y,
     width: def.width,
     height: def.height,
-    active: def.kind === 'saw_pit',
+    active: def.kind === 'saw_pit' || (def.kind === 'updraft_vent' && !def.intervalMs),
     warning: false,
     cycleProgress: 0,
     def,
@@ -228,6 +269,11 @@ export function stepHazards(
       h.active = true;
       h.warning = false;
       h.cycleProgress = (h.cycleProgress + dtMs / 1000) % 1;
+    } else if (h.def.kind === 'updraft_vent' && !h.def.intervalMs) {
+      h.active = true;
+      h.warning = false;
+      h.cycleProgress = (h.cycleProgress + dtMs / 1000) % 1;
+      continue;
     } else {
       const interval = Math.max(1200, h.def.intervalMs ?? 3200);
       const activeMs = Math.min(interval - 300, h.def.activeMs ?? 1100);
@@ -238,8 +284,9 @@ export function stepHazards(
       h.warning = !h.active && h.timerMs >= Math.max(0, activeStart - HAZARD_WARNING_MS);
     }
 
-    if (!h.active) continue;
+    if (!h.active || h.def.kind === 'updraft_vent') continue;
     const isLava = h.def.kind === 'lava_vent';
+    const isCryo = h.def.kind === 'cryo_vent';
     const effectiveHeight = isLava ? LAVA_VENT_HEIGHT : h.height;
     const effectiveTop = isLava ? h.y + h.height - LAVA_VENT_HEIGHT : h.y;
     const hRect = {
@@ -267,16 +314,35 @@ export function stepHazards(
             : ent.vx >= 0
               ? -90
               : 90;
+        if (isCryo) {
+          ent.cryoSlowTimerMs = Math.max(ent.cryoSlowTimerMs, 2200);
+          ent.flags.chilled = true;
+          ctx.events.emitVfx('cryo_burst', ent.x, ent.y + ent.height * 0.5, {
+            radius: 56,
+            color: '#6be7ff',
+            secondaryColor: '#e8fbff',
+            intensity: 0.9,
+            durationMs: 280,
+          });
+          ctx.events.emitAudio('cryo_hit', { volume: 0.55 });
+        }
         applyDamageToEntity(ctx, ent, h.def.damage, null, {
           armorBypass: 0.25,
           knockX,
-          knockY: -220,
-          stunMs: 180,
+          knockY: isCryo ? -160 : -220,
+          stunMs: isCryo ? 120 : 180,
           ignoreInvuln: true,
         });
       }
     }
   }
+}
+
+export function rollRandomEliteKind(rng: () => number): EnemyEliteKind {
+  const r = rng();
+  if (r < 0.36) return 'armored';
+  if (r < 0.7) return 'berserk';
+  return 'volatile';
 }
 
 const PICKUP_WEIGHTS: ReadonlyArray<{ kind: PickupKind; weight: number }> = [
@@ -345,9 +411,17 @@ export class PveModeState {
 
   private entitySeq = 1;
   private projSeq = 1;
+  private deploySeq = 1;
   private crateSeq = 1;
   private pickupSeq = 1;
   private bounds: WorldBounds;
+  private enableChipDraft: boolean;
+  private dailyMutators: DailyMutatorId[];
+  private gravityScale: number;
+  private deployables: RuntimeDeployable[] = [];
+  private chipDraft: ChipDraftSnapshot | null = null;
+  private activeChips: ActiveChipSnapshot[] = [];
+  private chipDraftOpenedZones = new Set<number>();
 
   constructor(config: GameConfig, events: EventQueue) {
     this.stage = getPveStage(config.pveStageId);
@@ -355,6 +429,9 @@ export class PveModeState {
     this.difficultyScale = PVE_DIFFICULTY_SCALE[config.pveDifficulty ?? 'normal'];
     this.rng = createRng(config.seed);
     this.events = events;
+    this.enableChipDraft = Boolean(config.enableChipDraft);
+    this.dailyMutators = config.dailyMutators ? [...config.dailyMutators] : [];
+    this.gravityScale = this.dailyMutators.includes('low_gravity') ? 0.62 : 1;
 
     const firstZone = this.stage.zones[0]!;
     this.bounds = {
@@ -377,6 +454,10 @@ export class PveModeState {
       reserveAmmo: 0,
       maxShieldCharges: 0,
     });
+    if (this.dailyMutators.includes('glass_cannon')) {
+      this.player.maxHp = Math.max(40, Math.round(this.player.maxHp * 0.75));
+      this.player.hp = this.player.maxHp;
+    }
     // PVE starting reserve ammo derived strictly from PVE_RULES.
     this.player.reserveAmmo = this.player.stats.magSize * PVE_RULES.startingReserveMags;
     this.entities = [this.player];
@@ -525,6 +606,7 @@ export class PveModeState {
     this.props = createRuntimeProps(zone.props, this.platforms, zone.groundY);
     this.hazards = createRuntimeHazards(zone.hazards);
     this.projectiles = [];
+    this.deployables = [];
     this.pickups = [];
     this.crates = zone.crateSpawns.map((cs) => {
       const bottomY = cs.y + CRATE_HEIGHT;
@@ -582,6 +664,9 @@ export class PveModeState {
 
   private spawnEnemyFromDef(def: EnemySpawnDef): void {
     const x = clamp(def.xOffset, 120, this.bounds.worldWidth - 100);
+    const eliteKind =
+      def.eliteKind ??
+      (this.dailyMutators.includes('elite_surge') ? rollRandomEliteKind(this.rng) : undefined);
     const enemy = createEnemyEntity(
       `enemy_${this.entitySeq++}`,
       def.enemyType,
@@ -590,11 +675,15 @@ export class PveModeState {
       (def.hpScale ?? 1) * this.difficultyScale.hp,
       (def.damageScale ?? 1) * this.difficultyScale.dmg,
       def.blueprintId,
+      eliteKind,
     );
     this.entities.push(enemy);
   }
 
   private summonBossMinion(archetype: EnemyArchetype, x: number): void {
+    const eliteKind = this.dailyMutators.includes('elite_surge')
+      ? rollRandomEliteKind(this.rng)
+      : undefined;
     const minion = createEnemyEntity(
       `enemy_${this.entitySeq++}`,
       archetype,
@@ -602,6 +691,8 @@ export class PveModeState {
       this.bounds.groundY,
       0.55 * this.difficultyScale.hp,
       0.75 * this.difficultyScale.dmg,
+      undefined,
+      eliteKind,
     );
     this.entities.push(minion);
   }
@@ -689,6 +780,7 @@ export class PveModeState {
       ];
     }
     this.projectiles = [];
+    this.deployables = [];
     this.pickups = [];
     this.pendingSpawns = [];
 
@@ -761,17 +853,19 @@ export class PveModeState {
   }
 
   private spawnPickup(x: number, y: number, kind: PickupKind): void {
+    const resolvedKind: PickupKind =
+      kind === 'repair' && this.dailyMutators.includes('vampiric_armor') ? 'ammo' : kind;
     const value =
-      kind === 'scrap'
+      resolvedKind === 'scrap'
         ? SCRAP_PICKUP_VALUE
-        : kind === 'ammo'
+        : resolvedKind === 'ammo'
           ? this.player.stats.magSize * 2
-          : kind === 'repair'
+          : resolvedKind === 'repair'
             ? Math.round(this.player.maxHp * 0.35)
             : 8000;
     this.pickups.push({
       id: `pickup_${this.pickupSeq++}`,
-      kind,
+      kind: resolvedKind,
       x: clamp(x, 60, this.bounds.worldWidth - 60),
       y,
       vy: -240,
@@ -1280,8 +1374,12 @@ export class PveModeState {
       stats: this.stats,
       suddenDeath: false,
       hasShieldRule: PVE_RULES.hasShield,
+      dailyMutators: this.dailyMutators.length > 0 ? this.dailyMutators : undefined,
+      deployables: this.deployables,
+      gravityScale: this.gravityScale,
       nextEntityId: () => `enemy_${this.entitySeq++}`,
       nextProjectileId: () => `proj_${this.projSeq++}`,
+      nextDeployableId: () => `dep_${this.deploySeq++}`,
       requestCameraShake: (amount) => {
         this.cameraShake = Math.max(this.cameraShake, amount);
       },
@@ -1340,8 +1438,50 @@ export class PveModeState {
     };
   }
 
+  selectChip(chipId: string): boolean {
+    if (this.phase !== 'chip_draft' || !this.chipDraft) return false;
+    const valid = this.chipDraft.choices.find((c) => c.id === chipId);
+    if (!valid) return false;
+    applyChipImmediateEffect(this.player, chipId);
+    addOrStackActiveChip(this.activeChips, chipId);
+    this.stats.chipsPicked = (this.stats.chipsPicked ?? 0) + 1;
+    this.chipDraft = null;
+    this.phase = 'zone_clear';
+    this.events.emitAudio('chip_pick', { volume: 0.8 });
+    this.events.emitVfx('pickup', this.player.x, this.player.y + this.player.height * 0.4, {
+      radius: 56,
+      color: valid.color,
+      intensity: 1.2,
+    });
+    this.events.emitVfx('hit_text', this.player.x, this.player.y - 36, {
+      text: valid.name,
+      color: valid.color,
+      intensity: 1.25,
+    });
+    return true;
+  }
+
+  rerollChipDraft(): boolean {
+    if (this.phase !== 'chip_draft' || !this.chipDraft || this.chipDraft.rerollsLeft <= 0) {
+      return false;
+    }
+    const choices = rollChipDraftChoices(this.player.chipIds, this.rng, 3);
+    this.chipDraft = {
+      choices,
+      rerollsLeft: this.chipDraft.rerollsLeft - 1,
+      roundLabel: this.chipDraft.roundLabel,
+    };
+    this.events.emitAudio('ui_click', { volume: 0.65, pitch: 1.15 });
+    return true;
+  }
+
   step(dtMs: number, p1Input: InputState): void {
-    if (this.phase === 'victory' || this.phase === 'defeat' || this.phase === 'draw') {
+    if (
+      this.phase === 'victory' ||
+      this.phase === 'defeat' ||
+      this.phase === 'draw' ||
+      this.phase === 'chip_draft'
+    ) {
       return;
     }
 
@@ -1435,13 +1575,20 @@ export class PveModeState {
             this.platforms,
             this.props,
             this.jumpPads,
+            this.events,
           );
       const canControl = ent.flags.stunnedTimerMs <= 0 && !ent.flags.flipped;
       const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
       stepEntityTimers(ctx, ent, simDtMs);
+      stepCryoAndOverdrive(ctx, ent, simDtMs);
+      if (ent.isPlayer) {
+        tryActivateOverdrive(ctx, ent, input);
+        tryDash(ent, moveDir, input, this.events, (dasher) => triggerDashEffects(ctx, dasher));
+      }
+      stepDash(ent, simDtMs, this.events);
       stepShield(ctx, ent, input, simDtMs);
-      applyHorizontalMovement(ent, moveDir, dtSec, canControl);
+      applyHorizontalMovement(ent, moveDir, dtSec, canControl, this.platforms);
 
       const jumpPressed = input.jump && !ent.jumpInputPrev;
       tryJump(ent, jumpPressed, input.down, input.jump, this.platforms, this.events, dtSec);
@@ -1473,10 +1620,14 @@ export class PveModeState {
         this.events,
         this.props,
         (landingEnt, impactVy) => triggerHardLandingShock(ctx, landingEnt, impactVy),
+        this.gravityScale,
       );
     }
 
+    updateComboRank(this.player, this.events);
+    stepUpdraftVents(this.hazards, this.entities, dtSec, this.events);
     stepJumpPads(this.jumpPads, this.entities, simDtMs, this.events);
+    stepDeployables(ctx, simDtMs);
 
     // Remove dead enemy corpses promptly after spawning explosion VFX.
     this.entities = this.entities.filter((e) => e.isPlayer || e.alive);
@@ -1493,6 +1644,9 @@ export class PveModeState {
             (this.stats.usedSecretDoor ? SECRET_DOOR_BONUS_SCRAP : 0);
           const rewardMult = this.difficultyScale.dmg > 1 ? 1.35 : 1;
           this.stats.scrapEarned += Math.floor(baseClearScrap * rewardMult);
+          if (this.dailyMutators.includes('elite_surge')) {
+            this.stats.scrapEarned = Math.round(this.stats.scrapEarned * 1.8);
+          }
           this.stats.score = Math.round(this.player.score);
           this.stats.grade = computePveGrade(this.stats, this.player.maxHp);
           this.winner = 'player';
@@ -1588,14 +1742,30 @@ export class PveModeState {
         this.advanceArrowVisible = true;
         this.bounds.unlockRightWall = true;
         if (this.phase === 'playing') {
-          this.phase = 'zone_clear';
+          if (
+            this.enableChipDraft &&
+            (this.zoneIndex === 0 || this.zoneIndex === 1) &&
+            !this.chipDraftOpenedZones.has(this.zoneIndex)
+          ) {
+            this.chipDraftOpenedZones.add(this.zoneIndex);
+            this.chipDraft = {
+              choices: rollChipDraftChoices(this.player.chipIds, this.rng, 3),
+              rerollsLeft: 1,
+              roundLabel: `战区 ${this.zoneIndex + 1} 通关`,
+            };
+            this.phase = 'chip_draft';
+          } else {
+            this.phase = 'zone_clear';
+          }
         }
         this.events.emitAudio('zone_clear', { volume: 0.82 });
-        this.events.emitVfx('hit_text', this.player.x, this.player.y - 36, {
-          text: 'GO! >>>',
-          color: '#ffe066',
-          intensity: 1.3,
-        });
+        if (this.phase === 'zone_clear') {
+          this.events.emitVfx('hit_text', this.player.x, this.player.y - 36, {
+            text: 'GO! >>>',
+            color: '#ffe066',
+            intensity: 1.3,
+          });
+        }
       }
 
       if (this.zoneCleared && this.player.x >= this.bounds.worldWidth - this.bounds.wallInset - this.player.width * 0.85) {
@@ -1663,6 +1833,13 @@ export class PveModeState {
       winner: this.winner,
       endReason: this.endReason,
       stats: { ...this.stats },
+      chipDraft: this.chipDraft
+        ? { ...this.chipDraft, choices: this.chipDraft.choices.map((c) => ({ ...c })) }
+        : null,
+      activeChips: this.activeChips.map((c) => ({ ...c })),
+      dailyMutators: this.dailyMutators.length > 0 ? [...this.dailyMutators] : undefined,
+      comboRank: this.player.comboRank,
+      deployables: this.deployables.map(toDeployableSnapshot),
       rules: {
         allowPickups: PVE_RULES.allowPickups,
         allowCrates: PVE_RULES.allowCrates,

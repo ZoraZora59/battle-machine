@@ -4,17 +4,19 @@ import {
   createNeutralInput,
   type BossDef,
   type EnemyArchetype,
+  type EnemyEliteKind,
   type InputState,
   type PlatformDef,
   type VehicleBlueprint,
 } from '@shared/index';
-import { applyDamageToBoss, applyDamageToEntity, BURN_TICK_MS } from './weapons';
+import { applyDamageToBoss, applyDamageToEntity, BURN_TICK_MS, CRYO_SLOW_DURATION_MS } from './weapons';
 import {
   BOSS_DEATH_DURATION_MS,
   clamp,
   createRuntimeEntity,
   type CombatContext,
   type EnemyAiMemory,
+  type EventQueue,
   type RuntimeBoss,
   type RuntimeEntity,
   type RuntimeHazard,
@@ -134,7 +136,62 @@ const ARCHETYPE_CONFIGS: Readonly<Record<EnemyArchetype, ArchetypeConfig>> = {
     aggression: 0.68,
     baseHpScale: 0.64,
   },
+  sniper_mech: {
+    label: '狙击重机',
+    blueprint: makeBlueprint('enemy_sniper_mech', '狙击重机', 2, {
+      hullId: 'hull_viper',
+      chassisId: 'chassis_quad_leg',
+      primaryId: 'primary_railgun',
+      secondaryId: 'secondary_emp',
+      paintId: 'paint_neon_cyber',
+    }),
+    preferredRangeMin: 360,
+    preferredRangeMax: 660,
+    aggression: 0.52,
+    baseHpScale: 0.56,
+  },
+  cryo_bomber: {
+    label: '寒霜投弹手',
+    blueprint: makeBlueprint('enemy_cryo_bomber', '寒霜投弹手', 5, {
+      hullId: 'hull_dome',
+      chassisId: 'chassis_mag_track',
+      primaryId: 'primary_mortar',
+      secondaryId: 'secondary_emp',
+      paintId: 'paint_arctic_camo',
+    }),
+    preferredRangeMin: 240,
+    preferredRangeMax: 490,
+    aggression: 0.62,
+    baseHpScale: 0.72,
+  },
 };
+
+export function applyEliteAffix(
+  enemy: RuntimeEntity,
+  eliteKind?: EnemyEliteKind,
+): RuntimeEntity {
+  if (!eliteKind) return enemy;
+  enemy.eliteKind = eliteKind;
+  switch (eliteKind) {
+    case 'armored':
+      enemy.maxHp = Math.round(enemy.maxHp * 1.65);
+      enemy.hp = enemy.maxHp;
+      enemy.armor += 16;
+      break;
+    case 'berserk':
+      enemy.maxHp = Math.round(enemy.maxHp * 1.25);
+      enemy.hp = enemy.maxHp;
+      if (enemy.enemyMeta) {
+        enemy.enemyMeta.damageScale *= 1.25;
+      }
+      break;
+    case 'volatile':
+      enemy.maxHp = Math.round(enemy.maxHp * 1.35);
+      enemy.hp = enemy.maxHp;
+      break;
+  }
+  return enemy;
+}
 
 export function createEnemyEntity(
   id: string,
@@ -144,6 +201,7 @@ export function createEnemyEntity(
   hpScale = 1,
   damageScale = 1,
   blueprintId?: string,
+  eliteKind?: EnemyEliteKind,
 ): RuntimeEntity {
   const cfg = ARCHETYPE_CONFIGS[archetype];
   const matchedPreset = blueprintId
@@ -166,13 +224,19 @@ export function createEnemyEntity(
     guardTimerMs: archetype === 'shield_bruiser' ? 1200 : 0,
     guardCooldownMs: archetype === 'shield_bruiser' ? 2200 : 0,
     firePauseTimerMs: 500 + (x % 600),
-    damageScale: damageScale * (archetype === 'mortar_buggy' ? 0.42 : 0.48),
+    damageScale:
+      damageScale *
+      (archetype === 'mortar_buggy' || archetype === 'cryo_bomber'
+        ? 0.42
+        : archetype === 'sniper_mech'
+          ? 0.62
+          : 0.48),
     preferredRangeMin: cfg.preferredRangeMin,
     preferredRangeMax: cfg.preferredRangeMax,
     aggression: cfg.aggression,
   };
 
-  return createRuntimeEntity({
+  const entity = createRuntimeEntity({
     id,
     team: 'enemy',
     isPlayer: false,
@@ -185,8 +249,10 @@ export function createEnemyEntity(
     reserveAmmo: 999,
     maxShieldCharges: 0,
     hpScale: cfg.baseHpScale * hpScale,
+    eliteKind,
     enemyMeta: meta,
   });
+  return applyEliteAffix(entity, eliteKind);
 }
 
 function isHazardAhead(
@@ -260,6 +326,7 @@ export function computeEnemyInput(
   platforms: readonly PlatformDef[] = [],
   props: readonly RuntimeProp[] = [],
   jumpPads: readonly RuntimeJumpPad[] = [],
+  events?: EventQueue,
 ): InputState {
   const input = createNeutralInput();
   if (!enemy.alive || !player || !player.alive || !enemy.enemyMeta) {
@@ -443,6 +510,46 @@ export function computeEnemyInput(
         meta.firePauseTimerMs = 2400 + rng() * 800;
       }
       break;
+    case 'sniper_mech':
+      if (enemy.flags.stunnedTimerMs > 0 || enemy.flags.flipped || absDx < 140) {
+        enemy.sniperLockProgress = 0;
+      } else if (enemy.sniperLockProgress > 0 || (canShoot && absDx >= 180 && absDx < 820)) {
+        const wasZero = enemy.sniperLockProgress <= 0;
+        enemy.sniperLockProgress = clamp(enemy.sniperLockProgress + dtMs / 900, 0, 1);
+        enemy.sniperTargetX = player.x;
+        enemy.sniperTargetY = player.y + player.height * 0.45;
+        input.aimAngle = Math.atan2(
+          enemy.sniperTargetY - (enemy.y + enemy.height * 0.45),
+          enemy.sniperTargetX - enemy.x,
+        );
+        enemy.facing = dirToPlayer;
+        input.left = false;
+        input.right = false;
+        if (wasZero) {
+          events?.emitAudio('sniper_lock', { volume: 0.45 });
+        }
+        if (enemy.sniperLockProgress >= 1) {
+          input.firePrimary = true;
+          enemy.sniperLockProgress = 0;
+          meta.firePauseTimerMs = 2200 + rng() * 850;
+        }
+      }
+      if (absDx < 145 && meta.firePauseTimerMs <= 0) {
+        input.fireSecondary = true;
+        meta.firePauseTimerMs = 1600 + rng() * 600;
+      }
+      break;
+    case 'cryo_bomber':
+      if (canShoot && absDx >= 180 && absDx < 620) {
+        input.firePrimary = true;
+        input.aimX = player.x + (rng() - 0.5) * 140;
+        input.aimY = player.y + player.height;
+        meta.firePauseTimerMs = 2100 + rng() * 750;
+      } else if (absDx < 150 && meta.firePauseTimerMs <= 0) {
+        input.fireSecondary = true;
+        meta.firePauseTimerMs = 1500 + rng() * 600;
+      }
+      break;
     case 'scout_bot':
     default:
       if (canShoot && absDx < 600) {
@@ -545,6 +652,8 @@ export function createRuntimeBoss(
     burnSourceId: null,
     burnSourceTeam: null,
     damageScale,
+    cryoSlowTimerMs: 0,
+    orbitalStrikes: [],
   };
 }
 
@@ -589,6 +698,44 @@ export function stepBoss(
   if (boss.invulnTimerMs > 0) boss.invulnTimerMs = Math.max(0, boss.invulnTimerMs - dtMs);
   if (boss.phaseTransitionFlashMs > 0) {
     boss.phaseTransitionFlashMs = Math.max(0, boss.phaseTransitionFlashMs - dtMs);
+  }
+  if (boss.cryoSlowTimerMs && boss.cryoSlowTimerMs > 0) {
+    boss.cryoSlowTimerMs = Math.max(0, boss.cryoSlowTimerMs - dtMs);
+  }
+  const chillMult = boss.cryoSlowTimerMs && boss.cryoSlowTimerMs > 0 ? 0.72 : 1;
+
+  // Step Omega Titan telegraphed orbital beams even between attack states.
+  if (boss.orbitalStrikes && boss.orbitalStrikes.length > 0) {
+    for (let si = boss.orbitalStrikes.length - 1; si >= 0; si--) {
+      const st = boss.orbitalStrikes[si]!;
+      st.timerMs -= dtMs;
+      if (st.timerMs <= 0) {
+        boss.orbitalStrikes.splice(si, 1);
+        ctx.events.emitVfx('orbital_strike', st.x, ctx.bounds.groundY, {
+          radius: st.radius,
+          color: '#e066ff',
+          secondaryColor: '#ffffff',
+          intensity: 1.45,
+          durationMs: 420,
+        });
+        ctx.events.emitVfx('explosion', st.x, ctx.bounds.groundY - 24, {
+          radius: st.radius * 0.9,
+          color: '#e066ff',
+          secondaryColor: '#ffe066',
+          intensity: 1.25,
+        });
+        ctx.events.emitAudio('explosion_lg', { volume: 0.85, pitch: 1.05 });
+        ctx.requestCameraShake(10);
+        if (player && player.alive && Math.abs(player.x - st.x) <= st.radius * 0.76 + player.width * 0.35) {
+          applyDamageToEntity(ctx, player, st.damage, null, {
+            armorBypass: 0.4,
+            knockX: (player.x >= st.x ? 1 : -1) * 200,
+            knockY: -220,
+            stunMs: 280,
+          });
+        }
+      }
+    }
   }
 
   // Burn DoT on Boss (attributed back to attacking player).
@@ -691,12 +838,21 @@ export function stepBoss(
       if (player) {
         const dist = player.x - boss.x;
         const desiredDist = Math.abs(dist);
-        const preferred = def.id === 'iron_jaw' ? 200 : def.id === 'furnace_arbiter' ? 260 : 300;
+        const preferred =
+          def.id === 'iron_jaw' || def.id === 'frost_colossus'
+            ? 200
+            : def.id === 'furnace_arbiter'
+              ? 260
+              : 300;
         const maxRange = def.id === 'iron_jaw' ? 420 : 480;
         if (desiredDist > maxRange) {
-          boss.vx = Math.sign(dist) * (def.id === 'dome_overlord' ? 125 : 95) * boss.speedMult;
+          boss.vx =
+            Math.sign(dist) *
+            (def.id === 'dome_overlord' || def.id === 'omega_titan' ? 128 : 98) *
+            boss.speedMult *
+            chillMult;
         } else if (desiredDist < preferred) {
-          boss.vx = -Math.sign(dist) * 65 * boss.speedMult;
+          boss.vx = -Math.sign(dist) * 65 * boss.speedMult * chillMult;
         } else {
           boss.vx *= 0.9;
         }
@@ -773,8 +929,20 @@ export function stepBoss(
     }
 
     case 'charge': {
-      boss.vx = boss.chargeDir * (def.id === 'iron_jaw' ? 465 : 430) * boss.speedMult;
+      boss.vx =
+        boss.chargeDir *
+        (def.id === 'iron_jaw' || def.id === 'frost_colossus' ? 468 : def.id === 'omega_titan' ? 495 : 430) *
+        boss.speedMult *
+        chillMult;
       boss.facing = boss.chargeDir;
+      if (def.id === 'frost_colossus' && Math.floor(boss.attackTimerMs / 90) !== Math.floor((boss.attackTimerMs + dtMs) / 90)) {
+        ctx.events.emitVfx('cryo_burst', boss.x - boss.chargeDir * (boss.width * 0.3), boss.y + boss.height * 0.65, {
+          radius: 42,
+          color: '#78f2ff',
+          intensity: 0.75,
+          durationMs: 180,
+        });
+      }
       if (boss.attackTimerMs <= 0) {
         boss.vx = 0;
         boss.attackState = 'stunned';
@@ -788,20 +956,37 @@ export function stepBoss(
     case 'barrage': {
       boss.vx *= 0.85;
       boss.subTimerMs -= dtMs;
-      const baseInterval = def.id === 'dome_overlord' ? 420 : def.id === 'furnace_arbiter' ? 520 : 480;
-      const fireInterval = Math.max(220, Math.round(baseInterval / boss.fireRateMult));
+      const baseInterval =
+        def.id === 'dome_overlord' || def.id === 'omega_titan'
+          ? 410
+          : def.id === 'furnace_arbiter'
+            ? 520
+            : def.id === 'frost_colossus'
+              ? 460
+              : 480;
+      const fireInterval = Math.max(220, Math.round(baseInterval / (boss.fireRateMult * chillMult)));
       if (boss.subTimerMs <= 0 && player) {
         boss.subTimerMs = fireInterval;
         const turretX = boss.x + boss.facing * (boss.width * 0.36);
         const turretY = boss.y + boss.height * 0.34;
         const baseAngle = Math.atan2(player.y + player.height * 0.45 - turretY, player.x - turretX);
-        const count = def.id === 'dome_overlord' ? Math.min(4, 2 + boss.phase - 1) : boss.phase >= 3 ? 3 : 2;
+        const count =
+          def.id === 'omega_titan'
+            ? Math.min(4, 2 + Math.floor(boss.phase * 0.75))
+            : def.id === 'dome_overlord'
+              ? Math.min(4, 2 + boss.phase - 1)
+              : boss.phase >= 3
+                ? 3
+                : 2;
         for (let k = 0; k < count; k++) {
-          const spreadStep = def.id === 'furnace_arbiter' ? 0.21 : 0.16;
+          const spreadStep = def.id === 'furnace_arbiter' || def.id === 'frost_colossus' ? 0.21 : 0.16;
           const offset = (k - (count - 1) / 2) * spreadStep;
           const angle = baseAngle + offset;
-          const isMissile = (def.id === 'furnace_arbiter' || boss.phase >= 2) && k === 1;
-          const speed = isMissile ? 520 : 470 + boss.phase * 40;
+          const isFrostOrb = def.id === 'frost_colossus';
+          const isMissile =
+            !isFrostOrb &&
+            (def.id === 'omega_titan' || ((def.id === 'furnace_arbiter' || boss.phase >= 2) && k === 1));
+          const speed = isMissile ? 520 : isFrostOrb ? 450 + boss.phase * 35 : 470 + boss.phase * 40;
           const rawDmg = (isMissile ? 24 : 18 + boss.phase * 2) * boss.damageScale;
           const proj: RuntimeProjectile = {
             id: ctx.nextProjectileId(),
@@ -809,7 +994,7 @@ export function stepBoss(
             sourceRefId: boss.id,
             team: 'boss',
             ownerTeam: 'boss',
-            kind: isMissile ? 'boss_missile' : 'boss_orb',
+            kind: isFrostOrb ? 'cryo_orb' : isMissile ? 'boss_missile' : 'boss_orb',
             x: turretX,
             y: turretY,
             prevX: turretX,
@@ -819,26 +1004,51 @@ export function stepBoss(
             radius: isMissile ? 10 : 12,
             angle,
             damage: rawDmg,
-            blastRadius: isMissile ? 58 : 34,
-            color: isMissile ? '#ff7034' : boss.accentColor,
+            blastRadius: isMissile ? 58 : isFrostOrb ? 56 : 34,
+            color: isFrostOrb ? '#78f2ff' : isMissile ? '#ff7034' : boss.accentColor,
             ageMs: 0,
-            maxLifeMs: 2800,
+            maxLifeMs: 2900,
             piercing: false,
-            gravityScale: isMissile ? 0.22 : 0.06,
+            gravityScale: isFrostOrb ? 0.28 : isMissile ? 0.22 : 0.06,
             trail: [{ x: turretX, y: turretY }],
             hitIds: new Set<string>(),
             armorBypass: 0.1,
             knockback: 140,
             pullForce: 0,
+            ...(isFrostOrb ? { cryoSlowMs: CRYO_SLOW_DURATION_MS } : {}),
+            ...(def.id === 'omega_titan' && isMissile ? { homingStrength: 2.6 } : {}),
           };
           ctx.projectiles.push(proj);
+        }
+        // Omega Titan Phase 3+ schedules a telegraphed orbital beam on the player's position.
+        if (def.id === 'omega_titan' && boss.phase >= 2 && (!boss.orbitalStrikes || boss.orbitalStrikes.length < 2)) {
+          const strikeX = clamp(player.x, ctx.bounds.wallInset + 64, ctx.bounds.worldWidth - ctx.bounds.wallInset - 64);
+          boss.orbitalStrikes = boss.orbitalStrikes ?? [];
+          boss.orbitalStrikes.push({
+            x: strikeX,
+            timerMs: 980,
+            maxTimerMs: 980,
+            radius: 78,
+            damage: (22 + boss.phase * 4) * boss.damageScale,
+          });
+          ctx.events.emitVfx('sniper_line', strikeX, 0, {
+            dx: 0,
+            dy: ctx.bounds.groundY,
+            color: '#e066ff',
+            intensity: 1.25,
+            durationMs: 950,
+          });
+          ctx.events.emitAudio('sniper_lock', { volume: 0.52, pitch: 0.85 });
         }
         ctx.events.emitVfx('muzzle', turretX, turretY, {
           angle: baseAngle,
           radius: 26,
           color: boss.accentColor,
         });
-        ctx.events.emitAudio(boss.phase >= 2 ? 'fire_mortar' : 'fire_plasma', { volume: 0.58 });
+        ctx.events.emitAudio(
+          isFrostOrbAudio(def.id, boss.phase),
+          { volume: 0.58 },
+        );
       }
       if (boss.attackTimerMs <= 0) {
         boss.attackState = 'idle';
@@ -925,6 +1135,11 @@ export function stepBoss(
                 knockX: boss.facing * 90,
                 knockY: -70,
               });
+              if (def.id === 'frost_colossus' && !player.flags.shielding) {
+                player.cryoSlowTimerMs = Math.max(player.cryoSlowTimerMs, 2000);
+                player.flags.chilled = true;
+                ctx.events.emitAudio('cryo_hit', { volume: 0.52 });
+              }
             }
           }
         }
@@ -1018,6 +1233,16 @@ export function stepBoss(
           stunMs: 420,
           flip: true,
         });
+        if (def.id === 'frost_colossus' && !player.flags.shielding) {
+          player.cryoSlowTimerMs = Math.max(player.cryoSlowTimerMs, 2400);
+          player.flags.chilled = true;
+          ctx.events.emitVfx('cryo_burst', boss.x, ctx.bounds.groundY - 12, {
+            radius: 260,
+            color: '#78f2ff',
+            intensity: 1.3,
+            durationMs: 360,
+          });
+        }
       }
     }
   }
@@ -1025,4 +1250,10 @@ export function stepBoss(
   // World-space weak point coordinates (flips cleanly with boss.facing).
   boss.weakPointX = boss.x + (boss.facing === -1 ? def.weakPointOffset.x : -def.weakPointOffset.x);
   boss.weakPointY = boss.y + boss.height * 0.5 + def.weakPointOffset.y;
+}
+
+function isFrostOrbAudio(defId: BossDef['id'], phase: number): 'fire_missile' | 'fire_mortar' | 'fire_plasma' {
+  if (defId === 'omega_titan') return 'fire_missile';
+  if (defId === 'frost_colossus') return 'fire_plasma';
+  return phase >= 2 ? 'fire_mortar' : 'fire_plasma';
 }

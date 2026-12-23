@@ -15,6 +15,10 @@ export type BgmTrackId =
   | 'ruins'
   | 'foundry'
   | 'fortress'
+  | 'glacier'
+  | 'orbital'
+  | 'endless'
+  | 'tutorial'
   | 'boss'
   | 'pvp'
   | 'victory'
@@ -37,6 +41,9 @@ export interface GameSessionLike {
   reset(): void;
   isPaused(): boolean;
   isFinished(): boolean;
+  selectChip?(chipId: string): boolean;
+  rerollChipDraft?(): boolean;
+  triggerTestRangeAction?(action: 'reset_dummies' | 'fill_overdrive' | 'spawn_barrels'): void;
 }
 
 export interface VehiclePreviewOptions {

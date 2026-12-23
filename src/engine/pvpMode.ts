@@ -24,6 +24,7 @@ import {
   resolveEntityCollisions,
   stepEntityPhysics,
   stepJumpPads,
+  stepUpdraftVents,
   tryJump,
 } from './physics';
 import { stepHazards, createRuntimeHazards } from './pveMode';
@@ -33,12 +34,14 @@ import {
   createEmptyMatchStats,
   createRng,
   createRuntimeEntity,
+  toDeployableSnapshot,
   toEntitySnapshot,
   toHazardSnapshot,
   toJumpPadSnapshot,
   toProjectileSnapshot,
   type CombatContext,
   type PlatformRuntimeState,
+  type RuntimeDeployable,
   type RuntimeEntity,
   type RuntimeHazard,
   type RuntimeJumpPad,
@@ -48,6 +51,8 @@ import {
 import {
   applyDamageToEntity,
   stepActiveMelee,
+  stepCryoAndOverdrive,
+  stepDeployables,
   stepEntityTimers,
   stepProjectiles,
   stepShield,
@@ -97,10 +102,12 @@ export class PvpModeState {
   private p2: RuntimeEntity;
   private entities: RuntimeEntity[];
   private projectiles: RuntimeProjectile[] = [];
+  private deployables: RuntimeDeployable[] = [];
   private stats: MatchStats = createEmptyMatchStats();
   private winner: TeamSide | 'draw' | null = null;
   private endReason: MatchEndReason = null;
   private projSeq = 1;
+  private deploySeq = 1;
   private bounds: WorldBounds;
 
   constructor(config: GameConfig, events: EventQueue) {
@@ -241,6 +248,11 @@ export class PvpModeState {
     ent.weaponHeat = 0;
     ent.landingSquash = 0;
     ent.shieldParryFlash = 0;
+    ent.cryoSlowTimerMs = 0;
+    ent.overdriveGauge = 0;
+    ent.overdriveActiveMs = 0;
+    ent.dashTimerMs = 0;
+    ent.dashCooldownMs = 0;
     ent.standingPlatformIdx = -1;
     ent.hitFlash = 0;
     ent.recoilOffset = 0;
@@ -260,6 +272,8 @@ export class PvpModeState {
       grounded: true,
       dashing: false,
       meleeActive: false,
+      overdriving: false,
+      chilled: false,
     };
     ent.aiMemory = undefined;
   }
@@ -273,6 +287,7 @@ export class PvpModeState {
     this.hitstopMs = 0;
     this.pendingRoundOutcome = null;
     this.projectiles = [];
+    this.deployables = [];
     this.platformStates.clear();
     this.platforms = this.evaluateActivePlatforms(this.timeMs);
     this.jumpPads = createRuntimeJumpPads(this.arena.jumpPads);
@@ -309,8 +324,10 @@ export class PvpModeState {
       stats: this.stats,
       suddenDeath: this.suddenDeath,
       hasShieldRule: PVP_RULES.hasShield,
+      deployables: this.deployables,
       nextEntityId: () => 'unused',
       nextProjectileId: () => `proj_${this.projSeq++}`,
+      nextDeployableId: () => `dep_${this.deploySeq++}`,
       requestCameraShake: (amount) => {
         this.cameraShake = Math.max(this.cameraShake, amount);
       },
@@ -455,10 +472,13 @@ export class PvpModeState {
       const moveDir = canControl ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
 
       stepEntityTimers(ctx, ent, simDtMs);
+      // Only cryo chill decay ticks in PVP; overdrive stays locked at 0.
+      ent.overdriveGauge = 0;
+      stepCryoAndOverdrive(ctx, ent, simDtMs);
       if (!this.pendingRoundOutcome) {
         stepShield(ctx, ent, input, simDtMs);
       }
-      applyHorizontalMovement(ent, moveDir, dtSec, canControl);
+      applyHorizontalMovement(ent, moveDir, dtSec, canControl, this.platforms);
 
       if (!this.pendingRoundOutcome) {
         const jumpPressed = input.jump && !ent.jumpInputPrev;
@@ -491,7 +511,9 @@ export class PvpModeState {
     }
 
     if (!this.pendingRoundOutcome) {
+      stepUpdraftVents(this.hazards, this.entities, dtSec, this.events);
       stepJumpPads(this.jumpPads, this.entities, simDtMs, this.events);
+      stepDeployables(ctx, simDtMs);
     }
 
     resolveEntityCollisions(this.entities, null, dtSec, this.bounds, {
@@ -638,6 +660,7 @@ export class PvpModeState {
       winner: this.winner,
       endReason: this.endReason,
       stats: { ...this.stats },
+      deployables: this.deployables.map(toDeployableSnapshot),
       rules: {
         allowPickups: PVP_RULES.allowPickups,
         allowCrates: PVP_RULES.allowCrates,

@@ -1,13 +1,20 @@
 import {
+  COMBO_RANK_THRESHOLDS,
+  getDailyMutatorById,
+  getPilotLevelInfo,
+  getPilotOverdrive,
   type CanvasRendererLike,
+  type ChipDraftSnapshot,
+  type ComboRank,
   type EntitySnapshot,
   type GameSnapshot,
   type MatchEndReason,
   type OnlineSeat,
+  type ProgressionRewardResult,
   type RoomStatePayload,
 } from '@shared/index';
 import { closeModalDialog, openModalDialog, wireModalDialog } from './dialog';
-import { UI_ICONS, escapeHtml } from './icons';
+import { UI_ICONS, escapeHtml, resolveMetaIcon } from './icons';
 
 export interface OnlineHudContext {
   seat: OnlineSeat;
@@ -25,6 +32,10 @@ export interface BattleHudCallbacks {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onChangeVolumes: (bgmVolume: number, sfxVolume: number) => void;
+  onSelectChip?: (chipId: string) => void;
+  onRerollChipDraft?: () => void;
+  onSkipTutorial?: () => void;
+  onTestRangeAction?: (action: 'reset_dummies' | 'fill_overdrive' | 'spawn_barrels') => void;
 }
 
 export interface BattleResultContext {
@@ -36,6 +47,7 @@ export interface BattleResultContext {
   online?: OnlineHudContext | null;
   scrapEarnedOverride?: number;
   initialRoom?: RoomStatePayload | null;
+  progression?: ProgressionRewardResult | null;
 }
 
 const END_REASON_LABELS: Record<Exclude<MatchEndReason, null>, string> = {
@@ -45,6 +57,16 @@ const END_REASON_LABELS: Record<Exclude<MatchEndReason, null>, string> = {
   sudden_death: '骤死决胜',
   disconnect: '对手断线',
   quit: '已退出',
+};
+
+const COMBO_RANK_COLOR_MAP = new Map<ComboRank, string>(
+  COMBO_RANK_THRESHOLDS.map((entry) => [entry.rank, entry.color]),
+);
+
+const RARITY_LABELS: Record<'common' | 'rare' | 'epic', string> = {
+  common: '普通',
+  rare: '稀有',
+  epic: '史诗',
 };
 
 function hashPixelGrid(grid: readonly string[]): string {
@@ -63,10 +85,12 @@ function hashPixelGrid(grid: readonly string[]): string {
 
 function renderBuffPills(entity: EntitySnapshot): string {
   const pills: string[] = [];
+  if (entity.flags.overdriving) pills.push('<span class="buff-pill buff-pill--gold">过载中</span>');
   if (entity.flags.shielding) pills.push('<span class="buff-pill buff-pill--cyan">护盾</span>');
   if (entity.flags.overchargeTimerMs > 0) pills.push('<span class="buff-pill buff-pill--gold">超载</span>');
   if (entity.flags.rapidFireTimerMs > 0) pills.push('<span class="buff-pill buff-pill--amber">疾射</span>');
   if (entity.flags.burningTimerMs > 0) pills.push('<span class="buff-pill buff-pill--burn">灼烧</span>');
+  if (entity.flags.chilled) pills.push('<span class="buff-pill buff-pill--cryo">冰缓</span>');
   if (entity.flags.flipped) pills.push('<span class="buff-pill buff-pill--debuff">掀翻</span>');
   if (entity.flags.stunnedTimerMs > 0) pills.push('<span class="buff-pill buff-pill--debuff">眩晕</span>');
   return pills.join('');
@@ -109,11 +133,16 @@ function buildPauseKeybindsHtml(modeKey: string): string {
       <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
       <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
       <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
+      <span class="hud-keypair"><kbd class="keycap">Shift</kbd> 冲刺</span>
+      <span class="hud-keypair"><kbd class="keycap">Q</kbd> 过载</span>
       <span class="hud-keypair"><kbd class="keycap">E</kbd> 暗门</span>
-      <span class="hud-keypair"><kbd class="keycap">J/K/L</kbd> 键盘</span>
       <span class="hud-keypair"><kbd class="keycap">R</kbd> 重开</span>
     </div>
   `;
+}
+
+function formatGradeClass(grade: string): string {
+  return grade === 'S+' ? 'Splus' : grade;
 }
 
 export class BattleHudView {
@@ -131,12 +160,15 @@ export class BattleHudView {
   private readonly pauseBgmValEl: HTMLElement;
   private readonly pauseSfxSlider: HTMLInputElement;
   private readonly pauseSfxValEl: HTMLElement;
+  private readonly chipDraftDialog: HTMLDialogElement;
+  private readonly chipDraftBody: HTMLElement;
   private readonly resultDialog: HTMLDialogElement;
   private readonly pauseMuteBtn: HTMLButtonElement;
 
   private muted: boolean;
   private bgmVolume: number;
   private sfxVolume: number;
+  private showDpsMeter = true;
   private lastEmblemKey1 = '';
   private lastEmblemKey2 = '';
   private lastModeKey = '';
@@ -149,10 +181,40 @@ export class BattleHudView {
   private lastZoneBannerKey = '';
   private lastBossPhaseKey = '';
   private lastRoundBannerKey = '';
+  private lastWaveBanner = 0;
   private lastSuddenDeath = false;
+  private lastChipDraftKey = '';
+  private activeChipDraft: ChipDraftSnapshot | null = null;
 
-  // Cached element references for active HUD skeleton
   private elCache: Record<string, HTMLElement | null> = {};
+
+  private readonly boundDraftKeyDown = (e: KeyboardEvent) => {
+    if (!this.chipDraftDialog.open || !this.activeChipDraft) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    const code = e.code;
+    const pickIdx =
+      code === 'Digit1' || code === 'Numpad1'
+        ? 0
+        : code === 'Digit2' || code === 'Numpad2'
+          ? 1
+          : code === 'Digit3' || code === 'Numpad3'
+            ? 2
+            : -1;
+    if (pickIdx >= 0) {
+      const choice = this.activeChipDraft.choices[pickIdx];
+      if (choice) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onSelectChip?.(choice.id);
+      }
+      return;
+    }
+    if (code === 'KeyR' && this.activeChipDraft.rerollsLeft > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onRerollChipDraft?.();
+    }
+  };
 
   constructor(
     renderer: CanvasRendererLike,
@@ -202,6 +264,10 @@ export class BattleHudView {
         </div>
       </dialog>
 
+      <dialog id="chip-draft-dialog" class="bm-dialog chip-draft-dialog" closedby="none" aria-labelledby="chip-draft-title">
+        <div class="dialog-inner chip-draft-inner" data-chip-draft-body></div>
+      </dialog>
+
       <dialog id="result-dialog" class="bm-dialog" closedby="none" aria-labelledby="result-title">
         <div class="dialog-inner" data-result-body></div>
       </dialog>
@@ -218,6 +284,8 @@ export class BattleHudView {
     this.pauseBgmValEl = root.querySelector('[data-pause-bgm-val]')!;
     this.pauseSfxSlider = root.querySelector('#pause-sfx-slider')!;
     this.pauseSfxValEl = root.querySelector('[data-pause-sfx-val]')!;
+    this.chipDraftDialog = root.querySelector('#chip-draft-dialog')!;
+    this.chipDraftBody = root.querySelector('[data-chip-draft-body]')!;
     this.resultDialog = root.querySelector('#result-dialog')!;
     this.pauseMuteBtn = root.querySelector('[data-pause-mute]')!;
 
@@ -236,7 +304,6 @@ export class BattleHudView {
     this.pauseBgmSlider.addEventListener('input', emitVolumes);
     this.pauseSfxSlider.addEventListener('input', emitVolumes);
 
-    // 350ms mis-tap guard for Space / Enter right after battle ends
     this.resultDialog.addEventListener(
       'keydown',
       (e) => {
@@ -260,6 +327,10 @@ export class BattleHudView {
       },
     });
 
+    wireModalDialog(this.chipDraftDialog, {
+      onCancel: () => true,
+    });
+
     wireModalDialog(this.resultDialog, {
       onCancel: () => true,
       onReturn: (val) => {
@@ -271,6 +342,8 @@ export class BattleHudView {
         else if (val === 'menu') this.callbacks.onGoMenu();
       },
     });
+
+    window.addEventListener('keydown', this.boundDraftKeyDown, true);
   }
 
   fitToCanvas(canvasRect: { left: number; top: number; width: number; height: number }): void {
@@ -279,6 +352,10 @@ export class BattleHudView {
     this.hudRoot.style.top = `${Math.round(canvasRect.top)}px`;
     this.hudRoot.style.width = `${Math.round(canvasRect.width)}px`;
     this.hudRoot.style.height = `${Math.round(canvasRect.height)}px`;
+  }
+
+  setShowDpsMeter(show: boolean): void {
+    this.showDpsMeter = show;
   }
 
   reset(): void {
@@ -292,7 +369,11 @@ export class BattleHudView {
     this.lastZoneBannerKey = '';
     this.lastBossPhaseKey = '';
     this.lastRoundBannerKey = '';
+    this.lastWaveBanner = 0;
     this.lastSuddenDeath = false;
+    this.lastChipDraftKey = '';
+    this.activeChipDraft = null;
+    this.closeChipDraft();
     if (this.bannerTimer !== null) {
       window.clearTimeout(this.bannerTimer);
       this.bannerTimer = null;
@@ -302,7 +383,9 @@ export class BattleHudView {
   private renderPauseActions(isOnline: boolean): void {
     this.pauseTitleEl.textContent = isOnline ? '联机菜单' : '已暂停';
     this.pauseNoticeEl.hidden = !isOnline;
-    this.pauseKeysEl.innerHTML = buildPauseKeybindsHtml(this.lastModeKey || (isOnline ? 'pvp_online' : 'pve'));
+    this.pauseKeysEl.innerHTML = buildPauseKeybindsHtml(
+      this.lastModeKey || (isOnline ? 'pvp_online' : 'pve'),
+    );
 
     if (isOnline) {
       this.pauseActionsEl.innerHTML = `
@@ -364,6 +447,72 @@ export class BattleHudView {
     void closeModalDialog(this.pauseDialog, { suppressReturn: true });
   }
 
+  closeChipDraft(): void {
+    this.activeChipDraft = null;
+    this.lastChipDraftKey = '';
+    if (this.chipDraftDialog.open) {
+      void closeModalDialog(this.chipDraftDialog, { suppressReturn: true });
+    }
+  }
+
+  private renderChipDraft(draft: ChipDraftSnapshot): void {
+    this.activeChipDraft = draft;
+    const cardsHtml = draft.choices
+      .map((chip, idx) => {
+        const rarityCls = `chip-card--${chip.rarity}`;
+        return `
+          <button
+            type="button"
+            class="chip-card ${rarityCls}"
+            data-pick-chip="${escapeHtml(chip.id)}"
+            style="--chip-color:${chip.color};"
+          >
+            <div class="chip-card__top">
+              <kbd class="keycap">${idx + 1}</kbd>
+              <span class="chip-card__rarity">${RARITY_LABELS[chip.rarity]}</span>
+            </div>
+            <div class="chip-card__icon">${resolveMetaIcon(chip.icon, 28)}</div>
+            <div class="chip-card__name">${escapeHtml(chip.name)}</div>
+            <div class="chip-card__effect">${escapeHtml(chip.chip)}</div>
+            <span class="chip-card__tag">${escapeHtml(chip.tag)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    this.chipDraftBody.innerHTML = `
+      <div class="dialog-header">
+        <div style="display:flex;align-items:center;gap:0.6rem;">
+          <h2 id="chip-draft-title" class="dialog-title chip-draft-title" tabindex="-1">战地芯片</h2>
+          <span class="bm-badge bm-badge--amber">${escapeHtml(draft.roundLabel)}</span>
+        </div>
+        <button
+          type="button"
+          class="bm-btn bm-btn--cyan bm-btn--sm"
+          data-reroll-chip
+          ${draft.rerollsLeft > 0 ? '' : 'disabled'}
+        >
+          ${UI_ICONS.restart()}<span>刷新 (${draft.rerollsLeft})</span>
+          <kbd class="keycap">R</kbd>
+        </button>
+      </div>
+      <div class="chip-card-grid">${cardsHtml}</div>
+    `;
+
+    this.chipDraftBody.querySelectorAll<HTMLButtonElement>('[data-pick-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chipId = btn.dataset.pickChip;
+        if (chipId) this.callbacks.onSelectChip?.(chipId);
+      });
+    });
+
+    this.chipDraftBody.querySelector('[data-reroll-chip]')?.addEventListener('click', () => {
+      if (draft.rerollsLeft > 0) this.callbacks.onRerollChipDraft?.();
+    });
+
+    openModalDialog(this.chipDraftDialog);
+  }
+
   closeResult(): void {
     this.onlineResultSeat = null;
     void closeModalDialog(this.resultDialog, { suppressReturn: true });
@@ -377,7 +526,9 @@ export class BattleHudView {
     const mySeat = seat ?? this.onlineResultSeat ?? 'p1';
     const oppSeat: OnlineSeat = mySeat === 'p1' ? 'p2' : 'p1';
     const oppInfo = room?.players[oppSeat];
-    const roomAliveOpponentLeft = Boolean(room && (room.opponentLeft || !oppInfo || !oppInfo.connected));
+    const roomAliveOpponentLeft = Boolean(
+      room && (room.opponentLeft || !oppInfo || !oppInfo.connected),
+    );
 
     if (!room) {
       this.onlineOpponentLeft = false;
@@ -389,7 +540,6 @@ export class BattleHudView {
     }
 
     if (roomAliveOpponentLeft) {
-      // Keep the room alive and preserve room code via rematch -> lobby (server handles opponentLeft).
       this.onlineOpponentLeft = true;
       this.onlineRematchAction = 'rematch';
       rematchBtn.disabled = false;
@@ -399,7 +549,6 @@ export class BattleHudView {
     }
 
     this.onlineOpponentLeft = false;
-
     const readySeats = room.rematchReadySeats ?? [];
     const selfAgreed = readySeats.includes(mySeat);
     const oppAgreed = readySeats.includes(oppSeat);
@@ -421,6 +570,7 @@ export class BattleHudView {
   }
 
   openResult(ctx: BattleResultContext): void {
+    this.closeChipDraft();
     const {
       snapshot,
       isLocal2P,
@@ -430,8 +580,13 @@ export class BattleHudView {
       online,
       scrapEarnedOverride,
       initialRoom,
+      progression,
     } = ctx;
+    const isPvp = snapshot.mode === 'pvp';
     const isPve = snapshot.mode === 'pve';
+    const isEndless = snapshot.mode === 'endless';
+    const isBossRush = snapshot.mode === 'boss_rush';
+    const isTutorial = snapshot.mode === 'tutorial';
     const scrapDisplay = scrapEarnedOverride ?? snapshot.stats.scrapEarned;
     this.onlineResultSeat = online?.seat ?? null;
 
@@ -449,8 +604,14 @@ export class BattleHudView {
         title = 'DEFEAT · 战败';
         titleCls = 'dialog-title dialog-title--loss';
       }
+    } else if (isTutorial && snapshot.winner === 'player') {
+      title = '演习完成';
+      titleCls = 'dialog-title dialog-title--win';
+    } else if (isEndless) {
+      title = `WAVE ${snapshot.stats.waveReached ?? snapshot.waveNumber ?? 1}`;
+      titleCls = 'dialog-title dialog-title--win';
     } else if (snapshot.winner === 'player') {
-      title = isPve ? 'VICTORY · 通关' : 'P1 VICTORY';
+      title = isPvp ? 'P1 VICTORY' : 'VICTORY · 通关';
       titleCls = 'dialog-title dialog-title--win';
     } else if (snapshot.winner === 'p2') {
       title = isLocal2P ? 'P2 VICTORY' : 'DEFEAT';
@@ -471,19 +632,35 @@ export class BattleHudView {
 
     const badges: string[] = [];
     if (snapshot.endReason && END_REASON_LABELS[snapshot.endReason]) {
+      const reasonLabel =
+        isTutorial && snapshot.endReason === 'boss_defeated'
+          ? '演习通关'
+          : END_REASON_LABELS[snapshot.endReason];
       badges.push(
-        `<span class="bm-badge ${snapshot.endReason === 'disconnect' ? 'bm-badge--cyan' : 'bm-badge--amber'}">${END_REASON_LABELS[snapshot.endReason]}</span>`,
+        `<span class="bm-badge ${snapshot.endReason === 'disconnect' ? 'bm-badge--cyan' : isTutorial ? 'bm-badge--olive' : 'bm-badge--amber'}">${reasonLabel}</span>`,
       );
     }
     if (s.isNewBestTime) badges.push('<span class="bm-badge bm-badge--gold">NEW BEST</span>');
     if (s.usedSecretDoor) badges.push('<span class="bm-badge bm-badge--amber">暗门突袭</span>');
-    if (s.bossDefeated) badges.push('<span class="bm-badge bm-badge--crimson">BOSS 击破</span>');
+    if (s.bossDefeated && !isBossRush && !isTutorial) badges.push('<span class="bm-badge bm-badge--crimson">BOSS 击破</span>');
     if (typeof s.perfectParries === 'number' && s.perfectParries > 0) {
       badges.push(`<span class="bm-badge bm-badge--cyan">弹反×${s.perfectParries}</span>`);
     }
+    if (progression) {
+      if (progression.newlyUnlockedAchievementIds.length > 0) {
+        badges.push(
+          `<span class="bm-badge bm-badge--gold">${UI_ICONS.medal()} 战勋+${progression.newlyUnlockedAchievementIds.length}</span>`,
+        );
+      }
+      if (progression.completedContractIds.length > 0) {
+        badges.push(
+          `<span class="bm-badge bm-badge--olive">${UI_ICONS.target()} 悬赏+${progression.completedContractIds.length}</span>`,
+        );
+      }
+    }
 
     const gradeHtml = s.grade
-      ? `<span class="grade-stamp grade-stamp--${s.grade}" aria-label="评级 ${s.grade}">${s.grade}</span>`
+      ? `<span class="grade-stamp grade-stamp--${formatGradeClass(s.grade)}" aria-label="评级 ${s.grade}">${s.grade}</span>`
       : '';
 
     const unlockStripHtml =
@@ -493,12 +670,32 @@ export class BattleHudView {
             .join('')}</div>`
         : '';
 
+    let xpBlockHtml = '';
+    if (progression && progression.xpGained > 0) {
+      const info = getPilotLevelInfo(progression.save.pilotXp);
+      const pct = Math.min(100, Math.max(0, info.progress * 100));
+      xpBlockHtml = `
+        <div class="result-xp-strip">
+          <div class="result-xp-head">
+            <span class="result-xp-rank" style="color:${info.rank.color};">Lv.${info.level} · ${escapeHtml(info.rank.title)}</span>
+            <span class="result-xp-gain">+${progression.xpGained} XP</span>
+            ${progression.leveledUp ? '<span class="bm-badge bm-badge--gold result-lvlup-chip">LEVEL UP!</span>' : ''}
+          </div>
+          <div class="career-bar career-bar--sm">
+            <span class="career-bar__fill" style="inline-size:${pct.toFixed(1)}%;background:${info.rank.color};"></span>
+          </div>
+        </div>
+      `;
+    }
+
     let statsBlockHtml = '';
     if (isLocal2P) {
       const p1Dmg = Math.round(s.damageDealt ?? p1Ent?.damageDealt ?? 0);
       const p2Dmg = Math.round(s.p2DamageDealt ?? p2Ent?.damageDealt ?? 0);
       const p1Sh = s.shieldsUsed;
-      const p2Sh = s.p2ShieldsUsed ?? Math.max(0, (p2Ent?.maxShieldCharges ?? 3) - (p2Ent?.shieldCharges ?? 0));
+      const p2Sh =
+        s.p2ShieldsUsed ??
+        Math.max(0, (p2Ent?.maxShieldCharges ?? 3) - (p2Ent?.shieldCharges ?? 0));
       const p1Flip = s.flippedOpponents;
       const p2Flip = s.p2FlippedOpponents ?? 0;
       const p1Hp = Math.ceil(Math.max(0, p1Ent?.hp ?? 0));
@@ -522,14 +719,24 @@ export class BattleHudView {
         </div>
       `;
     } else {
-      const statItems = isPve
+      const bonusScrap = progression?.scrapBonus ?? 0;
+      const scrapValText =
+        scrapDisplay + bonusScrap > 0 ? `+${scrapDisplay + bonusScrap}` : '--';
+      const statItems = !isPvp
         ? [
             { label: '耗时', val: `${Math.round(s.durationSec)}s` },
             { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
-            { label: '击毁敌机', val: `${s.enemiesDestroyed}` },
-            { label: '连击', val: `${s.maxCombo}` },
+            {
+              label: isEndless ? '波次' : isBossRush ? '首领' : '击毁敌机',
+              val: isEndless
+                ? `W${s.waveReached ?? snapshot.waveNumber ?? 1}`
+                : isBossRush
+                  ? `${snapshot.bossRushIndex ?? 0}/${snapshot.bossRushTotal ?? 5}`
+                  : `${s.enemiesDestroyed}`,
+            },
+            { label: '最高连击', val: `${s.maxCombo}` },
             { label: '得分', val: `${Math.round(s.score ?? 0)}` },
-            { label: '废料奖励', val: `+${scrapDisplay}` },
+            { label: '废料奖励', val: scrapValText },
           ]
         : online
           ? [
@@ -538,7 +745,7 @@ export class BattleHudView {
               { label: '对手伤害', val: `${Math.round(foeEnt?.damageDealt ?? 0)}` },
               { label: '剩护盾', val: `${myEnt?.shieldCharges ?? 0}/3` },
               { label: '剩血量', val: `${Math.ceil(Math.max(0, myEnt?.hp ?? 0))}` },
-              { label: '废料奖励', val: scrapDisplay > 0 ? `+${scrapDisplay}` : '--' },
+              { label: '废料奖励', val: scrapValText },
             ]
           : [
               { label: '耗时', val: `${Math.round(s.durationSec)}s` },
@@ -546,7 +753,7 @@ export class BattleHudView {
               { label: '承受伤害', val: `${Math.round(s.damageTaken)}` },
               { label: '护盾使用', val: `${s.shieldsUsed}` },
               { label: '掀翻对手', val: `${s.flippedOpponents}` },
-              { label: '废料奖励', val: `+${scrapDisplay}` },
+              { label: '废料奖励', val: scrapValText },
             ];
       statsBlockHtml = `
         <div class="result-stats">
@@ -576,9 +783,9 @@ export class BattleHudView {
         ${
           isPve && snapshot.winner === 'player' && hasNextStage
             ? `<button type="submit" value="next" class="bm-btn bm-btn--amber">${UI_ICONS.play()}<span>下一关</span></button>
-               <button type="submit" value="garage" class="bm-btn${canUpgrade ? ' bm-btn--amber' : ''}">${UI_ICONS.wrench()}<span>${canUpgrade ? '去强化' : '车库'}</span></button>
+               <button type="submit" value="garage" class="bm-btn${canUpgrade ? ' bm-btn--amber' : ''}">${UI_ICONS.wrench()}<span>${canUpgrade ? '强化车库' : '车库'}</span></button>
                <button type="submit" value="menu" class="bm-btn">${UI_ICONS.home()}<span>主菜单</span></button>`
-            : `<button type="submit" value="garage" class="bm-btn bm-btn--amber">${UI_ICONS.wrench()}<span>${isPve && canUpgrade ? '去强化' : '车库'}</span></button>
+            : `<button type="submit" value="garage" class="bm-btn${canUpgrade ? ' bm-btn--amber' : ''}">${UI_ICONS.wrench()}<span>${!isPvp && canUpgrade ? '强化车库' : '车库'}</span></button>
                <button type="submit" value="menu" class="bm-btn" style="grid-column:1 / -1;">${UI_ICONS.home()}<span>主菜单</span></button>`
         }
       `;
@@ -594,6 +801,7 @@ export class BattleHudView {
       </div>
 
       ${badges.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:0.4rem;">${badges.join('')}</div>` : ''}
+      ${xpBlockHtml}
       ${unlockStripHtml}
       ${statsBlockHtml}
 
@@ -684,10 +892,65 @@ export class BattleHudView {
     this.lastEmblemKey2 = '';
     this.dirtyCache.clear();
 
-    if (snapshot.mode === 'pve') {
+    const isPvp = snapshot.mode === 'pvp';
+    const isTutorial = snapshot.mode === 'tutorial';
+    const isTestRange = snapshot.mode === 'test_range';
+
+    if (!isPvp) {
+      const rightClusterHtml = isTutorial
+        ? `
+          <button type="button" class="bm-btn bm-btn--orange bm-btn--sm" data-skip-tut>跳过演习</button>
+          <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-mute aria-label="切换静音" aria-pressed="${this.muted}">
+            ${this.muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
+          </button>
+          <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-pause aria-label="暂停游戏">
+            ${UI_ICONS.pause()}
+          </button>
+        `
+        : isTestRange
+          ? `
+          <div class="dps-panel" data-dps-panel>
+            <div class="dps-panel__grid">
+              <div class="dps-cell"><span>DPS</span><strong data-dps-cur>0</strong></div>
+              <div class="dps-cell"><span>PEAK</span><strong data-dps-peak>0</strong></div>
+              <div class="dps-cell"><span>DMG</span><strong data-dps-total>0</strong></div>
+              <div class="dps-cell"><span>ACC</span><strong data-dps-acc>0%</strong></div>
+            </div>
+            <div class="dps-panel__actions">
+              <button type="button" class="bm-btn bm-btn--sm" data-tr-action="reset_dummies">重置靶机</button>
+              <button type="button" class="bm-btn bm-btn--cyan bm-btn--sm" data-tr-action="fill_overdrive">满充能</button>
+              <button type="button" class="bm-btn bm-btn--orange bm-btn--sm" data-tr-action="spawn_barrels">油桶</button>
+              <button type="button" class="bm-btn bm-btn--amber bm-btn--sm" data-tr-garage>返回车库</button>
+            </div>
+          </div>
+          <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-mute aria-label="切换静音" aria-pressed="${this.muted}">
+            ${this.muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
+          </button>
+        `
+          : `
+          <div class="combo-rank-badge" data-combo-wrap hidden>
+            <span class="combo-rank-letter" data-combo-rank>D</span>
+            <span class="combo-rank-num" data-combo-count>0</span>
+          </div>
+          <span class="bm-badge" style="min-block-size:30px;" data-zone-label>1/3</span>
+          <div class="zone-pips" data-zone-pips aria-label="进度"></div>
+          <span class="bm-badge bm-badge--amber" style="min-block-size:30px;">${UI_ICONS.scrap()}<span data-scrap>0</span></span>
+          <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-mute aria-label="切换静音" aria-pressed="${this.muted}">
+            ${this.muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
+          </button>
+          <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-pause aria-label="暂停游戏">
+            ${UI_ICONS.pause()}
+          </button>
+        `;
+
+      const centerHtml = isTutorial
+        ? `<div class="tutorial-bar" data-tut-bar></div>`
+        : `<div class="hud-mutator-row" data-mutator-row hidden></div>
+           <div class="hud-alert-badge hud-alert-badge--door" data-door-badge hidden></div>`;
+
       this.hudRoot.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:0.35rem;">
-          <div class="hud-top">
+          <div class="hud-top hud-top--pve">
             <div class="hud-card" data-p1-card>
               <canvas class="hud-emblem" width="44" height="44" data-p1-emblem aria-hidden="true"></canvas>
               <div class="hud-bars">
@@ -706,27 +969,24 @@ export class BattleHudView {
                 <div class="hud-cd-row">
                   <span class="hud-cd-label">近战</span>
                   <div class="hud-cd-track"><span class="hud-cd-fill hud-cd-fill--amber" data-p1-melee-cd></span></div>
+                  <span class="hud-cd-label">冲刺</span>
+                  <div class="hud-cd-track"><span class="hud-cd-fill hud-cd-fill--cyan" data-p1-dash-cd></span></div>
+                </div>
+                <div class="hud-od-row" data-p1-od-wrap>
+                  <span class="hud-od-label" data-p1-od-label>Q 过载</span>
+                  <div class="hud-od-track"><span class="hud-od-fill" data-p1-od-fill></span></div>
+                  <span class="hud-od-pct" data-p1-od-pct>0%</span>
                 </div>
                 <div class="buff-strip" data-p1-buffs></div>
               </div>
             </div>
 
-            <div class="hud-center">
-              <div class="hud-alert-badge hud-alert-badge--door" data-door-badge hidden></div>
-            </div>
+            <div class="hud-center">${centerHtml}</div>
 
-            <div class="hud-zone-cluster">
-              <span class="bm-badge" style="min-block-size:30px;" data-zone-label>1/3</span>
-              <div class="zone-pips" data-zone-pips aria-label="战区进度"></div>
-              <span class="bm-badge bm-badge--amber" style="min-block-size:30px;">${UI_ICONS.scrap()}<span data-scrap>0</span></span>
-              <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-mute aria-label="切换静音" aria-pressed="${this.muted}">
-                ${this.muted ? UI_ICONS.volumeOff() : UI_ICONS.volumeOn()}
-              </button>
-              <button type="button" class="bm-btn bm-btn--icon bm-btn--sm" data-hud-pause aria-label="暂停游戏">
-                ${UI_ICONS.pause()}
-              </button>
-            </div>
+            <div class="hud-zone-cluster">${rightClusterHtml}</div>
           </div>
+
+          <div class="hud-chip-strip" data-chip-strip hidden></div>
 
           <div class="boss-bar-wrap" data-boss-wrap hidden>
             <div class="boss-bar-head">
@@ -748,7 +1008,9 @@ export class BattleHudView {
             <span class="hud-keypair"><kbd class="keycap">WASD</kbd> 移动</span>
             <span class="hud-keypair"><kbd class="keycap">左键</kbd> 主炮</span>
             <span class="hud-keypair"><kbd class="keycap">右键/F</kbd> 副装</span>
-            <span class="hud-keypair"><kbd class="keycap">E</kbd> 暗门</span>
+            <span class="hud-keypair"><kbd class="keycap">Shift</kbd> 冲刺</span>
+            <span class="hud-keypair"><kbd class="keycap">Q</kbd> 过载</span>
+            ${snapshot.mode === 'pve' ? `<span class="hud-keypair"><kbd class="keycap">E</kbd> 暗门</span>` : ''}
             <span class="hud-keypair"><kbd class="keycap">Esc</kbd> 暂停</span>
           </div>
         </div>
@@ -865,6 +1127,11 @@ export class BattleHudView {
       p1Regen: q('[data-p1-regen]'),
       p1Ammo: q('[data-p1-ammo]'),
       p1MeleeCd: q('[data-p1-melee-cd]'),
+      p1DashCd: q('[data-p1-dash-cd]'),
+      p1OdWrap: q('[data-p1-od-wrap]'),
+      p1OdLabel: q('[data-p1-od-label]'),
+      p1OdFill: q('[data-p1-od-fill]'),
+      p1OdPct: q('[data-p1-od-pct]'),
       p1ShieldCd: q('[data-p1-shield-cd]'),
       p1Buffs: q('[data-p1-buffs]'),
       p1Shields: q('[data-p1-shields]'),
@@ -882,12 +1149,23 @@ export class BattleHudView {
       scrap: q('[data-scrap]'),
       zoneLabel: q('[data-zone-label]'),
       zonePips: q('[data-zone-pips]'),
+      comboWrap: q('[data-combo-wrap]'),
+      comboRank: q('[data-combo-rank]'),
+      comboCount: q('[data-combo-count]'),
+      chipStrip: q('[data-chip-strip]'),
+      mutatorRow: q('[data-mutator-row]'),
       bossWrap: q('[data-boss-wrap]'),
       bossName: q('[data-boss-name]'),
       bossPhase: q('[data-boss-phase]'),
       bossHpFill: q('[data-boss-hp-fill]'),
       bossHpTrail: q('[data-boss-hp-trail]'),
       doorBadge: q('[data-door-badge]'),
+      tutBar: q('[data-tut-bar]'),
+      dpsPanel: q('[data-dps-panel]'),
+      dpsCur: q('[data-dps-cur]'),
+      dpsPeak: q('[data-dps-peak]'),
+      dpsTotal: q('[data-dps-total]'),
+      dpsAcc: q('[data-dps-acc]'),
       timer: q('[data-timer]'),
       sdTag: q('[data-sd-tag]'),
       roundRow: q('[data-round-row]'),
@@ -899,6 +1177,18 @@ export class BattleHudView {
     });
     this.elCache.pauseBtn?.addEventListener('click', () => {
       this.callbacks.onTogglePause();
+    });
+    this.hudRoot.querySelector('[data-skip-tut]')?.addEventListener('click', () => {
+      this.callbacks.onSkipTutorial?.();
+    });
+    this.hudRoot.querySelector('[data-tr-garage]')?.addEventListener('click', () => {
+      this.callbacks.onGoGarage();
+    });
+    this.hudRoot.querySelectorAll<HTMLButtonElement>('[data-tr-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.trAction as 'reset_dummies' | 'fill_overdrive' | 'spawn_barrels';
+        this.callbacks.onTestRangeAction?.(action);
+      });
     });
   }
 
@@ -924,9 +1214,10 @@ export class BattleHudView {
   private updateFighterBar(
     prefix: 'p1' | 'p2',
     entity: EntitySnapshot,
-    isPve: boolean,
+    isPvp: boolean,
   ): void {
-    const hpPct = entity.maxHp > 0 ? Math.max(0, Math.min(100, (entity.hp / entity.maxHp) * 100)) : 0;
+    const hpPct =
+      entity.maxHp > 0 ? Math.max(0, Math.min(100, (entity.hp / entity.maxHp) * 100)) : 0;
     const isLowHp = hpPct <= 30;
     const isLowAmmo = entity.ammo <= Math.max(1, Math.floor(entity.maxAmmo * 0.25));
 
@@ -951,7 +1242,7 @@ export class BattleHudView {
       }
     }
 
-    const ammoText = isPve
+    const ammoText = !isPvp
       ? `${entity.ammo}/${entity.maxAmmo} +${entity.reserveAmmo}`
       : `${entity.ammo}/${entity.maxAmmo}`;
     this.setDirtyText(`${prefix}_ammo`, this.elCache[`${prefix}Ammo`], ammoText);
@@ -966,6 +1257,45 @@ export class BattleHudView {
       this.elCache[`${prefix}MeleeCd`],
       Math.max(0, Math.min(1, entity.meleeCooldownProgress)) * 100,
     );
+
+    if (!isPvp && prefix === 'p1') {
+      const dashPct = Math.max(0, Math.min(1, entity.dashCooldownProgress ?? 1)) * 100;
+      this.setDirtyWidth('p1_dash_cd', this.elCache.p1DashCd, dashPct);
+
+      const gauge = Math.max(0, Math.min(100, entity.overdriveGauge ?? 0));
+      const overdriving = Boolean(entity.flags.overdriving || (entity.overdriveActiveMs ?? 0) > 0);
+      const ready = gauge >= 100 && !overdriving;
+      const odMeta = getPilotOverdrive(entity.blueprint.pilotId);
+
+      const odWrap = this.elCache.p1OdWrap;
+      this.setDirtyClass(
+        'p1_od_wrap_cls',
+        odWrap,
+        `hud-od-row${ready ? ' is-ready' : overdriving ? ' is-active' : ''}`,
+      );
+      const odFill = this.elCache.p1OdFill;
+      if (odFill) {
+        odFill.style.background = overdriving
+          ? `linear-gradient(90deg, #ffe37a, ${odMeta.color})`
+          : ready
+            ? `linear-gradient(90deg, ${odMeta.color}, #ffe37a)`
+            : odMeta.color;
+        this.setDirtyWidth('p1_od_fill', odFill, overdriving ? 100 : gauge);
+      }
+      this.setDirtyText(
+        'p1_od_label',
+        this.elCache.p1OdLabel,
+        overdriving ? odMeta.name : ready ? 'Q 过载!' : 'Q 过载',
+      );
+      this.setDirtyText(
+        'p1_od_pct',
+        this.elCache.p1OdPct,
+        overdriving
+          ? `${Math.ceil((entity.overdriveActiveMs ?? 0) / 1000)}s`
+          : `${Math.round(gauge)}%`,
+      );
+    }
+
     this.setDirtyWidth(
       `${prefix}_shield_cd`,
       this.elCache[`${prefix}ShieldCd`],
@@ -974,7 +1304,7 @@ export class BattleHudView {
 
     this.setDirtyHtml(`${prefix}_buffs`, this.elCache[`${prefix}Buffs`], renderBuffPills(entity));
 
-    if (!isPve) {
+    if (isPvp) {
       const pips: string[] = [];
       for (let i = 0; i < entity.maxShieldCharges; i++) {
         pips.push(
@@ -986,21 +1316,31 @@ export class BattleHudView {
   }
 
   update(snapshot: GameSnapshot, isLocal2P: boolean, online?: OnlineHudContext | null): void {
-    // Skip expensive HUD work while paused or viewing result modal
+    // Handle chip draft dialog state transitions before skipping paused updates.
+    if (snapshot.phase === 'chip_draft' && snapshot.chipDraft) {
+      const draftKey = `${snapshot.chipDraft.roundLabel}:${snapshot.chipDraft.rerollsLeft}:${snapshot.chipDraft.choices.map((c) => c.id).join(',')}`;
+      if (draftKey !== this.lastChipDraftKey || !this.chipDraftDialog.open) {
+        this.lastChipDraftKey = draftKey;
+        this.renderChipDraft(snapshot.chipDraft);
+      }
+      return;
+    } else if (this.chipDraftDialog.open) {
+      this.closeChipDraft();
+    }
+
     if (this.pauseDialog.open || this.resultDialog.open || snapshot.phase === 'paused') {
       return;
     }
 
     this.ensureSkeleton(snapshot, isLocal2P, online);
 
-    const isPve = snapshot.mode === 'pve';
+    const isPvp = snapshot.mode === 'pvp';
     const p1 = snapshot.entities.find((e) => e.team === 'player');
     if (p1) {
       this.drawEmblemThumb('[data-p1-emblem]', p1, 1);
-      this.updateFighterBar('p1', p1, isPve);
+      this.updateFighterBar('p1', p1, isPvp);
     }
 
-    // Countdown overlay (suppress giant duplicate text during boss_intro; canvas draws it)
     const countdownEl = this.elCache.countdown;
     if (countdownEl) {
       if (snapshot.phase === 'countdown' && snapshot.countdownValue > 0) {
@@ -1011,51 +1351,176 @@ export class BattleHudView {
       }
     }
 
-    // Sudden death transition banner
     if (snapshot.suddenDeath && !this.lastSuddenDeath) {
       this.showBanner('SUDDEN DEATH!', 'crimson');
     }
     this.lastSuddenDeath = snapshot.suddenDeath;
 
-    if (isPve) {
-      // Zone name announcement banner
-      const zoneKey = `${snapshot.stageId ?? ''}:${snapshot.zoneIndex}:${snapshot.isBossZone ? 1 : 0}`;
-      if (zoneKey !== this.lastZoneBannerKey) {
-        this.lastZoneBannerKey = zoneKey;
-        if (snapshot.isBossZone && snapshot.boss) {
-          // Avoid overlapping canvas WARNING banner and boss HP bar during boss_intro.
-          if (this.elCache.banner) {
-            this.elCache.banner.hidden = true;
-          }
-          if (snapshot.phase !== 'boss_intro') {
-            this.showBanner(`BOSS · ${snapshot.boss.name}`, 'crimson');
-          }
-        } else if (snapshot.zoneName) {
-          this.showBanner(`ZONE ${snapshot.zoneIndex + 1} · ${snapshot.zoneName}`, 'amber');
+    if (!isPvp) {
+      // Active chips icon strip
+      const chipStrip = this.elCache.chipStrip;
+      if (chipStrip) {
+        const chips = snapshot.activeChips ?? [];
+        chipStrip.hidden = chips.length === 0;
+        if (chips.length > 0) {
+          const chipsHtml = chips
+            .map(
+              (c) =>
+                `<span class="hud-chip-badge" style="border-color:${c.color};color:${c.color};" title="${escapeHtml(`${c.name}: ${c.chip}`)}">${resolveMetaIcon(c.icon, 13)}${c.stacks > 1 ? `<span>×${c.stacks}</span>` : ''}</span>`,
+            )
+            .join('');
+          this.setDirtyHtml('chipStrip', chipStrip, chipsHtml);
         }
       }
-      if (snapshot.phase === 'boss_intro' && this.elCache.banner && !this.elCache.banner.hidden) {
-        this.elCache.banner.hidden = true;
+
+      // Daily mutators row
+      const mutRow = this.elCache.mutatorRow;
+      if (mutRow) {
+        const muts = snapshot.dailyMutators ?? [];
+        mutRow.hidden = muts.length === 0;
+        if (muts.length > 0) {
+          const mutHtml = muts
+            .map((id) => {
+              const def = getDailyMutatorById(id);
+              return `<span class="hud-mutator-chip" style="border-color:${def.color};color:${def.color};">${resolveMetaIcon(def.icon, 12)} ${escapeHtml(def.name)}</span>`;
+            })
+            .join('');
+          this.setDirtyHtml('mutatorRow', mutRow, mutHtml);
+        }
+      }
+
+      // Tutorial step bar
+      if (snapshot.mode === 'tutorial' && snapshot.tutorialStep) {
+        const tut = snapshot.tutorialStep;
+        const bar = this.elCache.tutBar;
+        if (bar) {
+          const pips = Array.from({ length: tut.totalSteps }, (_, idx) => {
+            const cls =
+              idx < tut.stepIndex
+                ? 'tut-pip--done'
+                : idx === tut.stepIndex
+                  ? 'tut-pip--now'
+                  : '';
+            return `<span class="tut-pip ${cls}"></span>`;
+          }).join('');
+          const pct = Math.min(100, Math.max(0, tut.progress * 100));
+          this.setDirtyHtml(
+            'tutBar',
+            bar,
+            `<div class="tut-pips">${pips}</div>
+             <div class="tut-step-info">
+               <span class="tut-step-title">${escapeHtml(tut.title)}</span>
+               <kbd class="keycap">${escapeHtml(tut.keyHint)}</kbd>
+             </div>
+             <div class="tut-progress-track"><span class="tut-progress-fill" style="inline-size:${pct.toFixed(0)}%"></span></div>`,
+          );
+        }
+        return;
+      }
+
+      // Test range DPS panel
+      if (snapshot.mode === 'test_range') {
+        const panel = this.elCache.dpsPanel;
+        if (panel) {
+          panel.hidden = !this.showDpsMeter;
+        }
+        const m = snapshot.testRangeMetrics;
+        if (m) {
+          this.setDirtyText('dpsCur', this.elCache.dpsCur, String(Math.round(m.currentDps)));
+          this.setDirtyText('dpsPeak', this.elCache.dpsPeak, String(Math.round(m.peakDps)));
+          this.setDirtyText('dpsTotal', this.elCache.dpsTotal, String(Math.round(m.totalDamage)));
+          this.setDirtyText('dpsAcc', this.elCache.dpsAcc, `${Math.round(m.accuracyPct)}%`);
+        }
+        return;
+      }
+
+      // Combo Rank badge
+      const comboWrap = this.elCache.comboWrap;
+      if (comboWrap) {
+        const combo = p1?.comboCount ?? 0;
+        const rank: ComboRank = snapshot.comboRank ?? 'D';
+        const showCombo = combo >= 2;
+        comboWrap.hidden = !showCombo;
+        if (showCombo) {
+          const color = COMBO_RANK_COLOR_MAP.get(rank) ?? '#f2a43b';
+          if (this.elCache.comboRank) {
+            this.elCache.comboRank.style.color = color;
+          }
+          comboWrap.style.borderColor = color;
+          this.setDirtyText('comboRank', this.elCache.comboRank, rank);
+          this.setDirtyText('comboCount', this.elCache.comboCount, `×${combo}`);
+        }
+      }
+
+      // Banners & progress cluster by mode
+      if (snapshot.mode === 'endless') {
+        const wave = snapshot.waveNumber ?? 1;
+        this.setDirtyText('zoneLabel', this.elCache.zoneLabel, `WAVE ${wave}`);
+        if (this.elCache.zonePips) {
+          const sub = ((wave - 1) % 5) + 1;
+          const pips = Array.from({ length: 5 }, (_, idx) => {
+            const done = idx + 1 < sub;
+            const now = idx + 1 === sub;
+            return `<span class="zone-pip${idx === 4 ? ' zone-pip--boss' : ''}${done ? ' zone-pip--done' : ''}${now ? ' zone-pip--now' : ''}"></span>`;
+          }).join('');
+          this.setDirtyHtml('zonePips', this.elCache.zonePips, pips);
+        }
+        if (wave > this.lastWaveBanner) {
+          this.lastWaveBanner = wave;
+          this.showBanner(`WAVE ${wave}`, wave % 5 === 0 ? 'crimson' : 'amber');
+        }
+      } else if (snapshot.mode === 'boss_rush') {
+        const idx = snapshot.bossRushIndex ?? 1;
+        const total = snapshot.bossRushTotal ?? 5;
+        this.setDirtyText('zoneLabel', this.elCache.zoneLabel, `BOSS ${idx}/${total}`);
+        if (this.elCache.zonePips) {
+          const pips = Array.from({ length: total }, (_, i) => {
+            const done = i + 1 < idx;
+            const now = i + 1 === idx;
+            return `<span class="zone-pip zone-pip--boss${done ? ' zone-pip--done' : ''}${now ? ' zone-pip--now' : ''}"></span>`;
+          }).join('');
+          this.setDirtyHtml('zonePips', this.elCache.zonePips, pips);
+        }
+      } else {
+        // Standard PVE zone banner
+        const zoneKey = `${snapshot.stageId ?? ''}:${snapshot.zoneIndex}:${snapshot.isBossZone ? 1 : 0}`;
+        if (zoneKey !== this.lastZoneBannerKey) {
+          this.lastZoneBannerKey = zoneKey;
+          if (snapshot.isBossZone && snapshot.boss) {
+            if (this.elCache.banner) this.elCache.banner.hidden = true;
+            if (snapshot.phase !== 'boss_intro') {
+              this.showBanner(`BOSS · ${snapshot.boss.name}`, 'crimson');
+            }
+          } else if (snapshot.zoneName) {
+            this.showBanner(`ZONE ${snapshot.zoneIndex + 1} · ${snapshot.zoneName}`, 'amber');
+          }
+        }
+        if (snapshot.phase === 'boss_intro' && this.elCache.banner && !this.elCache.banner.hidden) {
+          this.elCache.banner.hidden = true;
+        }
+        this.setDirtyText(
+          'zoneLabel',
+          this.elCache.zoneLabel,
+          snapshot.isBossZone ? 'BOSS' : `${snapshot.zoneIndex + 1}/${snapshot.totalZones}`,
+        );
+        const zonePips = this.elCache.zonePips;
+        if (zonePips) {
+          const pips: string[] = [];
+          for (let i = 0; i < snapshot.totalZones; i++) {
+            const done = snapshot.isBossZone || i < snapshot.zoneIndex;
+            const now = !snapshot.isBossZone && i === snapshot.zoneIndex;
+            pips.push(
+              `<span class="zone-pip${done ? ' zone-pip--done' : ''}${now ? ' zone-pip--now' : ''}"></span>`,
+            );
+          }
+          pips.push(
+            `<span class="zone-pip zone-pip--boss${snapshot.isBossZone ? ' zone-pip--now' : ''}"></span>`,
+          );
+          this.setDirtyHtml('zonePips', zonePips, pips.join(''));
+        }
       }
 
       this.setDirtyText('scrap', this.elCache.scrap, String(snapshot.stats.scrapEarned));
-      this.setDirtyText(
-        'zoneLabel',
-        this.elCache.zoneLabel,
-        snapshot.isBossZone ? 'BOSS' : `${snapshot.zoneIndex + 1}/${snapshot.totalZones}`,
-      );
-
-      const zonePips = this.elCache.zonePips;
-      if (zonePips) {
-        const pips: string[] = [];
-        for (let i = 0; i < snapshot.totalZones; i++) {
-          const done = snapshot.isBossZone || i < snapshot.zoneIndex;
-          const now = !snapshot.isBossZone && i === snapshot.zoneIndex;
-          pips.push(`<span class="zone-pip${done ? ' zone-pip--done' : ''}${now ? ' zone-pip--now' : ''}"></span>`);
-        }
-        pips.push(`<span class="zone-pip zone-pip--boss${snapshot.isBossZone ? ' zone-pip--now' : ''}"></span>`);
-        this.setDirtyHtml('zonePips', zonePips, pips.join(''));
-      }
 
       const bossWrap = this.elCache.bossWrap;
       if (bossWrap) {
@@ -1114,7 +1579,6 @@ export class BattleHudView {
       sdEl.hidden = !snapshot.suddenDeath;
     }
 
-    // BO3 round indicators
     const roundRow = this.elCache.roundRow;
     if (roundRow) {
       if (snapshot.bestOf === 3) {
@@ -1162,7 +1626,7 @@ export class BattleHudView {
 
     if (p2) {
       this.drawEmblemThumb('[data-p2-emblem]', p2, 2);
-      this.updateFighterBar('p2', p2, false);
+      this.updateFighterBar('p2', p2, true);
     }
   }
 }

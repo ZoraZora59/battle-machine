@@ -1,13 +1,18 @@
 import {
   PVE_RULES,
   PVP_RULES,
+  getChipById,
+  getComboRank,
   getDamageMitigationFactor,
   getHullById,
+  getPilotOverdrive,
   getPlatformSurfaceY,
   getPrimaryById,
   getSecondaryById,
   hasPartMilestone,
   type AudioEventType,
+  type ComboRank,
+  type DailyMutatorId,
   type GameMode,
   type InputState,
   type PrimaryWeaponId,
@@ -25,6 +30,7 @@ import {
   segmentIntersectsRect,
   type CombatContext,
   type RuntimeBoss,
+  type RuntimeDeployable,
   type RuntimeEntity,
   type RuntimeProjectile,
   type RuntimeProp,
@@ -50,6 +56,633 @@ export const AMMO_REGEN_DELAY_MS = 260;
 export const SAW_TICK_MS = 80;
 export const COMBO_WINDOW_MS = 2800;
 export const MAX_OBLIQUE_AIM_RAD = (35 * Math.PI) / 180;
+export const CRYO_SLOW_DURATION_MS = 2200;
+export const TURRET_LIFE_PVE_MS = 14000;
+export const TURRET_LIFE_PVP_MS = 9000;
+export const TURRET_WIDTH = 34;
+export const TURRET_HEIGHT = 44;
+
+const COMBO_RANK_ORDER: readonly ComboRank[] = ['D', 'C', 'B', 'A', 'S', 'SS'];
+let fallbackDeployableSeq = 1;
+
+function countChipStacks(ent: RuntimeEntity | null | undefined, chipId: string): number {
+  if (!ent || ent.chipIds.length === 0) return 0;
+  let n = 0;
+  for (const id of ent.chipIds) {
+    if (id === chipId) n += 1;
+  }
+  return n;
+}
+
+function getSynergyTier(ent: RuntimeEntity | null | undefined, id: string): 0 | 1 | 2 {
+  if (!ent || ent.activeSynergies.length === 0) return 0;
+  for (const syn of ent.activeSynergies) {
+    if (syn.id === id) return syn.tier;
+  }
+  return 0;
+}
+
+function hasMutator(ctx: CombatContext, id: DailyMutatorId): boolean {
+  return Boolean(ctx.dailyMutators?.includes(id));
+}
+
+function isOverdriveAllowedMode(mode: GameMode): boolean {
+  return mode !== 'pvp';
+}
+
+function isMagIceImmune(ent: RuntimeEntity): boolean {
+  return (
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1)
+  );
+}
+
+export function addOverdriveGauge(
+  ctx: CombatContext,
+  ent: RuntimeEntity | null | undefined,
+  rawAmount: number,
+): void {
+  if (!ent || !ent.alive || !isOverdriveAllowedMode(ctx.mode)) return;
+  if (!ent.isPlayer && ctx.mode !== 'test_range') return;
+  if (ent.overdriveActiveMs > 0 || ent.overdriveChargeLockMs > 0 || rawAmount <= 0) return;
+
+  const voltBoost = getSynergyTier(ent, 'volt') >= 1 ? 1.25 : 1;
+  const cellBoost = 1 + countChipStacks(ent, 'chip_overdrive_cell') * 0.45;
+  ent.overdriveGauge = clamp(ent.overdriveGauge + rawAmount * voltBoost * cellBoost, 0, 100);
+}
+
+export function updateComboRank(ent: RuntimeEntity, events: CombatContext['events']): ComboRank {
+  const next = getComboRank(ent.comboCount);
+  const prevIdx = COMBO_RANK_ORDER.indexOf(ent.comboRank);
+  const nextIdx = COMBO_RANK_ORDER.indexOf(next);
+  if (nextIdx > prevIdx && nextIdx > 0) {
+    events.emitAudio('combo_up', { volume: 0.52, pitch: 0.92 + nextIdx * 0.08 });
+  }
+  ent.comboRank = next;
+  return next;
+}
+
+/**
+ * Applies one-time stat/heal bonuses when picking a tactical chip during a draft.
+ */
+export function applyChipImmediateEffect(ent: RuntimeEntity, chipId: string): void {
+  if (!ent.chipIds.includes(chipId) || getChipById(chipId)?.stackable) {
+    ent.chipIds.push(chipId);
+  }
+  switch (chipId) {
+    case 'chip_reactive_plate':
+      ent.maxHp += 60;
+      ent.hp = Math.min(ent.maxHp, ent.hp + 60);
+      break;
+    case 'chip_extended_mag': {
+      const bonusMag = Math.max(1, Math.round(ent.maxAmmo * 0.3));
+      ent.maxAmmo += bonusMag;
+      ent.ammo = ent.maxAmmo;
+      if (ent.reserveAmmo > 0) {
+        ent.reserveAmmo += ent.maxAmmo * 2;
+      }
+      break;
+    }
+    case 'chip_field_repair':
+      ent.hp = Math.min(ent.maxHp, ent.hp + Math.round(ent.maxHp * 0.45));
+      ent.armor += 4;
+      break;
+    case 'chip_titan_second_wind':
+      ent.reviveAvailable = true;
+      break;
+    default:
+      break;
+  }
+}
+
+export function spawnOrbitalStrike(
+  ctx: CombatContext,
+  owner: RuntimeEntity | null,
+  ownerTeam: TeamSide,
+  targetX: number,
+  targetY: number,
+  damage: number,
+  radius = 92,
+): void {
+  ctx.events.emitVfx('orbital_strike', targetX, targetY, {
+    radius,
+    color: '#d56bff',
+    secondaryColor: '#ffffff',
+    intensity: 1.45,
+    durationMs: 420,
+  });
+  ctx.events.emitVfx('explosion', targetX, targetY, {
+    radius: radius * 0.9,
+    color: '#b47bff',
+    secondaryColor: '#ffffff',
+    intensity: 1.35,
+  });
+  ctx.events.emitVfx('shockwave', targetX, targetY, {
+    radius: radius * 1.2,
+    color: '#d56bff',
+    intensity: 1.2,
+    durationMs: 320,
+  });
+  ctx.events.emitAudio('explosion_lg', { volume: 0.85, pitch: 1.1 });
+  ctx.requestCameraShake(9);
+
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(ownerTeam, target.team)) continue;
+    const dx = Math.abs(target.x - targetX);
+    if (dx <= radius * 0.78 + target.width * 0.35) {
+      applyDamageToEntity(ctx, target, damage, owner, {
+        armorBypass: 0.45,
+        knockX: (target.x >= targetX ? 1 : -1) * 180,
+        knockY: -220,
+        stunMs: 260,
+        crit: true,
+        textLabel: `轨道 ${Math.round(damage)}`,
+      });
+    }
+  }
+
+  if (ctx.boss && ctx.boss.alive && isHostileTeam(ownerTeam, 'boss')) {
+    const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+    if (targetX + radius * 0.75 >= bRect.left && targetX - radius * 0.75 <= bRect.right) {
+      applyDamageToBoss(ctx, ctx.boss, damage, owner, targetX, Math.min(targetY, bRect.bottom - 30), 0.45);
+    }
+  }
+}
+
+export function triggerDashEffects(ctx: CombatContext, ent: RuntimeEntity): void {
+  const dashShockStacks = countChipStacks(ent, 'chip_dash_shock');
+  const magM1 =
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1);
+
+  if (dashShockStacks > 0) {
+    const dmg = 35 * dashShockStacks;
+    const radius = 128;
+    ctx.events.emitVfx('emp_ring', ent.x, ent.y + ent.height * 0.5, {
+      radius,
+      color: '#63f7ff',
+      intensity: 1.15,
+      durationMs: 260,
+    });
+    for (const target of ctx.entities) {
+      if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+      if (Math.hypot(target.x - ent.x, target.y - ent.y) <= radius) {
+        applyDamageToEntity(ctx, target, dmg, ent, {
+          armorBypass: 0.35,
+          knockX: (target.x >= ent.x ? 1 : -1) * 200,
+          knockY: -120,
+          stunMs: 220,
+        });
+      }
+    }
+    if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+      const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+      if (circleIntersectsRect(ent.x, ent.y + ent.height * 0.5, radius, bRect)) {
+        applyDamageToBoss(ctx, ctx.boss, dmg, ent, ctx.boss.x, ctx.boss.y + ctx.boss.height * 0.5, 0.35);
+      }
+    }
+  }
+
+  if (magM1) {
+    const arcRadius = 96;
+    for (const target of ctx.entities) {
+      if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+      if (Math.hypot(target.x - ent.x, target.y - ent.y) <= arcRadius) {
+        if (target.flags.shielding) {
+          drainShieldTimer(ctx, target, 240, 'ARC!');
+        }
+        applyDamageToEntity(ctx, target, 18, ent, { armorBypass: 0.35, textLabel: '磁弧 18' });
+      }
+    }
+  }
+}
+
+export function tryActivateOverdrive(
+  ctx: CombatContext,
+  ent: RuntimeEntity,
+  input: InputState,
+): boolean {
+  if (!isOverdriveAllowedMode(ctx.mode)) return false;
+  if (!input.overdrive || !ent.alive) return false;
+  if (ent.overdriveGauge < 100 || ent.overdriveActiveMs > 0) return false;
+
+  const meta = getPilotOverdrive(ent.blueprint.pilotId);
+  const cellStacks = countChipStacks(ent, 'chip_overdrive_cell');
+  const durationMs = Math.round(meta.durationMs * (1 + cellStacks * 0.25));
+
+  ent.overdriveGauge = 0;
+  ent.overdriveActiveMs = durationMs;
+  ent.overdriveChargeLockMs = durationMs + 600;
+  ent.overdriveOrbitalTimerMs = 150;
+  ent.ammo = ent.maxAmmo;
+  ent.weaponHeat = 0;
+  ent.flags.overdriving = true;
+  ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 420);
+
+  ctx.stats.overdrivesUsed = (ctx.stats.overdrivesUsed ?? 0) + 1;
+  ctx.events.emitAudio('overdrive_activate', { volume: 0.9 });
+  ctx.events.emitVfx('overdrive_burst', ent.x, ent.y + ent.height * 0.5, {
+    radius: 190,
+    color: meta.color,
+    secondaryColor: '#ffffff',
+    intensity: 1.5,
+    durationMs: 420,
+  });
+  ctx.events.emitVfx('shockwave', ent.x, ent.y + ent.height * 0.5, {
+    radius: 220,
+    color: meta.color,
+    intensity: 1.3,
+    durationMs: 360,
+  });
+  ctx.events.emitVfx('hit_text', ent.x, ent.y - 32, {
+    text: meta.name,
+    color: meta.color,
+    intensity: 1.45,
+  });
+  ctx.requestCameraShake(11);
+  ctx.requestHitstop?.(50);
+
+  // Knockback burst pushes surrounding foes back cleanly.
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+    const dx = target.x - ent.x;
+    const dy = target.y + target.height * 0.5 - (ent.y + ent.height * 0.5);
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 220) {
+      applyKnockback(target, (dx >= 0 ? 1 : -1) * 320, -180, 320, false);
+    }
+  }
+
+  if (meta.effectKey === 'iron_aegis') {
+    ent.hp = Math.min(ent.maxHp, ent.hp + Math.round(ent.maxHp * 0.18));
+    ent.flags.flipped = false;
+    ent.flags.stunnedTimerMs = 0;
+  } else if (meta.effectKey === 'cryo_nova') {
+    const freezeRadius = 310;
+    ctx.events.emitVfx('cryo_burst', ent.x, ent.y + ent.height * 0.5, {
+      radius: freezeRadius,
+      color: '#6be7ff',
+      secondaryColor: '#e8fbff',
+      intensity: 1.4,
+      durationMs: 420,
+    });
+    ctx.events.emitAudio('cryo_hit', { volume: 0.85, pitch: 0.9 });
+    for (const target of ctx.entities) {
+      if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+      if (Math.hypot(target.x - ent.x, target.y - ent.y) <= freezeRadius) {
+        target.cryoSlowTimerMs = Math.max(target.cryoSlowTimerMs, 4200);
+        target.flags.chilled = true;
+        applyDamageToEntity(ctx, target, 42, ent, { armorBypass: 0.35, stunMs: 480, textLabel: '冰封 42' });
+      }
+    }
+    if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+      if (Math.hypot(ctx.boss.x - ent.x, ctx.boss.y - ent.y) <= freezeRadius + 80) {
+        ctx.boss.cryoSlowTimerMs = Math.max(ctx.boss.cryoSlowTimerMs ?? 0, 3600);
+        applyDamageToBoss(ctx, ctx.boss, 65, ent, ctx.boss.x, ctx.boss.y + ctx.boss.height * 0.5, 0.35);
+      }
+    }
+  } else if (meta.effectKey === 'phantom_blade') {
+    ent.meleeCooldownMs = 0;
+    ent.dashCooldownMs = 0;
+  }
+
+  ctx.onOverdriveUsed?.(ent);
+  return true;
+}
+
+export function stepCryoAndOverdrive(
+  ctx: CombatContext,
+  ent: RuntimeEntity,
+  dtMs: number,
+): void {
+  if (ent.cryoSlowTimerMs > 0) {
+    ent.cryoSlowTimerMs = isMagIceImmune(ent) ? 0 : Math.max(0, ent.cryoSlowTimerMs - dtMs);
+  }
+  ent.flags.chilled = ent.cryoSlowTimerMs > 0;
+
+  if (ent.overdriveChargeLockMs > 0) {
+    ent.overdriveChargeLockMs = Math.max(0, ent.overdriveChargeLockMs - dtMs);
+  }
+  if (ent.titanReactionCooldownMs > 0) {
+    ent.titanReactionCooldownMs = Math.max(0, ent.titanReactionCooldownMs - dtMs);
+  }
+  if (ent.titanShieldMs > 0) {
+    ent.titanShieldMs = Math.max(0, ent.titanShieldMs - dtMs);
+  }
+  if (ent.omniSlamCooldownMs > 0) {
+    ent.omniSlamCooldownMs = Math.max(0, ent.omniSlamCooldownMs - dtMs);
+  }
+
+  // Chassis mag_track Lv.6: moving builds overdrive charge & zaps very close hostiles.
+  if (
+    ent.alive &&
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 2) &&
+    Math.abs(ent.vx) > 150
+  ) {
+    ent.magFluxAccumMs += dtMs;
+    if (ent.magFluxAccumMs >= 650) {
+      ent.magFluxAccumMs -= 650;
+      addOverdriveGauge(ctx, ent, 3.2);
+      for (const target of ctx.entities) {
+        if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+        if (Math.hypot(target.x - ent.x, target.y - ent.y) <= ent.width * 0.95 + 24) {
+          applyDamageToEntity(ctx, target, 14, ent, { armorBypass: 0.3, textLabel: '磁电 14' });
+        }
+      }
+    }
+  }
+
+  if (ent.overdriveActiveMs > 0) {
+    ent.overdriveActiveMs = Math.max(0, ent.overdriveActiveMs - dtMs);
+    ent.flags.overdriving = ent.overdriveActiveMs > 0;
+    const meta = getPilotOverdrive(ent.blueprint.pilotId);
+    if (meta.effectKey === 'rapid_barrage') {
+      ent.ammo = ent.maxAmmo;
+      ent.weaponHeat = Math.min(ent.weaponHeat, 0.25);
+    } else if (meta.effectKey === 'iron_aegis') {
+      ent.overdriveOrbitalTimerMs -= dtMs;
+      if (ent.overdriveOrbitalTimerMs <= 0 && ent.alive && ent.hp < ent.maxHp) {
+        ent.overdriveOrbitalTimerMs = 500;
+        const heal = Math.max(2, Math.round(ent.maxHp * 0.025));
+        ent.hp = Math.min(ent.maxHp, ent.hp + heal);
+        ctx.events.emitVfx('hit_text', ent.x, ent.y - 18, { text: `+${heal}`, color: '#6ef58f', intensity: 0.72 });
+      }
+    } else if (meta.effectKey === 'orbital_barrage' && ent.alive) {
+      ent.overdriveOrbitalTimerMs -= dtMs;
+      if (ent.overdriveOrbitalTimerMs <= 0) {
+        ent.overdriveOrbitalTimerMs = 900;
+        const hostiles = ctx.entities.filter((e) => e.alive && isHostileTeam(ent.team, e.team));
+        let tx = ent.x + ent.facing * 260;
+        let ty = ctx.bounds.groundY;
+        if (hostiles.length > 0) {
+          const picked = hostiles[Math.floor(ctx.rng() * hostiles.length) % hostiles.length]!;
+          tx = picked.x;
+          ty = picked.y + picked.height;
+        } else if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+          tx = ctx.boss.x;
+          ty = ctx.boss.y + ctx.boss.height;
+        }
+        spawnOrbitalStrike(ctx, ent, ent.team, tx, ty, 68, 92);
+      }
+    }
+  } else {
+    ent.flags.overdriving = false;
+  }
+
+  // Epic chip: Orbital support beacon every 6s.
+  if (ent.alive && ent.isPlayer && countChipStacks(ent, 'chip_orbital_support') > 0) {
+    ent.orbitalBeaconTimerMs -= dtMs;
+    if (ent.orbitalBeaconTimerMs <= 0) {
+      ent.orbitalBeaconTimerMs = 6000;
+      let targetX: number | null = null;
+      let targetY = ctx.bounds.groundY;
+      let bestDist = Infinity;
+      for (const foe of ctx.entities) {
+        if (!foe.alive || !isHostileTeam(ent.team, foe.team)) continue;
+        const d = Math.hypot(foe.x - ent.x, foe.y - ent.y);
+        if (d < bestDist) {
+          bestDist = d;
+          targetX = foe.x;
+          targetY = foe.y + foe.height;
+        }
+      }
+      if (targetX === null && ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+        targetX = ctx.boss.x;
+        targetY = ctx.boss.y + ctx.boss.height;
+      }
+      if (targetX !== null) {
+        spawnOrbitalStrike(ctx, ent, ent.team, targetX, targetY, 65, 86);
+      }
+    }
+  }
+
+  // Daily mutator: periodic cryo storm chill pulse (skip first second of match).
+  if (
+    hasMutator(ctx, 'cryo_storm') &&
+    ctx.stats.durationSec >= 1 &&
+    ent.alive &&
+    ent.isPlayer &&
+    !isMagIceImmune(ent)
+  ) {
+    // Light visual frost pulse every ~8 seconds based on world tick.
+    const cycle = (ctx.stats.durationSec * 1000) % 8000;
+    if (cycle < dtMs * 1.5 && ent.cryoSlowTimerMs <= 0) {
+      ent.cryoSlowTimerMs = 1800;
+      ent.flags.chilled = true;
+      ctx.events.emitVfx('cryo_burst', ent.x, ent.y + ent.height * 0.4, {
+        radius: 56,
+        color: '#6be7ff',
+        intensity: 0.7,
+        durationMs: 260,
+      });
+    }
+  }
+}
+
+export function stepDeployables(ctx: CombatContext, dtMs: number): void {
+  const list = ctx.deployables;
+  if (!list || list.length === 0) return;
+  const dtSec = dtMs / 1000;
+
+  for (let i = list.length - 1; i >= 0; i--) {
+    const d = list[i]!;
+    if (!d.alive) {
+      list.splice(i, 1);
+      continue;
+    }
+
+    d.ageMs += dtMs;
+    d.lifeRatio = d.maxLifeMs > 0 ? clamp(1 - d.ageMs / d.maxLifeMs, 0, 1) : 0;
+    d.muzzleFlash = Math.max(0, d.muzzleFlash - dtSec * 8);
+    d.hitFlash = Math.max(0, d.hitFlash - dtSec * 6);
+
+    // Simple vertical gravity settle onto platform or ground.
+    if (!d.grounded) {
+      const prevBottom = d.y + d.height;
+      d.vy = Math.min(800, d.vy + GRAVITY * dtSec);
+      d.y += d.vy * dtSec;
+      const newBottom = d.y + d.height;
+      for (const plat of ctx.platforms) {
+        if (plat.broken) continue;
+        if (d.x < plat.x || d.x > plat.x + plat.width) continue;
+        const surfY = getPlatformSurfaceY(plat, d.x);
+        if (prevBottom <= surfY + 10 && newBottom >= surfY) {
+          d.y = surfY - d.height;
+          d.vy = 0;
+          d.grounded = true;
+          break;
+        }
+      }
+      if (!d.grounded && d.y + d.height >= ctx.bounds.groundY) {
+        d.y = ctx.bounds.groundY - d.height;
+        d.vy = 0;
+        d.grounded = true;
+      }
+    }
+
+    // Expire or destroyed -> Lv.6 self-destruct blast!
+    if (d.ageMs >= d.maxLifeMs || d.hp <= 0) {
+      d.alive = false;
+      detonateDeployableIfTier2(ctx, d);
+      list.splice(i, 1);
+      continue;
+    }
+
+    // Find closest hostile entity or Boss within range.
+    let bestTarget: { x: number; y: number; dist: number } | null = null;
+    for (const foe of ctx.entities) {
+      if (!foe.alive || !isHostileTeam(d.team, foe.team)) continue;
+      const tx = foe.x;
+      const ty = foe.y + foe.height * 0.45;
+      const dist = Math.hypot(tx - d.x, ty - (d.y + 12));
+      if (dist <= d.range && (!bestTarget || dist < bestTarget.dist)) {
+        bestTarget = { x: tx, y: ty, dist };
+      }
+    }
+    if (!bestTarget && ctx.boss && ctx.boss.alive && isHostileTeam(d.team, 'boss')) {
+      const tx = ctx.boss.x;
+      const ty = ctx.boss.y + ctx.boss.height * 0.45;
+      const dist = Math.hypot(tx - d.x, ty - (d.y + 12));
+      if (dist <= d.range + ctx.boss.width * 0.45) {
+        bestTarget = { x: tx, y: ty, dist };
+      }
+    }
+
+    d.fireCooldownMs = Math.max(0, d.fireCooldownMs - dtMs);
+    d.missileCooldownMs = Math.max(0, d.missileCooldownMs - dtMs);
+
+    if (bestTarget) {
+      const originX = d.x;
+      const originY = d.y + 12;
+      d.aimAngle = Math.atan2(bestTarget.y - originY, bestTarget.x - originX);
+
+      if (d.fireCooldownMs <= 0) {
+        const isTwin = d.levelTier >= 1;
+        d.fireCooldownMs = isTwin ? 300 : 420;
+        d.muzzleFlash = 1;
+        const shotCount = isTwin ? 2 : 1;
+        for (let b = 0; b < shotCount; b++) {
+          const offsetPerp = isTwin ? (b === 0 ? -4 : 4) : 0;
+          const mx = originX + Math.cos(d.aimAngle) * 18 - Math.sin(d.aimAngle) * offsetPerp;
+          const my = originY + Math.sin(d.aimAngle) * 18 + Math.cos(d.aimAngle) * offsetPerp;
+          const speed = isTwin ? 920 : 800;
+          ctx.projectiles.push({
+            id: ctx.nextProjectileId(),
+            ownerId: d.ownerId,
+            sourceRefId: d.id,
+            sourceTurretId: d.id,
+            team: d.team,
+            ownerTeam: d.team,
+            kind: 'turret_bullet',
+            x: mx,
+            y: my,
+            prevX: mx,
+            prevY: my,
+            vx: Math.cos(d.aimAngle) * speed,
+            vy: Math.sin(d.aimAngle) * speed,
+            radius: isTwin ? 4.5 : 4,
+            angle: d.aimAngle,
+            damage: d.damage * (isTwin ? 0.85 : 0.72),
+            blastRadius: 0,
+            color: isTwin ? '#7efaff' : '#ffe066',
+            ageMs: 0,
+            maxLifeMs: 950,
+            piercing: isTwin,
+            gravityScale: 0,
+            trail: [{ x: mx, y: my }],
+            hitIds: new Set<string>(),
+            armorBypass: isTwin ? 0.35 : 0.12,
+            knockback: 45,
+            pullForce: 0,
+          });
+        }
+        ctx.events.emitAudio('fire_mg', { volume: 0.25, pitch: 1.4 });
+      }
+
+      if (d.levelTier >= 2 && d.missileCooldownMs <= 0) {
+        d.missileCooldownMs = 2600;
+        const mx = originX;
+        const my = originY - 6;
+        const launchAngle = d.aimAngle - 0.35 * (bestTarget.x >= d.x ? 1 : -1);
+        ctx.projectiles.push({
+          id: ctx.nextProjectileId(),
+          ownerId: d.ownerId,
+          sourceRefId: d.id,
+          sourceTurretId: d.id,
+          team: d.team,
+          ownerTeam: d.team,
+          kind: 'missile',
+          x: mx,
+          y: my,
+          prevX: mx,
+          prevY: my,
+          vx: Math.cos(launchAngle) * 520,
+          vy: Math.sin(launchAngle) * 520,
+          radius: 6,
+          angle: launchAngle,
+          damage: d.damage * 1.45,
+          blastRadius: 56,
+          color: '#ff9d2e',
+          ageMs: 0,
+          maxLifeMs: 2200,
+          piercing: false,
+          gravityScale: 0.04,
+          homingStrength: 4.5,
+          trail: [{ x: mx, y: my }],
+          hitIds: new Set<string>(),
+          armorBypass: 0.35,
+          knockback: 120,
+          pullForce: 0,
+        });
+        ctx.events.emitAudio('fire_missile', { volume: 0.42, pitch: 1.25 });
+      }
+    }
+  }
+}
+
+function detonateDeployableIfTier2(ctx: CombatContext, d: RuntimeDeployable): void {
+  if (d.detonated || d.levelTier < 2) return;
+  d.detonated = true;
+  const owner = ctx.entities.find((e) => e.id === d.ownerId) ?? null;
+  const radius = 128;
+  const dmg = 68;
+  ctx.events.emitVfx('explosion', d.x, d.y + d.height * 0.5, {
+    radius,
+    color: '#66f0ff',
+    secondaryColor: '#ffe066',
+    intensity: 1.35,
+  });
+  ctx.events.emitVfx('emp_ring', d.x, d.y + d.height * 0.5, {
+    radius,
+    color: '#66f0ff',
+    intensity: 1.15,
+    durationMs: 280,
+  });
+  ctx.events.emitAudio('explosion_lg', { volume: 0.72, pitch: 1.15 });
+  ctx.requestCameraShake(8);
+
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(d.team, target.team)) continue;
+    if (Math.hypot(target.x - d.x, target.y + target.height * 0.5 - (d.y + d.height * 0.5)) <= radius) {
+      if (target.flags.shielding) {
+        drainShieldTimer(ctx, target, 850, 'BOOM!');
+      }
+      applyDamageToEntity(ctx, target, dmg, owner, {
+        armorBypass: 0.35,
+        knockX: (target.x >= d.x ? 1 : -1) * 220,
+        knockY: -180,
+        stunMs: 280,
+      });
+    }
+  }
+  if (ctx.boss && ctx.boss.alive && isHostileTeam(d.team, 'boss')) {
+    const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+    if (circleIntersectsRect(d.x, d.y + d.height * 0.5, radius, bRect)) {
+      applyDamageToBoss(ctx, ctx.boss, dmg, owner, d.x, d.y + d.height * 0.5, 0.35);
+    }
+  }
+}
 
 export function getEffectiveAmmoRegenMs(ent: RuntimeEntity, mode: GameMode): number {
   const mult = mode === 'pvp' ? PVP_RULES.ammoRegenMultiplier : PVE_RULES.ammoRegenMultiplier;
@@ -66,8 +699,12 @@ function getWeaponHeatGain(id: PrimaryWeaponId): number {
       return 0.085;
     case 'primary_plasma':
       return 0.16;
+    case 'primary_shotgun':
+      return 0.22;
     case 'primary_howitzer':
       return 0.24;
+    case 'primary_missile':
+      return 0.25;
     case 'primary_mortar':
       return 0.28;
     case 'primary_railgun':
@@ -142,6 +779,10 @@ function getPrimaryFireAudio(id: PrimaryWeaponId): AudioEventType {
       return 'fire_mortar';
     case 'primary_plasma':
       return 'fire_plasma';
+    case 'primary_shotgun':
+      return 'fire_shotgun';
+    case 'primary_missile':
+      return 'fire_missile';
   }
 }
 
@@ -227,8 +868,14 @@ export function applyDamageToEntity(
     }
   }
 
-  const effectiveArmor = target.armor * (1 - clamp(options?.armorBypass ?? 0, 0, 0.9));
+  const heavyTier = getSynergyTier(target, 'heavy');
+  const effectiveArmor =
+    (target.armor + (heavyTier >= 1 ? 6 : 0) + (hasMutator(ctx, 'cryo_storm') ? 8 : 0)) *
+    (1 - clamp(options?.armorBypass ?? 0, 0, 0.9));
   let damage = rawDamage * getDamageMitigationFactor(effectiveArmor) * guardFactor;
+  if (heavyTier >= 2) damage *= 0.82;
+  else if (heavyTier === 1) damage *= 0.89;
+
   // Drill Lv.3: 60% damage reduction while dashing.
   if (
     target.flags.dashing &&
@@ -236,6 +883,29 @@ export function applyDamageToEntity(
     hasPartMilestone(target.blueprint, 'secondary', 1)
   ) {
     damage *= 0.4;
+  }
+  // Titan Lv.3 reaction shield: 35% dmg reduction while active after heavy hit.
+  if (
+    target.titanShieldMs > 0 &&
+    target.blueprint.hullId === 'hull_titan' &&
+    hasPartMilestone(target.blueprint, 'hull', 1)
+  ) {
+    damage *= 0.65;
+  }
+  // Titan Lv.6 fortress core: 30% dmg reduction when low HP (<=45%).
+  if (
+    target.blueprint.hullId === 'hull_titan' &&
+    hasPartMilestone(target.blueprint, 'hull', 2) &&
+    target.hp <= target.maxHp * 0.45
+  ) {
+    damage *= 0.7;
+  }
+  // Knox overdrive Iron Aegis: 65% dmg reduction.
+  if (
+    target.overdriveActiveMs > 0 &&
+    getPilotOverdrive(target.blueprint.pilotId).effectKey === 'iron_aegis'
+  ) {
+    damage *= 0.35;
   }
   if (source && source.flags.overchargeTimerMs > 0) {
     damage *= OVERCHARGE_MULT;
@@ -251,6 +921,66 @@ export function applyDamageToEntity(
   ) {
     damage *= 1.15;
   }
+  // Viper Lv.3: first-strike / backstab +25% crit damage.
+  let bonusCrit = Boolean(options?.crit);
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.blueprint.hullId === 'hull_viper' &&
+    hasPartMilestone(source.blueprint, 'hull', 1) &&
+    source.facing === target.facing
+  ) {
+    damage *= 1.25;
+    bonusCrit = true;
+  }
+  // Viper Lv.6: post-dash first strike +40% crit damage.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.viperFirstStrikeReady &&
+    source.blueprint.hullId === 'hull_viper' &&
+    hasPartMilestone(source.blueprint, 'hull', 2)
+  ) {
+    source.viperFirstStrikeReady = false;
+    damage *= 1.4;
+    bonusCrit = true;
+  }
+  // Aerial synergy tier 1: airborne +15% damage.
+  if (source && !source.flags.grounded && getSynergyTier(source, 'aerial') >= 1) {
+    damage *= 1.15;
+  }
+  // Cryo vulnerable (+15% damage taken when chilled).
+  if (target.cryoSlowTimerMs > 0) {
+    damage *= 1.15;
+  }
+  // Chip: Executioner AI (crit chance +25% / +45% dmg vs target <40% HP).
+  if (!options?.isBurn && !options?.isThorns && source && countChipStacks(source, 'chip_crit_executioner') > 0) {
+    if (target.hp < target.maxHp * 0.4) {
+      damage *= 1.45;
+      bonusCrit = true;
+    } else if (ctx.rng() < 0.25) {
+      damage *= 1.5;
+      bonusCrit = true;
+    }
+  }
+  // Vance overdrive Absolute Zero: +40% crit chance.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.overdriveActiveMs > 0 &&
+    getPilotOverdrive(source.blueprint.pilotId).effectKey === 'cryo_nova' &&
+    ctx.rng() < 0.4
+  ) {
+    damage *= 1.45;
+    bonusCrit = true;
+  }
+  // Daily mutator: glass cannon (+60% dmg dealt).
+  if (hasMutator(ctx, 'glass_cannon')) {
+    damage *= 1.6;
+  }
   if (ctx.mode === 'pvp' && ctx.suddenDeath) {
     damage *= PVP_RULES.suddenDeathDamageMult;
   }
@@ -263,7 +993,33 @@ export function applyDamageToEntity(
     target.outOfCombatTimerMs = 0;
   }
 
-  // Bastion Lv.3: reflect 18% raw damage to nearby attackers (guarded by isThorns to prevent recursion).
+  // Titan Lv.3: trigger damage-reduction shield after heavy hit (>=22 raw).
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    target.alive &&
+    target.hp > 0 &&
+    rawDamage >= 22 &&
+    target.blueprint.hullId === 'hull_titan' &&
+    hasPartMilestone(target.blueprint, 'hull', 1) &&
+    target.titanReactionCooldownMs <= 0
+  ) {
+    target.titanShieldMs = 2000;
+    target.titanReactionCooldownMs = 6000;
+    ctx.events.emitVfx('shield_hit', target.x, target.y + target.height * 0.45, {
+      radius: 48,
+      color: '#ffe066',
+      intensity: 1,
+    });
+  }
+
+  // Bastion Lv.3 / Titan Lv.6: thorns reflection (guarded by isThorns to prevent recursion).
+  const hasTitanThorns =
+    target.blueprint.hullId === 'hull_titan' &&
+    hasPartMilestone(target.blueprint, 'hull', 2);
+  const hasBastionThorns =
+    target.blueprint.hullId === 'hull_bastion' &&
+    hasPartMilestone(target.blueprint, 'hull', 1);
   if (
     !options?.isThorns &&
     !options?.isBurn &&
@@ -272,11 +1028,11 @@ export function applyDamageToEntity(
     source &&
     source.alive &&
     source.id !== target.id &&
-    target.blueprint.hullId === 'hull_bastion' &&
-    hasPartMilestone(target.blueprint, 'hull', 1) &&
-    Math.hypot(source.x - target.x, source.y - target.y) <= 155
+    (hasTitanThorns || hasBastionThorns) &&
+    Math.hypot(source.x - target.x, source.y - target.y) <= (hasTitanThorns ? 185 : 155)
   ) {
-    const thornsDmg = Math.max(2, Math.round(rawDamage * 0.18));
+    const reflectPct = hasTitanThorns ? 0.3 : 0.18;
+    const thornsDmg = Math.max(2, Math.round(rawDamage * reflectPct));
     applyDamageToEntity(ctx, source, thornsDmg, target, {
       armorBypass: 0.25,
       ignoreInvuln: false,
@@ -304,7 +1060,12 @@ export function applyDamageToEntity(
       source.comboCount += 1;
       source.comboTimerMs = COMBO_WINDOW_MS;
       ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+      updateComboRank(source, ctx.events);
+      addOverdriveGauge(ctx, source, clamp(finalDamage * 0.14, 1.5, 9));
     }
+  }
+  if (target.isPlayer && finalDamage > 0) {
+    addOverdriveGauge(ctx, target, clamp(finalDamage * 0.1, 1, 6));
   }
   if (creditedTeam === 'p2') {
     ctx.stats.p2DamageDealt = (ctx.stats.p2DamageDealt ?? 0) + finalDamage;
@@ -313,7 +1074,11 @@ export function applyDamageToEntity(
     ctx.stats.damageTaken += finalDamage;
   }
 
-  const isCrit = Boolean(!guarded && (options?.crit || finalDamage >= 45));
+  const isCrit = Boolean(!guarded && (bonusCrit || finalDamage >= 45));
+  // Siphon Core chip heals slightly on crits.
+  if (isCrit && source && source.alive && countChipStacks(source, 'chip_vamp_core') > 0 && source.hp < source.maxHp) {
+    source.hp = Math.min(source.maxHp, source.hp + 4);
+  }
   ctx.events.emitVfx('hit_text', target.x + (ctx.rng() - 0.5) * 18, target.y - 6, {
     text: options?.textLabel ?? (guarded ? `GUARD ${finalDamage}` : `${finalDamage}`),
     color: isCrit ? '#ffe066' : guarded ? '#a7c6d8' : target.isPlayer ? '#ff6448' : options?.isBurn ? '#ff8a34' : '#ffffff',
@@ -331,6 +1096,43 @@ export function applyDamageToEntity(
   }
 
   if (target.hp <= 0) {
+    // Phoenix Core epic chip: revive once at 50% HP with radial clear blast!
+    if (target.reviveAvailable && target.isPlayer) {
+      target.reviveAvailable = false;
+      target.hp = Math.max(1, Math.round(target.maxHp * 0.5));
+      target.alive = true;
+      target.flags.invulnTimerMs = Math.max(target.flags.invulnTimerMs, 1800);
+      target.flags.flipped = false;
+      target.flags.stunnedTimerMs = 0;
+      ctx.events.emitVfx('overdrive_burst', target.x, target.y + target.height * 0.5, {
+        radius: 260,
+        color: '#ff944d',
+        secondaryColor: '#ffffff',
+        intensity: 1.5,
+        durationMs: 480,
+      });
+      ctx.events.emitVfx('hit_text', target.x, target.y - 34, {
+        text: '不屈复苏!',
+        color: '#ffd952',
+        intensity: 1.5,
+      });
+      ctx.events.emitAudio('overdrive_activate', { volume: 0.95, pitch: 1.1 });
+      ctx.requestCameraShake(14);
+      ctx.requestHitstop?.(70);
+      for (const foe of ctx.entities) {
+        if (!foe.alive || !isHostileTeam(target.team, foe.team)) continue;
+        if (Math.hypot(foe.x - target.x, foe.y - target.y) <= 260) {
+          applyDamageToEntity(ctx, foe, 80, target, {
+            armorBypass: 0.45,
+            knockX: (foe.x >= target.x ? 1 : -1) * 340,
+            knockY: -220,
+            stunMs: 520,
+          });
+        }
+      }
+      return { dealt: finalDamage, blocked: false, killed: false };
+    }
+
     target.alive = false;
     ctx.events.emitVfx('explosion', target.x, target.y + target.height * 0.5, {
       radius: 78,
@@ -347,16 +1149,76 @@ export function applyDamageToEntity(
       ctx.requestSlowMo?.(0.25, 420);
     }
 
+    // Elite affix: volatile explodes on death!
+    if (target.eliteKind === 'volatile') {
+      const ex = target.x;
+      const ey = target.y + target.height * 0.5;
+      ctx.events.emitVfx('explosion', ex, ey, {
+        radius: 132,
+        color: '#ff6424',
+        secondaryColor: '#ffe066',
+        intensity: 1.4,
+      });
+      ctx.events.emitVfx('shockwave', ex, ey, { radius: 136, color: '#ff7b29', durationMs: 300 });
+      for (const near of ctx.entities) {
+        if (!near.alive || near.id === target.id) continue;
+        if (Math.hypot(near.x - ex, near.y + near.height * 0.5 - ey) <= 132) {
+          applyDamageToEntity(ctx, near, 34, null, {
+            armorBypass: 0.2,
+            knockX: (near.x >= ex ? 1 : -1) * 220,
+            knockY: -160,
+          });
+        }
+      }
+    }
+
+    // Pyro synergy tier 2: killing a burning enemy detonates a scorch blast!
+    if (source && target.flags.burningTimerMs > 0 && getSynergyTier(source, 'pyro') >= 2) {
+      const bx = target.x;
+      const by = target.y + target.height * 0.5;
+      ctx.events.emitVfx('explosion', bx, by, { radius: 85, color: '#ff5f24', secondaryColor: '#ffe066', intensity: 1.15 });
+      for (const near of ctx.entities) {
+        if (!near.alive || !isHostileTeam(source.team, near.team)) continue;
+        if (Math.hypot(near.x - bx, near.y + near.height * 0.5 - by) <= 95) {
+          applyDamageToEntity(ctx, near, 42, source, { armorBypass: 0.25, knockY: -120 });
+        }
+      }
+    }
+
+    if (source && source.alive) {
+      // Kill healing: Siphon Core chip & Vampiric Armor mutator.
+      const vampPct =
+        countChipStacks(source, 'chip_vamp_core') * 0.12 +
+        (source.isPlayer && hasMutator(ctx, 'vampiric_armor') ? 0.18 : 0);
+      if (vampPct > 0 && source.hp < source.maxHp) {
+        const heal = Math.max(2, Math.round(source.maxHp * vampPct));
+        source.hp = Math.min(source.maxHp, source.hp + heal);
+        ctx.events.emitVfx('hit_text', source.x, source.y - 20, { text: `+${heal}`, color: '#6ef58f', intensity: 0.85 });
+      }
+      // Viper Lv.6: kill resets 50% dash & secondary cooldowns + speed burst.
+      if (source.blueprint.hullId === 'hull_viper' && hasPartMilestone(source.blueprint, 'hull', 2)) {
+        source.dashCooldownMs = Math.round(source.dashCooldownMs * 0.5);
+        source.meleeCooldownMs = Math.round(source.meleeCooldownMs * 0.5);
+        source.postMeleeBuffTimerMs = Math.max(source.postMeleeBuffTimerMs, 2200);
+        source.viperFirstStrikeReady = true;
+      }
+      addOverdriveGauge(ctx, source, target.eliteKind ? 18 : 10);
+    }
+
     if (source) {
       source.kills += 1;
       const comboBonus = source.isPlayer ? Math.min(200, source.comboCount * 15) : 0;
-      source.score += (target.team === 'enemy' ? 150 : 500) + comboBonus;
+      source.score += (target.team === 'enemy' ? (target.eliteKind ? 280 : 150) : 500) + comboBonus;
       if (source.isPlayer) {
         ctx.stats.score = Math.round(source.score);
       }
     }
     if (target.team === 'enemy') {
       ctx.stats.enemiesDestroyed += 1;
+      if (target.eliteKind) {
+        ctx.stats.elitesKilled = (ctx.stats.elitesKilled ?? 0) + 1;
+        ctx.onEliteKilled?.(target, source?.id ?? null);
+      }
     }
     ctx.onEntityKilled?.(target, source?.id ?? null);
     return { dealt: finalDamage, blocked: false, killed: true };
@@ -394,6 +1256,18 @@ export function applyDamageToBoss(
   ) {
     damage *= 1.15;
   }
+  if (source && getSynergyTier(source, 'siege') >= 2) {
+    damage *= 1.18;
+  }
+  if (boss.cryoSlowTimerMs && boss.cryoSlowTimerMs > 0) {
+    damage *= 1.15;
+  }
+  if (!isBurn && source && countChipStacks(source, 'chip_crit_executioner') > 0 && boss.hp < boss.maxHp * 0.4) {
+    damage *= 1.45;
+  }
+  if (hasMutator(ctx, 'glass_cannon')) {
+    damage *= 1.6;
+  }
 
   const finalDamage = Math.max(1, Math.round(damage));
   boss.hp = Math.max(0, boss.hp - finalDamage);
@@ -406,6 +1280,8 @@ export function applyDamageToBoss(
       source.comboCount += 1;
       source.comboTimerMs = COMBO_WINDOW_MS;
       ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+      updateComboRank(source, ctx.events);
+      addOverdriveGauge(ctx, source, clamp(finalDamage * 0.1, 1.2, 6));
       source.score += Math.round(finalDamage * (hitWeakPoint ? 1.5 : 0.6));
       ctx.stats.score = Math.round(source.score);
     }
@@ -502,7 +1378,9 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
     Math.abs(ent.vx) >= 210
       ? 1.35
       : 1;
-  const effDtMs = dtMs * speedloadBoost;
+  const voltRegenBoost = getSynergyTier(ent, 'volt') >= 1 ? 1.18 : 1;
+  const quickLoaderBoost = 1 + countChipStacks(ent, 'chip_quick_loader') * 0.22;
+  const effDtMs = dtMs * speedloadBoost * voltRegenBoost * quickLoaderBoost;
 
   if (mode === 'pvp') {
     // PVP: strictly zero reserve ammo, slow natural recharge only.
@@ -579,10 +1457,21 @@ export function tryFirePrimary(
     ent.postMeleeDamageReady = false;
   }
 
-  const rateMult = (ent.flags.rapidFireTimerMs > 0 ? RAPID_FIRE_MULT : 1) * (siegeMode ? 1.18 : 1);
+  const mayaOverdrive =
+    ent.overdriveActiveMs > 0 &&
+    getPilotOverdrive(ent.blueprint.pilotId).effectKey === 'rapid_barrage';
+  const rateMult =
+    (ent.flags.rapidFireTimerMs > 0 || mayaOverdrive ? RAPID_FIRE_MULT : 1) *
+    (siegeMode ? 1.18 : 1) *
+    (ent.eliteKind === 'berserk' ? 1.35 : 1) *
+    (hasMutator(ctx, 'turbo_reload') ? 1.3 : 1);
   ent.fireCooldownMs = 1000 / Math.max(0.25, ent.stats.fireRate * rateMult);
-  ent.ammo -= 1;
-  ent.ammoRegenDelayMs = AMMO_REGEN_DELAY_MS;
+  if (!mayaOverdrive) {
+    ent.ammo -= 1;
+  }
+  ent.ammoRegenDelayMs = hasMutator(ctx, 'turbo_reload')
+    ? Math.round(AMMO_REGEN_DELAY_MS * 0.5)
+    : AMMO_REGEN_DELAY_MS;
   const prevHeat = ent.weaponHeat;
   ent.weaponHeat = clamp(ent.weaponHeat + getWeaponHeatGain(primary.id), 0, 1);
 
@@ -633,12 +1522,22 @@ export function tryFirePrimary(
   }
 
   // Read upgraded burstCount & spreadDeg from stats (not static profile!).
-  const burstCount = ent.stats.burstCount;
+  const bonusSalvo = countChipStacks(ent, 'chip_twin_salvo');
+  const burstCount = ent.stats.burstCount + bonusSalvo;
   const spreadRad = ((ent.stats.spreadDeg * (siegeMode ? 0.5 : 1)) * Math.PI) / 180;
+  const siegeTier = getSynergyTier(ent, 'siege');
+  const siegeDmgMult = siegeTier >= 2 ? 1.22 : siegeTier === 1 ? 1.12 : 1;
+  const apChipMult = 1 + countChipStacks(ent, 'chip_ap_rounds') * 0.16;
+  const blastChipMult = 1 + countChipStacks(ent, 'chip_blast_charge') * 0.25;
+  const pyroBlastMult = getSynergyTier(ent, 'pyro') >= 2 ? 1.2 : 1;
+  const siegeBlastMult = siegeTier >= 1 ? 1.18 : 1;
   const dmgScale =
     (ent.enemyMeta?.damageScale ?? 1) *
     (hoverAirAim ? 1.15 : 1) *
-    (spikeFrenzyShot ? 1.25 : 1);
+    (spikeFrenzyShot ? 1.25 : 1) *
+    siegeDmgMult *
+    apChipMult *
+    (1 + countChipStacks(ent, 'chip_blast_charge') * 0.12);
 
   const primaryM1 = hasPartMilestone(ent.blueprint, 'primary', 1);
   const primaryM2 = hasPartMilestone(ent.blueprint, 'primary', 2);
@@ -648,15 +1547,45 @@ export function tryFirePrimary(
   const mortarConcuss = primary.id === 'primary_mortar' && primaryM2;
   const plasmaBounce = primary.id === 'primary_plasma' && primaryM1;
   const plasmaSingularity = primary.id === 'primary_plasma' && primaryM2;
+  const shotgunMagnum = primary.id === 'primary_shotgun' && primaryM1;
+  const shotgunDragon = primary.id === 'primary_shotgun' && primaryM2;
+  const missileSalvo = primary.id === 'primary_missile' && primaryM1;
+  const missileThermo = primary.id === 'primary_missile' && primaryM2;
+  const cryoStacks = countChipStacks(ent, 'chip_cryo_rounds');
+  const napalmStacks = countChipStacks(ent, 'chip_pyro_napalm');
+  const chainVoltStacks = countChipStacks(ent, 'chip_chain_volt');
+  const pyroTier1 = getSynergyTier(ent, 'pyro') >= 1;
+  const voltTier2 = getSynergyTier(ent, 'volt') >= 2;
+  const voltShieldMult = voltTier2 ? 1.35 : 1;
+  const blastRadiusScaled = ent.stats.blastRadius * blastChipMult * pyroBlastMult * siegeBlastMult;
 
-  for (let i = 0; i < burstCount; i++) {
-    const jitter = (ctx.rng() - 0.5) * 2 * spreadRad;
-    const shotAngle = angle + jitter;
+  const isShotgun = primary.id === 'primary_shotgun';
+  const isMissile = primary.id === 'primary_missile';
+  const totalShots = isShotgun && shotgunMagnum ? burstCount + 1 : burstCount;
+
+  for (let i = 0; i < totalShots; i++) {
+    const isSlug = isShotgun && shotgunMagnum && i === totalShots - 1;
+    const fanSpread = isShotgun
+      ? ((i - (burstCount - 1) / 2) / Math.max(1, burstCount - 1)) * spreadRad * 1.85 +
+        (ctx.rng() - 0.5) * spreadRad * 0.25
+      : isMissile
+        ? ((i - (totalShots - 1) / 2) * 0.19) + (ctx.rng() - 0.5) * 0.05
+        : (ctx.rng() - 0.5) * 2 * spreadRad;
+    const shotAngle = isSlug ? angle : angle + fanSpread;
     const baseSpeed = computedMortarSpeed ?? ent.stats.projectileSpeed;
-    const speed = baseSpeed * (burstCount > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
-    const offsetPerp = burstCount > 1 ? (i - (burstCount - 1) / 2) * 7 : 0;
+    const speed =
+      (isSlug ? baseSpeed * 1.15 : baseSpeed) *
+      (totalShots > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
+    const offsetPerp = totalShots > 1 ? (i - (totalShots - 1) / 2) * (isShotgun ? 3.5 : 7) : 0;
     const px = muzzleX - Math.sin(angle) * offsetPerp;
     const py = muzzleY + Math.cos(angle) * offsetPerp;
+    const burnFromMods =
+      (napalmStacks * 14 + (pyroTier1 ? 10 : 0) + (shotgunDragon || isSlug || missileThermo ? 16 : 0)) *
+      (pyroTier1 ? 1.35 : 1);
+    const chainDmg =
+      (primary.id === 'primary_railgun' && primaryM1 ? ent.stats.primaryDamage * dmgScale * 0.45 : 0) +
+      chainVoltStacks * 18 +
+      (voltTier2 ? 16 : 0);
 
     const proj: RuntimeProjectile = {
       id: ctx.nextProjectileId(),
@@ -664,75 +1593,140 @@ export function tryFirePrimary(
       sourceRefId: ent.id,
       team: ent.team,
       ownerTeam: ent.team,
-      kind: profile.projectileKind,
+      kind:
+        ent.archetype === 'cryo_bomber'
+          ? 'cryo_orb'
+          : isSlug
+            ? 'shell'
+            : profile.projectileKind,
       x: px,
       y: py,
       prevX: px,
       prevY: py,
-      vx: Math.cos(shotAngle) * speed,
-      vy: Math.sin(shotAngle) * speed,
-      radius: profile.projectileRadius + (howitzerThermo || plasmaSingularity ? 1.5 : 0),
+      vx: Math.cos(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
+      vy: Math.sin(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
+      radius:
+        ent.archetype === 'cryo_bomber'
+          ? 9
+          : isSlug
+            ? 7.5
+            : profile.projectileRadius + (howitzerThermo || plasmaSingularity || missileThermo ? 1.5 : 0),
       angle: shotAngle,
-      damage: ent.stats.primaryDamage * dmgScale * (overheatedShot ? 1.25 : 1),
-      blastRadius: ent.stats.blastRadius,
-      color: overheatedShot ? '#ff5733' : howitzerThermo ? '#ff6424' : profile.projectileColor,
+      damage: ent.stats.primaryDamage * dmgScale * (isSlug ? 2.1 : overheatedShot ? 1.25 : 1),
+      blastRadius:
+        ent.archetype === 'cryo_bomber'
+          ? 76
+          : isShotgun && !isSlug
+            ? (shotgunDragon ? 24 : 0)
+            : blastRadiusScaled,
+      color:
+        ent.archetype === 'cryo_bomber'
+          ? '#6be7ff'
+          : ent.archetype === 'sniper_mech'
+            ? '#ff4c5b'
+            : isSlug || shotgunDragon
+              ? '#ff5f24'
+              : overheatedShot
+                ? '#ff5733'
+                : howitzerThermo || missileThermo
+                  ? '#ff6424'
+                  : profile.projectileColor,
       ageMs: 0,
       maxLifeMs:
         profile.projectileKind === 'rail'
           ? 1400
-          : profile.projectileKind === 'mortar'
+          : profile.projectileKind === 'mortar' || ent.archetype === 'cryo_bomber'
             ? 4200
-            : profile.projectileKind === 'shell'
-              ? 2400
-              : 1800,
-      piercing: profile.piercing,
-      gravityScale: profile.gravityScale,
+            : isMissile
+              ? 2900
+              : isShotgun && !isSlug
+                ? 560
+                : profile.projectileKind === 'shell'
+                  ? 2400
+                  : 1800,
+      piercing: profile.piercing || ent.archetype === 'sniper_mech',
+      gravityScale: ent.archetype === 'cryo_bomber' ? 0.72 : profile.gravityScale,
       trail: [{ x: px, y: py }],
       hitIds: new Set<string>(),
-      armorBypass: railSuperEmp
-        ? 0.75
-        : overheatedShot
-          ? 0.45
-          : profile.projectileKind === 'rail'
-            ? 0.55
-            : mortarConcuss
-              ? 0.4
-              : primary.id === 'primary_howitzer'
-                ? 0.15
-                : profile.projectileKind === 'plasma'
-                  ? 0.2
-                  : 0,
+      armorBypass:
+        ent.archetype === 'sniper_mech'
+          ? 0.65
+          : railSuperEmp
+            ? 0.75
+            : missileThermo || overheatedShot
+              ? 0.45
+              : profile.projectileKind === 'rail'
+                ? 0.55
+                : mortarConcuss
+                  ? 0.4
+                  : primary.id === 'primary_howitzer' || isSlug
+                    ? 0.18
+                    : profile.projectileKind === 'plasma'
+                      ? 0.2
+                      : 0,
       knockback:
-        profile.projectileKind === 'shell'
-          ? 220
-          : profile.projectileKind === 'mortar'
-            ? 175
-            : 85,
+        isShotgun
+          ? shotgunDragon ? 140 : shotgunMagnum ? 105 : 75
+          : profile.projectileKind === 'shell' || isMissile
+            ? 220
+            : profile.projectileKind === 'mortar'
+              ? 175
+              : 85,
       pullForce: 0,
-      empShieldDrainMs: railSuperEmp
-        ? 720
-        : plasmaSingularity
-          ? 420
-          : howitzerThermo
-            ? 260
-            : profile.projectileKind === 'rail'
-              ? 380
-              : profile.projectileKind === 'plasma'
-                ? 260
-                : 0,
-      ...(overheatedShot ? { burnDps: 12 } : {}),
+      empShieldDrainMs: Math.round(
+        (railSuperEmp
+          ? 720
+          : missileThermo
+            ? 480
+            : plasmaSingularity
+              ? 420
+              : shotgunDragon
+                ? 220
+                : howitzerThermo
+                  ? 260
+                  : profile.projectileKind === 'rail'
+                    ? 380
+                    : profile.projectileKind === 'plasma'
+                      ? 260
+                      : 0) * voltShieldMult,
+      ),
+      ...(overheatedShot || isSlug || shotgunDragon || napalmStacks > 0 || pyroTier1
+        ? { burnDps: Math.max(12, burnFromMods), igniteOnBlast: true, blastBurnDps: Math.max(12, burnFromMods) }
+        : {}),
       ...(primary.id === 'primary_howitzer' && primaryM1 ? { splitKind: 'howitzer_frag' as const } : {}),
       ...(primary.id === 'primary_mortar' && primaryM1 ? { splitKind: 'mortar_cluster' as const } : {}),
-      ...(howitzerThermo ? { igniteOnBlast: true, blastBurnDps: 18 } : {}),
+      ...(howitzerThermo || missileThermo ? { igniteOnBlast: true, blastBurnDps: Math.max(18, burnFromMods) } : {}),
       ...(mortarConcuss ? { concussionStunMs: 420 } : railSuperEmp ? { concussionStunMs: 220 } : {}),
-      ...(primary.id === 'primary_railgun' && primaryM1
-        ? { chainLightningDamage: ent.stats.primaryDamage * dmgScale * 0.45 }
-        : {}),
+      ...(chainDmg > 0 ? { chainLightningDamage: chainDmg } : {}),
       ...(plasmaBounce ? { bouncesLeft: 1 } : {}),
       ...(plasmaSingularity ? { singularityRadius: 150 } : {}),
       ...(overheatedShot ? { overheatedShot: true } : {}),
+      ...(isMissile ? { homingStrength: missileSalvo ? 4.8 : 3.2 } : {}),
+      ...(shotgunDragon ? { isDragonBreath: true, empShieldBreak: true } : {}),
+      ...(missileThermo ? { armorShred: true } : {}),
+      ...(cryoStacks > 0 || ent.archetype === 'cryo_bomber' ? { cryoSlowMs: ent.archetype === 'cryo_bomber' ? 2200 : 1600 } : {}),
     };
     ctx.projectiles.push(proj);
+  }
+
+  if (ent.archetype === 'sniper_mech') {
+    ctx.events.emitVfx('sniper_line', muzzleX, muzzleY, {
+      dx: Math.cos(angle) * 760,
+      dy: Math.sin(angle) * 760,
+      color: '#ff4c5b',
+      intensity: 1.3,
+      durationMs: 180,
+    });
+  }
+
+  if (isShotgun && shotgunDragon) {
+    ctx.events.emitVfx('shockwave', muzzleX, muzzleY, {
+      angle,
+      radius: 72,
+      color: '#ff9d2e',
+      intensity: 1,
+      durationMs: 200,
+    });
   }
 
   applyRecoil(ent, angle, ent.stats.recoil);
@@ -775,13 +1769,27 @@ export function tryTriggerSecondary(
   const secRange = ent.stats.meleeRange;
   const secM1 = hasPartMilestone(ent.blueprint, 'secondary', 1);
   const secM2 = hasPartMilestone(ent.blueprint, 'secondary', 2);
-  const dmgScale = ent.enemyMeta?.damageScale ?? 1;
   const allowOblique = profile.meleeKind === 'flamer' || profile.meleeKind === 'hook';
   const resolvedAim = resolveSecondaryAimAngle(ent, input, allowOblique);
+  const rinOverdrive =
+    ent.overdriveActiveMs > 0 &&
+    getPilotOverdrive(ent.blueprint.pilotId).effectKey === 'phantom_blade';
+  const shredTier = getSynergyTier(ent, 'shred');
+  const serratedStacks = countChipStacks(ent, 'chip_serrated_edge');
+  const meleeCdScale =
+    (rinOverdrive ? 0.5 : 1) *
+    (shredTier >= 1 ? 0.85 : 1) *
+    Math.max(0.45, 1 - serratedStacks * 0.15);
+  const meleeDmgScale =
+    (ent.enemyMeta?.damageScale ?? 1) *
+    (rinOverdrive ? 1.4 : 1) *
+    (shredTier >= 1 ? 1.2 : 1) *
+    (1 + serratedStacks * 0.24);
+  const dmgScale = meleeDmgScale;
 
   ent.facing = resolvedAim.facing;
   ent.aimAngle = Number.isFinite(input.aimAngle) ? input.aimAngle : resolvedAim.angle;
-  ent.meleeCooldownMs = ent.stats.meleeCooldownMs;
+  ent.meleeCooldownMs = Math.round(ent.stats.meleeCooldownMs * meleeCdScale);
   ent.meleeTimerMs = profile.durationMs;
   ent.flags.meleeActive = true;
   ent.meleeHitIds.clear();
@@ -1002,6 +2010,150 @@ export function tryTriggerSecondary(
       ctx.projectiles.push(hookProj);
       break;
     }
+
+    case 'emp': {
+      const empRadius = secRange * (secM2 ? 1.45 : 1);
+      const cx = ent.x;
+      const cy = ent.y + ent.height * 0.5;
+      ctx.events.emitAudio('melee_emp', { volume: 0.85, pitch: secM2 ? 0.88 : 1 });
+      ctx.events.emitVfx('emp_ring', cx, cy, {
+        radius: empRadius,
+        color: secM2 ? '#a8f8ff' : profile.effectColor,
+        secondaryColor: '#ffffff',
+        intensity: secM2 ? 1.4 : 1.15,
+        durationMs: 320,
+      });
+      ctx.requestCameraShake(secM2 ? 8 : 5.5);
+
+      // Lv.3+: erase hostile projectiles inside the EMP blast ring!
+      if (secM1) {
+        for (let pi = ctx.projectiles.length - 1; pi >= 0; pi--) {
+          const p = ctx.projectiles[pi]!;
+          if (!isHostileTeam(ent.team, p.team)) continue;
+          if (p.kind === 'orbital_beam' || p.kind === 'hook') continue;
+          if (Math.hypot(p.x - cx, p.y - cy) <= empRadius) {
+            ctx.events.emitVfx('spark', p.x, p.y, { radius: 14, color: '#66f0ff', intensity: 0.9 });
+            ctx.projectiles.splice(pi, 1);
+          }
+        }
+      }
+
+      const hitIdsForChain: RuntimeEntity[] = [];
+      for (const target of ctx.entities) {
+        if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+        const tDist = Math.hypot(target.x - cx, target.y + target.height * 0.5 - cy);
+        if (tDist > empRadius + Math.max(target.width, target.height) * 0.38) continue;
+
+        let brokeShield = false;
+        if (target.flags.shielding) {
+          brokeShield = drainShieldTimer(ctx, target, secM2 ? 1800 : 800, 'EMP BREAK!');
+          if (brokeShield && secM2) {
+            addOverdriveGauge(ctx, ent, 22);
+          }
+        }
+        const res = applyDamageToEntity(ctx, target, ent.stats.meleeDamage * dmgScale, ent, {
+          armorBypass: secM2 ? 0.55 : 0.35,
+          knockX: (target.x >= cx ? 1 : -1) * ent.stats.knockback * 0.85,
+          knockY: -130,
+          stunMs: secM1 ? 950 : 520,
+          textLabel: brokeShield ? '破盾!' : undefined,
+        });
+        if (!res.blocked && target.alive) {
+          hitIdsForChain.push(target);
+        }
+      }
+
+      // Lv.6 blackout: chain lightning across EMP targets.
+      if (secM2 && hitIdsForChain.length > 0) {
+        for (const t of hitIdsForChain) {
+          triggerChainLightning(ctx, ent, ent.team, t.x, t.y + t.height * 0.45, t.id, 18 * dmgScale);
+        }
+      }
+
+      if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+        const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
+        if (circleIntersectsRect(cx, cy, empRadius, bRect)) {
+          applyDamageToBoss(
+            ctx,
+            ctx.boss,
+            ent.stats.meleeDamage * 1.15 * dmgScale,
+            ent,
+            clamp(cx, bRect.left, bRect.right),
+            clamp(cy, bRect.top, bRect.bottom),
+            0.4,
+          );
+        }
+      }
+
+      damageWorldObjectsInRect(
+        ctx,
+        { left: cx - empRadius, right: cx + empRadius, top: cy - empRadius, bottom: cy + empRadius },
+        ent.stats.meleeDamage * 0.9 * dmgScale,
+        new Set<string>(),
+        ent,
+        ent.team,
+      );
+      break;
+    }
+
+    case 'turret': {
+      if (!ctx.deployables) {
+        ctx.deployables = [];
+      }
+      const maxTurrets = secM1 ? 2 : 1;
+      const owned = ctx.deployables.filter((d) => d.ownerId === ent.id && d.alive);
+      if (owned.length >= maxTurrets) {
+        const oldest = owned[0]!;
+        oldest.alive = false;
+        detonateDeployableIfTier2(ctx, oldest);
+        const idx = ctx.deployables.indexOf(oldest);
+        if (idx >= 0) ctx.deployables.splice(idx, 1);
+      }
+
+      const deployX = clamp(
+        ent.x + ent.facing * 52,
+        ctx.bounds.wallInset + 22,
+        ctx.bounds.worldWidth - ctx.bounds.wallInset - 22,
+      );
+      const deployY = clamp(ent.y + ent.height - TURRET_HEIGHT, 60, ctx.bounds.groundY - TURRET_HEIGHT);
+      const maxHp = Math.round(110 * (secM1 ? 1.4 : 1));
+      const newTurret: RuntimeDeployable = {
+        id: ctx.nextDeployableId ? ctx.nextDeployableId() : `turret_${fallbackDeployableSeq++}`,
+        ownerId: ent.id,
+        team: ent.team,
+        kind: 'turret',
+        x: deployX,
+        y: deployY,
+        width: TURRET_WIDTH,
+        height: TURRET_HEIGHT,
+        hp: maxHp,
+        maxHp,
+        aimAngle: ent.facing === 1 ? 0 : Math.PI,
+        muzzleFlash: 0,
+        lifeRatio: 1,
+        alive: true,
+        levelTier: secM2 ? 2 : secM1 ? 1 : 0,
+        ageMs: 0,
+        maxLifeMs: ctx.mode === 'pvp' ? TURRET_LIFE_PVP_MS : TURRET_LIFE_PVE_MS,
+        fireCooldownMs: 220,
+        missileCooldownMs: 1400,
+        vy: -120,
+        grounded: false,
+        hitFlash: 0,
+        damage: ent.stats.meleeDamage * dmgScale,
+        range: Math.max(260, secRange),
+        detonated: false,
+        ownerIsPlayer: ent.isPlayer,
+      };
+      ctx.deployables.push(newTurret);
+      ctx.events.emitAudio('turret_deploy', { volume: 0.72 });
+      ctx.events.emitVfx('spark', deployX, deployY + TURRET_HEIGHT * 0.5, {
+        radius: 26,
+        color: '#7be3f6',
+        intensity: 1,
+      });
+      break;
+    }
   }
 
   return true;
@@ -1172,6 +2324,9 @@ function executeSingleMeleeArc(
       stunMs: opts.stunMs,
       flip: opts.flip,
     });
+    if (res.dealt > 0 && getSynergyTier(ent, 'shred') >= 2 && ent.alive && ent.hp < ent.maxHp) {
+      ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(res.dealt * 0.08)));
+    }
     if (opts.drillBlast && !res.blocked) {
       triggerDrillShatterBlast(ctx, ent, target.x, target.y + target.height * 0.5, damage * 0.7);
     }
@@ -1572,6 +2727,10 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
             knockY: -25,
             armorBypass: 0.1,
           });
+          // Shred synergy tier 2: 8% melee lifesteal.
+          if (hitRes.dealt > 0 && getSynergyTier(ent, 'shred') >= 2 && ent.alive && ent.hp < ent.maxHp) {
+            ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(hitRes.dealt * 0.08)));
+          }
           // Chainsaw Lv.3: lifesteal up to 6 HP per tick (capped per cast to stay balanced).
           if (secM1 && hitRes.dealt > 0 && ent.sawVampHealedThisCast < 18 && ent.hp < ent.maxHp) {
             const heal = Math.min(6, Math.max(1, Math.round(hitRes.dealt * 0.14)), 18 - ent.sawVampHealedThisCast);
@@ -1650,11 +2809,14 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
           if (target.flags.shielding) {
             drainShieldTimer(ctx, target, secM2 ? 1400 : 240, 'BREAK!');
           }
-          applyDamageToEntity(ctx, target, drillTickDmg, ent, {
+          const drillRes = applyDamageToEntity(ctx, target, drillTickDmg, ent, {
             knockX: ent.facing * 70,
             knockY: -35,
             armorBypass: secM2 ? 0.75 : 0.45,
           });
+          if (drillRes.dealt > 0 && getSynergyTier(ent, 'shred') >= 2 && ent.alive && ent.hp < ent.maxHp) {
+            ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(drillRes.dealt * 0.08)));
+          }
           ctx.events.emitVfx('spark', (ent.x + target.x) * 0.5, target.y + target.height * 0.45, {
             radius: 18,
             color: secM2 ? '#6be7ff' : '#f2e8cf',
@@ -2277,6 +3439,17 @@ function triggerBlast(
               : -120 * falloff,
         stunMs: proj.concussionStunMs,
       });
+      if (proj.cryoSlowMs && proj.cryoSlowMs > 0 && !target.flags.shielding) {
+        target.cryoSlowTimerMs = Math.max(target.cryoSlowTimerMs, proj.cryoSlowMs);
+        target.flags.chilled = true;
+        ctx.events.emitVfx('cryo_burst', target.x, target.y + target.height * 0.4, {
+          radius: 36,
+          color: '#6be7ff',
+          intensity: 0.75,
+          durationMs: 220,
+        });
+        ctx.events.emitAudio('cryo_hit', { volume: 0.55 });
+      }
       if (proj.igniteOnBlast && !target.flags.shielding) {
         target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 2200);
         target.burnDpsActive = Math.max(target.burnDpsActive, proj.blastBurnDps ?? 18);
@@ -2352,12 +3525,53 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     const stepIdx = ctx.projectiles.indexOf(proj);
     if (stepIdx < 0) continue;
     if (proj.ageMs >= proj.maxLifeMs) {
-      if (proj.kind === 'mortar' || proj.kind === 'shell' || proj.kind === 'boss_missile') {
+      if (
+        proj.kind === 'mortar' ||
+        proj.kind === 'shell' ||
+        proj.kind === 'boss_missile' ||
+        proj.kind === 'missile' ||
+        proj.kind === 'cryo_orb'
+      ) {
         triggerBlast(ctx, proj, proj.x, proj.y);
       }
       const removeIdx = ctx.projectiles.indexOf(proj);
       if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
+    }
+
+    // Smooth homing missile steering toward closest living hostile entity or Boss.
+    if (proj.homingStrength && proj.homingStrength > 0 && proj.ageMs >= 90) {
+      let tx: number | null = null;
+      let ty = 0;
+      let bestDist = 660;
+      for (const cand of ctx.entities) {
+        if (!cand.alive || !isHostileTeam(proj.team, cand.team)) continue;
+        const d = Math.hypot(cand.x - proj.x, cand.y + cand.height * 0.45 - proj.y);
+        if (d < bestDist) {
+          bestDist = d;
+          tx = cand.x;
+          ty = cand.y + cand.height * 0.45;
+        }
+      }
+      if (tx === null && ctx.boss && ctx.boss.alive && isHostileTeam(proj.team, 'boss')) {
+        const d = Math.hypot(ctx.boss.x - proj.x, ctx.boss.y + ctx.boss.height * 0.45 - proj.y);
+        if (d < 780) {
+          tx = ctx.boss.x;
+          ty = ctx.boss.y + ctx.boss.height * 0.45;
+        }
+      }
+      if (tx !== null) {
+        const curSpeed = Math.max(380, Math.hypot(proj.vx, proj.vy));
+        const curAngle = Math.atan2(proj.vy, proj.vx);
+        const targetAngle = Math.atan2(ty - proj.y, tx - proj.x);
+        let diff = targetAngle - curAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = proj.homingStrength * dtSec;
+        const nextAngle = curAngle + clamp(diff, -maxTurn, maxTurn);
+        proj.vx = Math.cos(nextAngle) * curSpeed;
+        proj.vy = Math.sin(nextAngle) * curSpeed;
+      }
     }
 
     const prevVy = proj.vy;
@@ -2482,6 +3696,29 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           if (proj.blastRadius >= 40) {
             triggerBlast(ctx, proj, proj.x, proj.y);
           }
+          if (!proj.piercing) {
+            shouldRemove = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Hostile projectile hit check against deployed turrets.
+    if (!shouldRemove && ctx.deployables && ctx.deployables.length > 0 && proj.kind !== 'hook') {
+      for (const dep of ctx.deployables) {
+        if (!dep.alive || !isHostileTeam(proj.team, dep.team)) continue;
+        if (proj.hitIds.has(dep.id)) continue;
+        const dRect = getCenteredRect(dep.x, dep.y, dep.width, dep.height);
+        if (projectileHitsRect(proj, dRect, useSweep) !== null) {
+          proj.hitIds.add(dep.id);
+          dep.hp = Math.max(0, dep.hp - proj.damage);
+          dep.hitFlash = 1;
+          ctx.events.emitVfx('spark', dep.x, dep.y + dep.height * 0.4, {
+            radius: 14,
+            color: '#7be3f6',
+            intensity: 0.75,
+          });
           if (!proj.piercing) {
             shouldRemove = true;
             break;
@@ -2745,17 +3982,34 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         }
 
         const dir = proj.vx >= 0 ? 1 : -1;
+        const closeShotgunBonus =
+          proj.kind === 'pellet' && proj.empShieldBreak && proj.ageMs <= 250;
         const directDmgMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
         applyDamageToEntity(ctx, target, proj.damage * directDmgMult, source, {
           armorBypass: proj.armorBypass,
-          knockX: dir * proj.knockback,
+          knockX: dir * proj.knockback * (closeShotgunBonus ? 1.45 : 1),
           knockY: proj.kind === 'mortar' ? -220 : proj.kind === 'shell' ? -110 : -45,
           stunMs: proj.concussionStunMs,
         });
 
-        // Twin MG Lv.6 overheated AP rounds & Howitzer Lv.6 thermobaric shells ignite direct hits.
-        if (proj.overheatedShot && proj.burnDps && !target.flags.shielding) {
-          target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 1200);
+        // Cryo orb / cryo chip slow application.
+        if ((proj.cryoSlowMs && proj.cryoSlowMs > 0) || proj.kind === 'cryo_orb') {
+          if (!target.flags.shielding) {
+            target.cryoSlowTimerMs = Math.max(target.cryoSlowTimerMs, proj.cryoSlowMs ?? CRYO_SLOW_DURATION_MS);
+            target.flags.chilled = true;
+            ctx.events.emitVfx('cryo_burst', hitX, hitY, {
+              radius: 34,
+              color: '#6be7ff',
+              intensity: 0.72,
+              durationMs: 220,
+            });
+            ctx.events.emitAudio('cryo_hit', { volume: 0.48 });
+          }
+        }
+
+        // Twin MG Lv.6 overheated AP rounds, Shotgun Dragon Breath & Howitzer Lv.6 ignite direct hits.
+        if ((proj.overheatedShot || proj.isDragonBreath) && proj.burnDps && !target.flags.shielding) {
+          target.flags.burningTimerMs = Math.max(target.flags.burningTimerMs, 1500);
           target.burnDpsActive = Math.max(target.burnDpsActive, proj.burnDps);
           target.burnSourceId = proj.ownerId;
           target.burnSourceTeam = proj.team;
@@ -2883,7 +4137,10 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           proj.hitIds.add(ctx.boss.id);
           const bossDirectMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
           applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult, source, hitX, hitY, proj.armorBypass);
-          if (proj.overheatedShot && proj.burnDps) {
+          if ((proj.cryoSlowMs && proj.cryoSlowMs > 0) || proj.kind === 'cryo_orb') {
+            ctx.boss.cryoSlowTimerMs = Math.max(ctx.boss.cryoSlowTimerMs ?? 0, proj.cryoSlowMs ?? CRYO_SLOW_DURATION_MS);
+          }
+          if ((proj.overheatedShot || proj.isDragonBreath) && proj.burnDps) {
             ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 1200);
             ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.burnDps);
             ctx.boss.burnSourceId = proj.ownerId;
@@ -3037,15 +4294,19 @@ export function triggerHardLandingShock(
   const isQuadSlam =
     ent.blueprint.chassisId === 'chassis_quad_leg' &&
     hasPartMilestone(ent.blueprint, 'chassis', 1);
-  if (!isSawSlam && !isQuadSlam) return;
+  const isOmniSlam =
+    ent.blueprint.chassisId === 'chassis_omni_wheel' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1);
+  if (!isSawSlam && !isQuadSlam && !isOmniSlam) return;
 
   ent.sawSlamCooldownMs = 1500;
-  const radius = isQuadSlam ? 145 : 130;
-  const dmg = isQuadSlam ? 22 : 24;
+  ent.omniSlamCooldownMs = 1500;
+  const radius = isOmniSlam ? 175 : isQuadSlam ? 145 : 130;
+  const dmg = isOmniSlam ? 28 : isQuadSlam ? 22 : 24;
   const bypass = isQuadSlam ? 0.25 : 0.35;
-  const knockY = isQuadSlam ? -340 : -220;
-  const stunMs = isQuadSlam ? 280 : 0;
-  const color = isQuadSlam ? '#ffe066' : '#ffd452';
+  const knockY = isOmniSlam ? -360 : isQuadSlam ? -340 : -220;
+  const stunMs = isOmniSlam ? 340 : isQuadSlam ? 280 : 0;
+  const color = isOmniSlam ? '#66f0ff' : isQuadSlam ? '#ffe066' : '#ffd452';
   const groundY = ent.y + ent.height;
 
   ctx.events.emitVfx('shockwave', ent.x, groundY, {

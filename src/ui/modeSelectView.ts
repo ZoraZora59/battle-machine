@@ -92,6 +92,9 @@ function getStageFeatureTag(stage: PveStageDef): string {
     jumpPad: 0,
     bunker: 0,
     scaffold: 0,
+    iceDeck: 0,
+    cryoVent: 0,
+    updraft: 0,
   };
 
   for (const zone of stage.zones) {
@@ -100,11 +103,16 @@ function getStageFeatureTag(stage: PveStageDef): string {
       if (p.kind === 'conveyor' || (p.conveyorSpeed !== undefined && p.conveyorSpeed !== 0)) {
         counts.conveyor += 1;
       }
+      if (p.kind === 'ice_deck' || (p.friction !== undefined && p.friction < 1)) counts.iceDeck += 1;
       if (p.motion?.axis === 'x') counts.elevX += 1;
       if (p.motion?.axis === 'y') counts.elevY += 1;
       if (p.kind === 'scaffold') counts.scaffold += 1;
     }
     counts.jumpPad += zone.jumpPads?.length ?? 0;
+    for (const hz of zone.hazards) {
+      if (hz.kind === 'cryo_vent') counts.cryoVent += 1;
+      if (hz.kind === 'updraft_vent') counts.updraft += 1;
+    }
     for (const prop of zone.props ?? []) {
       if (prop.kind === 'bunker_mg' || prop.kind === 'bunker_mortar') counts.bunker += 1;
     }
@@ -115,6 +123,9 @@ function getStageFeatureTag(stage: PveStageDef): string {
     if (ok && picked.length < 2 && !picked.includes(label)) picked.push(label);
   };
 
+  if (counts.iceDeck > 0) pick(true, '冰面');
+  if (counts.updraft > 0) pick(true, '气流');
+  if (counts.cryoVent > 0) pick(true, '极寒');
   if (counts.ramp >= 2) pick(true, '斜坡');
   if (counts.conveyor >= 2) pick(true, '传送带');
   if (counts.elevX >= 2) pick(true, '吊桥');
@@ -198,6 +209,19 @@ function renderArenaMiniMap(arena: PvpArenaDef): string {
         );
       }
 
+      if (p.kind === 'ice_deck' || (p.friction !== undefined && p.friction < 1)) {
+        const glints: string[] = [];
+        for (let gx = x1 + 6; gx < x2 - 4; gx += 12) {
+          glints.push(
+            `<line x1="${gx}" y1="${y1 - 2}" x2="${gx + 4}" y2="${y1 + 2}" stroke="#e8fbff" stroke-width="1.1" opacity="0.9"/>`,
+          );
+        }
+        return (
+          `<rect x="${x1}" y="${y1 - 2.5}" width="${pw}" height="5" rx="1.5" fill="#46b6d6" stroke="#c8f8ff" stroke-width="1"/>` +
+          glints.join('')
+        );
+      }
+
       if (p.kind === 'grate') {
         return `<rect x="${x1}" y="${y1 - 2}" width="${pw}" height="4" rx="1" fill="${arena.accentColor}" stroke="#0f0b08" stroke-width="1" stroke-dasharray="4 1.2" opacity="0.92"/>`;
       }
@@ -210,8 +234,22 @@ function renderArenaMiniMap(arena: PvpArenaDef): string {
     .map((hz) => {
       const x = Math.round(hz.x * scaleX);
       const hw = Math.max(7, Math.round(hz.width * scaleX));
+      const cx = x + hw / 2;
       if (hz.kind === 'steam_jet') {
         return `<rect x="${x}" y="${groundSvgY - 14}" width="${hw}" height="14" fill="#dceef5" opacity="0.5" stroke="#a6c4d1" stroke-width="0.7" stroke-dasharray="2 1.5"/>`;
+      }
+      if (hz.kind === 'updraft_vent') {
+        return (
+          `<rect x="${x}" y="${groundSvgY - 26}" width="${hw}" height="26" fill="rgba(126,238,255,0.2)" stroke="#7eeeff" stroke-width="0.8" stroke-dasharray="2 2"/>` +
+          `<polyline points="${cx - 3},${groundSvgY - 8} ${cx},${groundSvgY - 12} ${cx + 3},${groundSvgY - 8}" fill="none" stroke="#b8fbff" stroke-width="1.3"/>` +
+          `<polyline points="${cx - 3},${groundSvgY - 16} ${cx},${groundSvgY - 20} ${cx + 3},${groundSvgY - 16}" fill="none" stroke="#b8fbff" stroke-width="1.3"/>`
+        );
+      }
+      if (hz.kind === 'cryo_vent') {
+        return (
+          `<rect x="${x}" y="${groundSvgY - 12}" width="${hw}" height="12" fill="rgba(126,230,255,0.45)" stroke="#d9faff" stroke-width="0.8"/>` +
+          `<polygon points="${cx},${groundSvgY - 17} ${cx - 3},${groundSvgY - 11} ${cx + 3},${groundSvgY - 11}" fill="#9ceeff" stroke="#0f0b08" stroke-width="0.6"/>`
+        );
       }
       const color =
         hz.kind === 'saw_pit' ? '#ff5745' : hz.kind === 'lava_vent' ? '#ff7a29' : '#c8f6ff';
@@ -406,7 +444,7 @@ export class ModeSelectView {
 
       <main class="select-layout">
         <div class="select-top-row" data-top-row></div>
-        <section class="cards-row" data-cards aria-label="${isPve ? '关卡选择' : '擂台选择'}"></section>
+        <section class="cards-row cards-row--5" data-cards aria-label="${isPve ? '关卡选择' : '擂台选择'}"></section>
         <section class="steel-panel deploy-bar" data-deploy-bar aria-label="出战配置"></section>
       </main>
     `;

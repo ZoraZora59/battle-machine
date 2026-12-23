@@ -6,12 +6,13 @@ import {
   createNeutralInput,
   getPveStage,
   rollSecretDoorSpawn,
+  type PveStageId,
 } from '@shared/index';
 import { FIXED_DT_MS, createGameSession } from '@engine/gameLoop';
 import { getEffectiveAmmoRegenMs } from '@engine/weapons';
 import { createRuntimeEntity } from '@engine/runtime';
 
-function findSeedWithDoorInZone(stageId: 'ruins' | 'foundry' | 'fortress', targetZone: number): number {
+function findSeedWithDoorInZone(stageId: PveStageId, targetZone: number): number {
   for (let seed = 1; seed <= 100; seed++) {
     const s = createGameSession();
     const snap = s.start({
@@ -515,11 +516,13 @@ describe('PVE side-scrolling campaign', () => {
     expect(normalS.getSnapshot().boss!.hp).toBeLessThan(hpBeforeFight);
   });
 
-  it('initializes all 3 PVE stages and their unique multi-phase bosses cleanly', () => {
-    const cases: Array<{ stageId: 'ruins' | 'foundry' | 'fortress'; bossId: string }> = [
-      { stageId: 'ruins', bossId: 'iron_jaw' },
-      { stageId: 'foundry', bossId: 'furnace_arbiter' },
-      { stageId: 'fortress', bossId: 'dome_overlord' },
+  it('initializes all 5 PVE stages and their unique multi-phase bosses cleanly', () => {
+    const cases: Array<{ stageId: PveStageId; bossId: string; totalPhases: number }> = [
+      { stageId: 'ruins', bossId: 'iron_jaw', totalPhases: 3 },
+      { stageId: 'foundry', bossId: 'furnace_arbiter', totalPhases: 3 },
+      { stageId: 'fortress', bossId: 'dome_overlord', totalPhases: 3 },
+      { stageId: 'glacier', bossId: 'frost_colossus', totalPhases: 3 },
+      { stageId: 'orbital', bossId: 'omega_titan', totalPhases: 4 },
     ];
     for (const c of cases) {
       const s = createGameSession();
@@ -534,7 +537,7 @@ describe('PVE side-scrolling campaign', () => {
       const snap = s.getSnapshot();
       expect(snap.isBossZone).toBe(true);
       expect(snap.boss?.id).toBe(c.bossId);
-      expect(snap.boss?.totalPhases).toBe(3);
+      expect(snap.boss?.totalPhases).toBe(c.totalPhases);
       stepFrames(s, 180, { ...createNeutralInput(), right: true, firePrimary: true });
       expect(Number.isFinite(s.getSnapshot().boss!.x)).toBe(true);
     }
@@ -646,5 +649,348 @@ describe('PVE side-scrolling campaign', () => {
     // Let player fall back to ground and confirm cameraY recovers toward 0.
     const backSnap = stepFrames(camS, 140, createNeutralInput());
     expect(backSnap.cameraY).toBeCloseTo(0, 0);
+  });
+
+  it('simulates Glacier ice low-friction, cryo_vent chill, and 3-phase Frost Colossus boss battle', () => {
+    const s = createGameSession();
+    const bp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      hullId: 'hull_titan' as const,
+      chassisId: 'chassis_quad_leg' as const,
+      primaryId: 'primary_railgun' as const,
+      upgrades: { hull: 4, chassis: 3, primary: 6, secondary: 0 },
+    };
+    const start = s.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'glacier',
+      seed: 1,
+    });
+    expect(start.platforms.some((p) => p.kind === 'ice_deck' && (p.friction ?? 1) < 0.5)).toBe(true);
+    expect(start.hazards.some((h) => h.kind === 'cryo_vent')).toBe(true);
+
+    // Climb onto glacier_z0_ice_1 (x=180..560, y=492) and verify low-friction glide when releasing input.
+    stepFrames(s, 22, { ...createNeutralInput(), right: true, jump: true });
+    stepFrames(s, 36, { ...createNeutralInput(), right: true });
+    let onIce = s.getSnapshot().entities[0]!;
+    if (onIce.y + onIce.height > 520) {
+      stepFrames(s, 16, { ...createNeutralInput(), jump: true });
+      stepFrames(s, 30, { ...createNeutralInput(), right: true });
+      onIce = s.getSnapshot().entities[0]!;
+    }
+    expect(onIce.y + onIce.height).toBeLessThan(520);
+    const vxAtRelease = onIce.vx;
+    expect(vxAtRelease).toBeGreaterThan(150);
+    stepFrames(s, 15, createNeutralInput());
+    const vxAfterIceCoast = s.getSnapshot().entities[0]!.vx;
+    // On normal ground (decel ~1900px/s^2), 0.25s completely zeroes velocity; on ice_deck, vehicle still glides!
+    expect(vxAfterIceCoast).toBeGreaterThan(40);
+
+    // Stand over glacier_cryo_z0_1 (x=560..710) until cryo_vent activates and chills player.
+    const cryoVent = start.hazards.find((h) => h.kind === 'cryo_vent')!;
+    const ventCenter = cryoVent.x + cryoVent.width * 0.5;
+    let sawChilled = false;
+    for (let i = 0; i < 360; i++) {
+      const snap = s.getSnapshot();
+      const p1 = snap.entities[0]!;
+      if (p1.flags.chilled && (p1.cryoSlowTimerMs ?? 0) > 0) {
+        sawChilled = true;
+        break;
+      }
+      const onPlatAbove = p1.y + p1.height < snap.groundY - 20;
+      s.step(FIXED_DT_MS, {
+        ...createNeutralInput(),
+        right: p1.x < ventCenter - 12,
+        left: p1.x > ventCenter + 12,
+        down: onPlatAbove,
+        jump: onPlatAbove && p1.flags.grounded && i % 6 === 0,
+      });
+    }
+    expect(sawChilled).toBe(true);
+
+    // Jump into Frost Colossus boss fight and clear all 3 phases.
+    const bossSeed = findSeedWithDoorInZone('glacier', 0);
+    const bs = createGameSession();
+    bs.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'glacier',
+      seed: bossSeed,
+    });
+    expect(bs.triggerSecretDoor()).toBe(true);
+    expect(bs.getSnapshot().boss?.id).toBe('frost_colossus');
+    expect(bs.getSnapshot().boss?.totalPhases).toBe(3);
+
+    const phasesSeen = new Set<number>();
+    let sawCryoOrb = false;
+    for (let i = 0; i < 5500; i++) {
+      const snap = bs.getSnapshot();
+      if (snap.boss) phasesSeen.add(snap.boss.phase);
+      if (snap.projectiles.some((pr) => pr.kind === 'cryo_orb')) sawCryoOrb = true;
+      if (bs.isFinished()) break;
+      const p1 = snap.entities[0]!;
+      const boss = snap.boss!;
+      const dx = boss.x - p1.x;
+      const input = createNeutralInput();
+      input.aimAngle = Math.atan2(boss.weakPointY - (p1.y + p1.height * 0.4), boss.weakPointX - p1.x);
+      input.firePrimary = true;
+      input.overdrive = (p1.overdriveGauge ?? 0) >= 100;
+      if (Math.abs(dx) < 340) {
+        input.left = dx > 0;
+        input.right = dx <= 0;
+      } else if (p1.x < 180) {
+        input.right = true;
+      } else if (p1.x > 1060) {
+        input.left = true;
+      }
+      if (boss.attackState === 'charge' || boss.attackState === 'slam') {
+        input.jump = i % 24 < 10;
+      }
+      bs.step(FIXED_DT_MS, input);
+    }
+
+    expect(phasesSeen.size).toBe(3);
+    expect(sawCryoOrb).toBe(true);
+    expect(bs.getSnapshot().phase).toBe('victory');
+    expect(bs.getSnapshot().stats.bossDefeated).toBe(true);
+  });
+
+  it('simulates Orbital updraft_vent lift and 4-phase Omega Titan boss with telegraphed orbital beams', () => {
+    const s = createGameSession();
+    const bp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      hullId: 'hull_titan' as const,
+      chassisId: 'chassis_quad_leg' as const,
+      primaryId: 'primary_railgun' as const,
+      pilotId: 'pilot_knox' as const,
+      upgrades: { hull: 6, chassis: 3, primary: 6, secondary: 0 },
+    };
+    const start = s.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'orbital',
+      seed: 1,
+    });
+    const updraft = start.hazards.find((h) => h.kind === 'updraft_vent')!;
+    expect(updraft).toBeDefined();
+    expect(getPveStage('orbital').zones[0]!.hazards.find((h) => h.kind === 'updraft_vent')?.damage).toBe(0);
+    const ventCx = updraft.x + updraft.width * 0.5;
+
+    // Walk into updraft_vent (without pressing jump) and confirm player is lifted upward cleanly.
+    let liftedAboveGround = false;
+    let peakUpwardVy = 0;
+    for (let i = 0; i < 240; i++) {
+      const snap = s.getSnapshot();
+      const p1 = snap.entities[0]!;
+      const inVent = Math.abs(p1.x - ventCx) < updraft.width * 0.45;
+      if (inVent) {
+        peakUpwardVy = Math.min(peakUpwardVy, p1.vy);
+        if (!p1.flags.grounded && p1.y + p1.height < snap.groundY - 50) {
+          liftedAboveGround = true;
+          break;
+        }
+      }
+      s.step(FIXED_DT_MS, {
+        ...createNeutralInput(),
+        right: p1.x < ventCx - 10,
+        left: p1.x > ventCx + 10,
+      });
+    }
+    expect(liftedAboveGround).toBe(true);
+    expect(peakUpwardVy).toBeLessThan(-100);
+
+    // Fight 4-phase Omega Titan and verify all 4 phases + telegraphed orbital_strike VFX + victory.
+    const bossSeed = findSeedWithDoorInZone('orbital', 0);
+    const bs = createGameSession();
+    bs.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'orbital',
+      seed: bossSeed,
+    });
+    expect(bs.triggerSecretDoor()).toBe(true);
+    expect(bs.getSnapshot().boss?.id).toBe('omega_titan');
+    expect(bs.getSnapshot().boss?.totalPhases).toBe(4);
+
+    const phasesSeen = new Set<number>();
+    let sawSniperLine = false;
+    let sawOrbitalStrike = false;
+
+    for (let i = 0; i < 7500; i++) {
+      const snap = bs.getSnapshot();
+      const evts = bs.drainEvents();
+      if (evts.vfx.some((v) => v.type === 'sniper_line')) sawSniperLine = true;
+      if (evts.vfx.some((v) => v.type === 'orbital_strike')) sawOrbitalStrike = true;
+      if (snap.boss) phasesSeen.add(snap.boss.phase);
+      if (bs.isFinished()) break;
+
+      const p1 = snap.entities[0]!;
+      const boss = snap.boss!;
+      const dx = boss.x - p1.x;
+      const input = createNeutralInput();
+      input.aimAngle = Math.atan2(boss.weakPointY - (p1.y + p1.height * 0.4), boss.weakPointX - p1.x);
+      // Pause fire briefly in Phase 2 (which has 'barrage') until orbital_strike triggers so we verify both the beam and all 4 phases deterministically.
+      const holdFireForBeam =
+        (boss.phase === 2 && !sawOrbitalStrike && boss.hp < boss.maxHp * 0.58) ||
+        (boss.phase === 4 && !sawOrbitalStrike && boss.hp < boss.maxHp * 0.15);
+      input.firePrimary = !holdFireForBeam;
+      input.overdrive = (p1.overdriveGauge ?? 0) >= 100;
+      if (Math.abs(dx) < 340) {
+        input.left = dx > 0;
+        input.right = dx <= 0;
+      } else if (p1.x < 180) {
+        input.right = true;
+      } else if (p1.x > 1060) {
+        input.left = true;
+      }
+      if (boss.attackState === 'charge' || boss.attackState === 'slam') {
+        input.jump = i % 24 < 10;
+      }
+      bs.step(FIXED_DT_MS, input);
+    }
+
+    expect(phasesSeen.size).toBe(4);
+    expect(sawSniperLine).toBe(true);
+    expect(sawOrbitalStrike).toBe(true);
+    expect(bs.getSnapshot().phase).toBe('victory');
+    expect(bs.getSnapshot().stats.bossDefeated).toBe(true);
+  });
+
+  it('triggers chip_draft on zone clear with enableChipDraft: true, supports reroll & pick, and runs Dash invuln + Overdrive burst', () => {
+    // 1. Dash i-frames & Overdrive activation test.
+    let noDoorSeed = 1;
+    for (let k = 1; k <= 200; k++) {
+      const probe = createGameSession();
+      const ps = probe.start({
+        mode: 'pve',
+        playerBlueprint: cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+        pveStageId: 'ruins',
+        seed: k,
+      });
+      if (!ps.secretDoor) {
+        noDoorSeed = k;
+        break;
+      }
+    }
+
+    const s = createGameSession();
+    const bp = {
+      ...cloneBlueprint(PRESET_BLUEPRINTS[3]!),
+      hullId: 'hull_bastion' as const,
+      chassisId: 'chassis_quad_leg' as const,
+      primaryId: 'primary_railgun' as const,
+      pilotId: 'pilot_maya' as const,
+      upgrades: { hull: 4, chassis: 3, primary: 6, secondary: 0 },
+    };
+    s.start({
+      mode: 'pve',
+      playerBlueprint: bp,
+      pveStageId: 'ruins',
+      enableChipDraft: true,
+      seed: noDoorSeed,
+    });
+    s.drainEvents();
+
+    // Trigger Dash and verify invulnTimerMs, afterimage VFX, dash_boost audio, and cooldown.
+    const dashSnap = stepFrames(s, 1, { ...createNeutralInput(), right: true, dash: true });
+    const dashEvts = s.drainEvents();
+    const p1Dash = dashSnap.entities[0]!;
+    expect(p1Dash.flags.dashing).toBe(true);
+    expect(p1Dash.dashTimerMs ?? 0).toBeGreaterThan(0);
+    expect(p1Dash.flags.invulnTimerMs).toBeGreaterThanOrEqual(130);
+    expect(p1Dash.dashCooldownProgress ?? 1).toBeLessThan(1);
+    expect(dashEvts.audio.some((a) => a.type === 'dash_boost')).toBe(true);
+    expect(dashEvts.vfx.some((v) => v.type === 'afterimage')).toBe(true);
+
+    // Clear Zone 0 while building overdrive gauge; verify Overdrive activates when ready and chip_draft triggers on clear.
+    let sawOverdrive = false;
+    let sawOverdriveAudio = false;
+    let sawOverdriveVfx = false;
+    for (let i = 0; i < 1600; i++) {
+      const snap = s.getSnapshot();
+      if (snap.phase === 'chip_draft') break;
+      const p1 = snap.entities[0]!;
+      const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
+      const bunkers = (snap.props ?? []).filter((p) => p.alive && (p.kind === 'bunker_mg' || p.kind === 'bunker_mortar'));
+      const targets = [
+        ...enemies.map((e) => ({ x: e.x, cy: e.y + e.height * 0.4 })),
+        ...bunkers.map((b) => ({ x: b.x + b.width * 0.5, cy: b.y + b.height * 0.5 })),
+      ];
+      const input = createNeutralInput();
+      if ((p1.overdriveGauge ?? 0) >= 100 && !p1.flags.overdriving) {
+        input.overdrive = true;
+      }
+      if (targets.length > 0) {
+        const t = targets.sort((a, b) => Math.abs(a.x - p1.x) - Math.abs(b.x - p1.x))[0]!;
+        input.aimAngle = Math.atan2(t.cy - (p1.y + p1.height * 0.4), t.x - p1.x);
+        input.firePrimary = true;
+        input.right = t.x - p1.x > 260;
+        input.left = t.x - p1.x < -260;
+      }
+      const next = s.step(FIXED_DT_MS, input);
+      const ev = s.drainEvents();
+      if (next.entities[0]!.flags.overdriving) sawOverdrive = true;
+      if (ev.audio.some((a) => a.type === 'overdrive_activate')) sawOverdriveAudio = true;
+      if (ev.vfx.some((v) => v.type === 'overdrive_burst')) sawOverdriveVfx = true;
+    }
+
+    const draftSnap = s.getSnapshot();
+    expect(draftSnap.phase).toBe('chip_draft');
+    expect(draftSnap.chipDraft).not.toBeNull();
+    expect(draftSnap.chipDraft!.choices).toHaveLength(3);
+    expect(draftSnap.chipDraft!.rerollsLeft).toBe(1);
+
+    // Simulation tick stays frozen during chip_draft.
+    const frozenTick = draftSnap.tick;
+    s.step(FIXED_DT_MS * 4, { ...createNeutralInput(), right: true, firePrimary: true });
+    expect(s.getSnapshot().tick).toBe(frozenTick);
+
+    // Reroll once -> rerollsLeft drops to 0, second reroll returns false.
+    expect(s.rerollChipDraft?.()).toBe(true);
+    expect(s.getSnapshot().chipDraft!.rerollsLeft).toBe(0);
+    expect(s.rerollChipDraft?.()).toBe(false);
+
+    // Pick a chip -> resumes to zone_clear and records activeChips + stats.chipsPicked.
+    const chosenChip = s.getSnapshot().chipDraft!.choices[0]!;
+    expect(s.selectChip?.('nonexistent_chip')).toBe(false);
+    expect(s.selectChip?.(chosenChip.id)).toBe(true);
+    const afterPick = s.getSnapshot();
+    expect(afterPick.phase).toBe('zone_clear');
+    expect(afterPick.chipDraft).toBeNull();
+    expect(afterPick.activeChips?.some((c) => c.id === chosenChip.id && c.stacks === 1)).toBe(true);
+    expect(afterPick.stats.chipsPicked).toBe(1);
+
+    // If Zone 0 didn't build 100% overdrive before clearing, verify Overdrive directly in boss room!
+    if (!sawOverdrive) {
+      const ovS = createGameSession();
+      const seed = findSeedWithDoorInZone('ruins', 0);
+      ovS.start({ mode: 'pve', playerBlueprint: bp, pveStageId: 'ruins', seed });
+      ovS.triggerSecretDoor();
+      for (let i = 0; i < 900; i++) {
+        const snap = ovS.getSnapshot();
+        const p1 = snap.entities[0]!;
+        const boss = snap.boss!;
+        const ready = (p1.overdriveGauge ?? 0) >= 100;
+        const aim = Math.atan2(boss.weakPointY - (p1.y + p1.height * 0.4), boss.weakPointX - p1.x);
+        const next = ovS.step(FIXED_DT_MS, {
+          ...createNeutralInput(),
+          aimAngle: aim,
+          firePrimary: true,
+          overdrive: ready,
+        });
+        const ev = ovS.drainEvents();
+        if (next.entities[0]!.flags.overdriving) {
+          sawOverdrive = true;
+          expect(next.entities[0]!.overdriveActiveMs ?? 0).toBeGreaterThan(0);
+          expect(next.stats.overdrivesUsed ?? 0).toBeGreaterThanOrEqual(1);
+        }
+        if (ev.audio.some((a) => a.type === 'overdrive_activate')) sawOverdriveAudio = true;
+        if (ev.vfx.some((v) => v.type === 'overdrive_burst')) sawOverdriveVfx = true;
+        if (sawOverdrive && sawOverdriveAudio && sawOverdriveVfx) break;
+      }
+    }
+    expect(sawOverdrive).toBe(true);
+    expect(sawOverdriveAudio).toBe(true);
+    expect(sawOverdriveVfx).toBe(true);
   });
 });

@@ -82,7 +82,49 @@ export const UI_ICONS = {
     svgIcon('<path d="M12 3a7 7 0 0 0-7 7c0 2.8 1.5 5 3.5 6.2V20h7v-3.8C17.5 15 19 12.8 19 10a7 7 0 0 0-7-7z"/><circle cx="9.5" cy="10.5" r="1.2"/><circle cx="14.5" cy="10.5" r="1.2"/>'),
   home: () =>
     svgIcon('<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/>'),
+  target: () =>
+    svgIcon('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5.5"/><line x1="12" y1="18.5" x2="12" y2="22"/><line x1="2" y1="12" x2="5.5" y2="12"/><line x1="18.5" y1="12" x2="22" y2="12"/>'),
+  dice: () =>
+    svgIcon('<rect x="4" y="4" width="16" height="16" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>'),
+  crown: () =>
+    svgIcon('<path d="M3 18L5 7l5 4 2-6 2 6 5-4 2 11H3z"/><line x1="3" y1="21" x2="21" y2="21"/>'),
+  calendar: () =>
+    svgIcon('<rect x="3" y="5" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="16" y1="3" x2="16" y2="7"/>'),
+  infinity: () =>
+    svgIcon('<path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/>'),
+  wings: () =>
+    svgIcon('<path d="M12 18L3 9l4-1 5 4 5-4 4 1-9 9z"/><path d="M12 12V4"/>'),
+  saw: () =>
+    svgIcon('<circle cx="12" cy="12" r="4"/><path d="M12 2l2 3 3-1-1 3 3 2-3 2 1 3-3-1-2 3-2-3-3 1 1-3-3-2 3-2-1-3 3 1z"/>'),
+  anvil: () =>
+    svgIcon('<path d="M4 9h16l-2 4h-4v4l3 2H7l3-2v-4H6L4 9z"/><path d="M3 7h4v2H3z"/>'),
+  fist: () =>
+    svgIcon('<path d="M6 12V7a2 2 0 0 1 4 0v2h1V6a2 2 0 0 1 4 0v3h1V8a2 2 0 0 1 4 0v6a5 5 0 0 1-5 5H9a4 4 0 0 1-3-7z"/>'),
+  close: () =>
+    svgIcon('<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>'),
+  medal: () =>
+    svgIcon('<circle cx="12" cy="14" r="6"/><path d="M8.5 9L6 3h4l2 5 2-5h4l-2.5 6"/><circle cx="12" cy="14" r="2.2"/>'),
+  snowflake: () =>
+    svgIcon('<line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="4.9" y1="4.9" x2="19.1" y2="19.1"/><line x1="19.1" y1="4.9" x2="4.9" y2="19.1"/>'),
 };
+
+export function resolveMetaIcon(iconKey: string, size = 16): string {
+  const pathMap: Record<string, string> = {
+    shield: '<path d="M12 2l8 4v6c0 5-3.4 9.2-8 10-4.6-.8-8-5-8-10V6l8-4z"/>',
+    flame: '<path d="M12 2c1 4-1 6-1 6s4-1 5 4a6 6 0 1 1-10 4c0-3 2-5 3-7 0 0 1 2 2 2 1-3 0-6 1-9z"/>',
+    bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    saw: '<circle cx="12" cy="12" r="4"/><path d="M12 2l2 3 3-1-1 3 3 2-3 2 1 3-3-1-2 3-2-3-3 1 1-3-3-2 3-2-1-3 3 1z"/>',
+    wings: '<path d="M12 18L3 9l4-1 5 4 5-4 4 1-9 9z"/><path d="M12 12V4"/>',
+    crosshair: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>',
+    gear: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2"/>',
+    anvil: '<path d="M4 9h16l-2 4h-4v4l3 2H7l3-2v-4H6L4 9z"/>',
+    star: '<polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.5 5.8 21 7 14 2 9.3 9 8.5 12 2"/>',
+    skull: '<path d="M12 3a7 7 0 0 0-7 7c0 2.8 1.5 5 3.5 6.2V20h7v-3.8C17.5 15 19 12.8 19 10a7 7 0 0 0-7-7z"/><circle cx="9.5" cy="10.5" r="1.2"/><circle cx="14.5" cy="10.5" r="1.2"/>',
+    crown: '<path d="M3 18L5 7l5 4 2-6 2 6 5-4 2 11H3z"/>',
+    fist: '<path d="M6 12V7a2 2 0 0 1 4 0v2h1V6a2 2 0 0 1 4 0v3h1V8a2 2 0 0 1 4 0v6a5 5 0 0 1-5 5H9a4 4 0 0 1-3-7z"/>',
+  };
+  return svgIcon(pathMap[iconKey] ?? pathMap.star!, size);
+}
 
 export function partSlotIcon(slot: PartSlot): string {
   switch (slot) {

@@ -137,8 +137,52 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
       chip: '引力聚敌 · 破盾',
     },
   },
+  primary_shotgun: {
+    partId: 'primary_shotgun',
+    slot: 'primary',
+    perLevelChip: '伤+1.3 速+0.12 扩-0.5',
+    perLevel: { primaryDamage: 1.3, fireRate: 0.12, spreadDeg: -0.5, ammoRegenMs: -35 },
+    atLevels: {
+      3: { burstCount: 2 },
+      6: { magSize: 2 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'shotgun_magnum',
+      name: '重装弹簇',
+      chip: '弹丸+2 · 近距击退',
+    },
+    milestone2: {
+      level: 6,
+      id: 'shotgun_dragon',
+      name: '龙息炽散',
+      chip: '燃烧弹丸 · 弹容+2',
+    },
+  },
+  primary_missile: {
+    partId: 'primary_missile',
+    slot: 'primary',
+    perLevelChip: '伤+3 爆+5 装填-50',
+    perLevel: { primaryDamage: 3, blastRadius: 5, ammoRegenMs: -50, projectileSpeed: 30 },
+    atLevels: {
+      3: { burstCount: 1 },
+      6: { magSize: 2, blastRadius: 24 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'missile_salvo',
+      name: '三联蜂群',
+      chip: '齐射×3 · 强追踪',
+    },
+    milestone2: {
+      level: 6,
+      id: 'missile_thermo',
+      name: '温压核弹头',
+      chip: '范围+24 · 破盾爆破',
+    },
+  },
 
-  // === Secondary Weapons (5) ===
+  // === Secondary Weapons (7) ===
   secondary_chainsaw: {
     partId: 'secondary_chainsaw',
     slot: 'secondary',
@@ -229,8 +273,44 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
       chip: '回弹+2 · 磁暴环',
     },
   },
+  secondary_emp: {
+    partId: 'secondary_emp',
+    slot: 'secondary',
+    perLevelChip: '伤+3.5 距+14 冷-40',
+    perLevel: { meleeDamage: 3.5, meleeRange: 14, knockback: 18, meleeCooldownMs: -40 },
+    milestone1: {
+      level: 3,
+      id: 'emp_overclock',
+      name: '高压脉震',
+      chip: '眩晕延长 · 清弹幕',
+    },
+    milestone2: {
+      level: 6,
+      id: 'emp_blackout',
+      name: '全域断电',
+      chip: '瞬破护盾 · 连锁雷环',
+    },
+  },
+  secondary_turret: {
+    partId: 'secondary_turret',
+    slot: 'secondary',
+    perLevelChip: '伤+2.5 距+12 冷-50',
+    perLevel: { meleeDamage: 2.5, meleeRange: 12, meleeCooldownMs: -50 },
+    milestone1: {
+      level: 3,
+      id: 'turret_twin',
+      name: '双联速射台',
+      chip: '双发连射 · 耐久+40%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'turret_missile_pod',
+      name: '导弹防空塔',
+      chip: '间歇齐射微型导弹',
+    },
+  },
 
-  // === Hulls (4) ===
+  // === Hulls (6) ===
   hull_scout: {
     partId: 'hull_scout',
     slot: 'hull',
@@ -307,8 +387,44 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
       chip: '盾冷-22% / 增益+45%',
     },
   },
+  hull_titan: {
+    partId: 'hull_titan',
+    slot: 'hull',
+    perLevelChip: 'HP+26 甲+3 后坐-1.2',
+    perLevel: { hp: 26, armor: 3, recoil: -1.2 },
+    milestone1: {
+      level: 3,
+      id: 'titan_aegis',
+      name: '反应装甲板',
+      chip: '定时格挡重击35%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'titan_fortress',
+      name: '泰坦不屈核',
+      chip: '低血减伤30% · 反震',
+    },
+  },
+  hull_viper: {
+    partId: 'hull_viper',
+    slot: 'hull',
+    perLevelChip: 'HP+13 速+7 跃+6 装填-20',
+    perLevel: { hp: 13, moveSpeed: 7, jumpPower: 6, ammoRegenMs: -20 },
+    milestone1: {
+      level: 3,
+      id: 'viper_phase',
+      name: '影袭残像',
+      chip: '冲刺无敌 · 冷却-25%',
+    },
+    milestone2: {
+      level: 6,
+      id: 'viper_execute',
+      name: '致命收割',
+      chip: '冲刺后首击暴击+40%',
+    },
+  },
 
-  // === Chassis (4) ===
+  // === Chassis (6) ===
   chassis_saw_wheel: {
     partId: 'chassis_saw_wheel',
     slot: 'chassis',
@@ -382,6 +498,45 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
       id: 'hover_dash',
       name: '喷射突进',
       chip: '空跳水平推进',
+    },
+  },
+  chassis_mag_track: {
+    partId: 'chassis_mag_track',
+    slot: 'chassis',
+    perLevelChip: 'HP+14 甲+2 速+5 后坐-1.5',
+    perLevel: { hp: 14, armor: 2, moveSpeed: 5, recoil: -1.5 },
+    milestone1: {
+      level: 3,
+      id: 'mag_cryo_immune',
+      name: '磁锁防滑',
+      chip: '免疫冰面打滑与减速',
+    },
+    milestone2: {
+      level: 6,
+      id: 'mag_flux',
+      name: '磁暴过载轮',
+      chip: '移动充能 · 碰触电击',
+    },
+  },
+  chassis_omni_wheel: {
+    partId: 'chassis_omni_wheel',
+    slot: 'chassis',
+    perLevelChip: '速+8 跃+7 近+2',
+    perLevel: { moveSpeed: 8, jumpPower: 7, meleeDamage: 2, contactSawDps: 3 },
+    atLevels: {
+      6: { airJumps: 1 },
+    },
+    milestone1: {
+      level: 3,
+      id: 'omni_drift',
+      name: '零摩擦漂移',
+      chip: '转向瞬加速 · 闪避弹幕',
+    },
+    milestone2: {
+      level: 6,
+      id: 'omni_vortex',
+      name: '涡轮三段跳',
+      chip: '空跳+1 · 冲刺增距',
     },
   },
 };
@@ -476,6 +631,8 @@ export const PRESET_PVP_UPGRADE_BUILDS: Readonly<Record<string, VehicleUpgradeLe
   preset_hazard_bull: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
   preset_pyro_strider: { hull: 0, chassis: 4, primary: 3, secondary: 3 },
   preset_storm_dome: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+  preset_frost_breaker: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+  preset_sky_hunter: { hull: 0, chassis: 3, primary: 4, secondary: 3 },
 };
 
 export function getPresetDefaultPvpUpgrades(bp: VehicleBlueprint): VehicleUpgradeLevels {
@@ -587,9 +744,13 @@ export function buildAiPvpBlueprint(
   const isControlSecondary =
     bp.secondaryId === 'secondary_hook' ||
     bp.secondaryId === 'secondary_flipper' ||
-    bp.secondaryId === 'secondary_flamer';
+    bp.secondaryId === 'secondary_flamer' ||
+    bp.secondaryId === 'secondary_emp' ||
+    bp.secondaryId === 'secondary_turret';
   const isAgileChassis =
-    bp.chassisId === 'chassis_quad_leg' || bp.chassisId === 'chassis_hover_jet';
+    bp.chassisId === 'chassis_quad_leg' ||
+    bp.chassisId === 'chassis_hover_jet' ||
+    bp.chassisId === 'chassis_omni_wheel';
 
   let build: VehicleUpgradeLevels;
   if (difficulty === 'nightmare') {

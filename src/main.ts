@@ -14,26 +14,37 @@ import {
   cloneBlueprint,
   defaultStorage,
   extractRoomCode,
+  formatDailyDateKey,
+  getAchievementById,
+  getDailyChallengeSpec,
+  getPartUnlockCost,
   isPartUnlockedByContext,
   resolvePveBlueprint,
   resolvePvpBlueprint,
   type AiDifficulty,
   type AudioEventType,
   type BgmTrackId,
+  type BossRushGrade,
+  type DailyChallengeSpec,
   type EmblemConfig,
   type GameConfig,
   type GameSnapshot,
   type MatchEndReason,
   type OnlineSeat,
+  type ProgressionReport,
+  type ProgressionRewardResult,
   type PveStageId,
   type PvpArenaId,
   type RoomStatePayload,
   type SaveData,
   type ScreenRoute,
   type TeamSide,
+  type UserPreferences,
   type VehicleBlueprint,
 } from '@shared/index';
+import { ArcadeHubView } from '@ui/arcadeHubView';
 import { BattleHudView } from '@ui/battleHud';
+import { CareerModal, showAchievementToast } from '@ui/careerModal';
 import { EmblemEditorView } from '@ui/emblemEditor';
 import { GarageView } from '@ui/garageView';
 import { InputManager } from '@ui/input';
@@ -46,9 +57,13 @@ const ART_PRELOAD_URLS = [
   '/assets/art/bg-ruins.png',
   '/assets/art/bg-foundry.png',
   '/assets/art/bg-fortress.png',
+  '/assets/art/bg-glacier.png',
+  '/assets/art/bg-orbital.png',
   '/assets/art/bg-arena.png',
   '/assets/art/bg-arena-furnace.png',
   '/assets/art/bg-arena-dock.png',
+  '/assets/art/bg-arena-frost.png',
+  '/assets/art/bg-arena-sky.png',
 ];
 
 const ROUTE_TITLES: Record<ScreenRoute, string> = {
@@ -58,6 +73,7 @@ const ROUTE_TITLES: Record<ScreenRoute, string> = {
   emblem: '徽章工坊 | Battle Machine',
   stage_select: 'PVE 闯关 | Battle Machine',
   arena_select: 'PVP 大擂台 | Battle Machine',
+  arcade_hub: '街机挑战 | Battle Machine',
   battle: '战斗中 | Battle Machine',
   result: '结算 | Battle Machine',
 };
@@ -68,8 +84,27 @@ function getUnlockedPartIdSet(save: SaveData): Set<string> {
     clearedStageIds: save.clearedStageIds,
     pvpWins: save.pvpRecord.wins,
     sandboxAllUnlocked: save.sandboxAllUnlocked,
+    unlockedAchievementIds: save.unlockedAchievementIds,
   };
   return new Set(ALL_PARTS.filter((p) => isPartUnlockedByContext(p, ctx)).map((p) => p.id));
+}
+
+function hasGarageActionAvailable(save: SaveData): boolean {
+  if (canAffordAnyBlueprintUpgrade(defaultStorage.getActiveBlueprint(), save)) {
+    return true;
+  }
+  const ctx = {
+    unlockedPartIds: save.unlockedPartIds,
+    clearedStageIds: save.clearedStageIds,
+    pvpWins: save.pvpRecord.wins,
+    sandboxAllUnlocked: save.sandboxAllUnlocked,
+    unlockedAchievementIds: save.unlockedAchievementIds,
+  };
+  return ALL_PARTS.some((p) => {
+    if (isPartUnlockedByContext(p, ctx)) return false;
+    const cost = getPartUnlockCost(p);
+    return cost > 0 && save.scrap >= cost;
+  });
 }
 
 function getNextStageId(current?: PveStageId): PveStageId | null {
@@ -79,12 +114,37 @@ function getNextStageId(current?: PveStageId): PveStageId | null {
   return PVE_STAGES[idx + 1]!.id;
 }
 
+function computeBossRushGrade(durationSec: number): BossRushGrade {
+  if (durationSec <= 150) return 'S+';
+  if (durationSec <= 220) return 'S';
+  if (durationSec <= 300) return 'A';
+  if (durationSec <= 420) return 'B';
+  return 'C';
+}
+
 function clearRoomQueryParam(): void {
   const url = new URL(window.location.href);
   if (url.searchParams.has('room')) {
     url.searchParams.delete('room');
     window.history.replaceState(null, '', url.pathname + url.search + url.hash);
   }
+}
+
+function applyRenderPreferences(snap: GameSnapshot, prefs: UserPreferences): GameSnapshot {
+  if (prefs.screenShake && !prefs.reducedFlash) return snap;
+  return {
+    ...snap,
+    cameraShake: prefs.screenShake ? snap.cameraShake : 0,
+    ...(prefs.reducedFlash
+      ? {
+          entities: snap.entities.map((e) => ({
+            ...e,
+            hitFlash: Math.min(0.25, e.hitFlash),
+            muzzleFlash: Math.min(0.35, e.muzzleFlash),
+          })),
+        }
+      : {}),
+  };
 }
 
 function bootstrap(): void {
@@ -98,10 +158,20 @@ function bootstrap(): void {
   let save = defaultStorage.load();
   audio.setMuted(save.muted);
   audio.setVolumes(save.bgmVolume, save.sfxVolume);
+  root.dataset.reducedFlash = String(save.preferences.reducedFlash);
+  const syncRendererPrefs = (prefs: UserPreferences) => {
+    (renderer as { setPreferences?: (p: Partial<UserPreferences>) => void }).setPreferences?.(prefs);
+  };
+  syncRendererPrefs(save.preferences);
 
   void renderer.preloadAssets(ART_PRELOAD_URLS).catch(() => {
     // Renderer draws procedural industrial fallbacks if art fails to load.
   });
+
+  // Global toast stack container (top-right, pointer-events: none)
+  const toastContainer = document.createElement('div');
+  toastContainer.className = 'bm-toast-stack';
+  toastContainer.setAttribute('aria-live', 'polite');
 
   // Persistent battle canvas stage (shown only during 'battle' / 'result').
   const battleStage = document.createElement('div');
@@ -121,8 +191,10 @@ function bootstrap(): void {
   let garageReturnRoute: ScreenRoute = 'title';
   let emblemReturnRoute: ScreenRoute = 'garage';
   let pendingEmblemTarget: VehicleBlueprint | null = null;
+  let testRangeDraftBackup: VehicleBlueprint | null = null;
   let lastBgmTrack: BgmTrackId | null = null;
   let activeConfig: GameConfig | null = null;
+  let activeDailySpec: DailyChallengeSpec | null = null;
   let isLocal2P = false;
   let isOnlineMatch = false;
   let rematchRequested = false;
@@ -145,6 +217,35 @@ function bootstrap(): void {
     audio.playBgm(track);
   };
 
+  const announceProgression = (res: ProgressionRewardResult) => {
+    if (res.leveledUp) {
+      playSfx('level_up');
+      showAchievementToast(toastContainer, {
+        icon: 'crown',
+        title: `军衔晋升 Lv.${res.newLevel}!`,
+        variant: 'gold',
+      });
+    }
+    for (const achId of res.newlyUnlockedAchievementIds) {
+      const def = getAchievementById(achId);
+      if (!def) continue;
+      playSfx('achievement_unlock');
+      showAchievementToast(toastContainer, {
+        icon: def.icon,
+        title: `战勋 · ${def.title}`,
+        rewardScrap: def.rewardScrap,
+        variant: 'gold',
+      });
+    }
+    if (res.completedContractIds.length > 0) {
+      showAchievementToast(toastContainer, {
+        icon: 'crosshair',
+        title: `悬赏完成 ×${res.completedContractIds.length}`,
+        variant: 'cyan',
+      });
+    }
+  };
+
   const toggleMute = () => {
     const nextMuted = audio.toggleMute();
     save = defaultStorage.setMuted(nextMuted);
@@ -153,6 +254,7 @@ function bootstrap(): void {
     emblemView?.updateMute(nextMuted);
     stageSelectView?.updateMute(nextMuted);
     arenaSelectView?.updateMute(nextMuted);
+    arcadeHubView?.updateMute(nextMuted);
     battleHud.setMuted(nextMuted);
   };
 
@@ -163,6 +265,15 @@ function bootstrap(): void {
     battleHud.setVolumes(save.bgmVolume, save.sfxVolume);
   };
 
+  const updatePreferences = (partial: Partial<UserPreferences>) => {
+    save = defaultStorage.setPreferences(partial);
+    root.dataset.reducedFlash = String(save.preferences.reducedFlash);
+    syncRendererPrefs(save.preferences);
+    battleHud.setShowDpsMeter(save.preferences.showDpsMeter);
+    titleView.updateState({ preferences: save.preferences });
+    playUiSfx('ui_click');
+  };
+
   const syncSandbox = (enabled: boolean): SaveData => {
     save = defaultStorage.setSandboxAllUnlocked(enabled);
     titleView.updateState({ sandboxAllUnlocked: enabled });
@@ -170,6 +281,7 @@ function bootstrap(): void {
   };
 
   const syncTitleProgress = () => {
+    const today = formatDailyDateKey();
     titleView.updateState({
       scrap: save.scrap,
       muted: audio.isMuted(),
@@ -178,10 +290,65 @@ function bootstrap(): void {
       sfxVolume: save.sfxVolume,
       clearedStageCount: save.clearedStageIds.length,
       pvpRecord: save.pvpRecord,
+      pilotXp: save.pilotXp,
+      tutorialCompleted: save.tutorialCompleted,
+      dailyCompletedToday: save.dailyCompletedDates.includes(today),
+      pendingRewardCount: defaultStorage.getPendingRewardCount(),
+      hasGarageAction: hasGarageActionAvailable(save),
+      preferences: save.preferences,
       leftBlueprint: resolvePveBlueprint(defaultStorage.getActiveBlueprint(), save.partUpgrades),
       rightBlueprint: defaultStorage.getP2Blueprint(),
     });
   };
+
+  const careerModal = new CareerModal(save, {
+    onClaimContract: (id) => {
+      const res = defaultStorage.claimContract(id);
+      if (!res.ok) return;
+      save = res.save;
+      playUiSfx('ui_unlock');
+      showAchievementToast(toastContainer, {
+        icon: 'crosshair',
+        title: '悬赏奖励已领取',
+        rewardScrap: res.rewardScrap,
+        variant: 'amber',
+      });
+      if (res.leveledUp) {
+        playSfx('level_up');
+        showAchievementToast(toastContainer, {
+          icon: 'crown',
+          title: `军衔晋升 Lv.${save.pilotLevel}!`,
+          variant: 'gold',
+        });
+      }
+      careerModal.updateSave(save);
+      syncTitleProgress();
+    },
+    onClaimAchievement: (id) => {
+      const def = getAchievementById(id);
+      const res = defaultStorage.claimAchievement(id);
+      if (!res.ok) return;
+      save = res.save;
+      playUiSfx('ui_unlock');
+      showAchievementToast(toastContainer, {
+        icon: def?.icon ?? 'star',
+        title: def ? `战勋 · ${def.title}` : '战勋已领取',
+        rewardScrap: res.rewardScrap,
+        variant: 'gold',
+      });
+      if (res.leveledUp) {
+        playSfx('level_up');
+        showAchievementToast(toastContainer, {
+          icon: 'crown',
+          title: `军衔晋升 Lv.${save.pilotLevel}!`,
+          variant: 'gold',
+        });
+      }
+      careerModal.updateSave(save);
+      syncTitleProgress();
+    },
+    onUiClick: () => playUiSfx('ui_click'),
+  });
 
   const onlineClient = new OnlineClient({
     onConnectionChange: (status) => {
@@ -194,7 +361,12 @@ function bootstrap(): void {
       }
     },
     onError: (code, message) => {
-      if (code === 'ROOM_NOT_FOUND' || code === 'ROOM_FULL' || code === 'INVALID_CODE' || code === 'CONNECT_FAILED') {
+      if (
+        code === 'ROOM_NOT_FOUND' ||
+        code === 'ROOM_FULL' ||
+        code === 'INVALID_CODE' ||
+        code === 'CONNECT_FAILED'
+      ) {
         clearRoomQueryParam();
       }
       arenaSelectView?.setOnlineState({ connecting: false, statusText: message, isError: true });
@@ -247,7 +419,6 @@ function bootstrap(): void {
         isError: false,
       });
 
-      // On result screen: NEVER auto-close result dialog or kick back to lobby unless BOTH players agreed to rematch.
       if (currentRoute === 'result') {
         const bothAgreedToLobby =
           Boolean(room) &&
@@ -274,7 +445,6 @@ function bootstrap(): void {
         return;
       }
 
-      // Unexpected return to lobby during an active online match.
       if (room && room.status === 'lobby' && isOnlineMatch && currentRoute === 'battle') {
         battleHud.closePause();
         battleHud.closeResult();
@@ -292,7 +462,6 @@ function bootstrap(): void {
         return;
       }
 
-      // Connection dropped during an active online match.
       if (!room && isOnlineMatch) {
         battleHud.closePause();
         battleHud.closeResult();
@@ -304,6 +473,7 @@ function bootstrap(): void {
         arenaSelectView?.setOnlineState({
           room: null,
           seat: null,
+          connecting: false,
           statusText: '连接已断开',
           isError: true,
         });
@@ -324,6 +494,7 @@ function bootstrap(): void {
       if (battleCtx) {
         battleCtx.clearRect(0, 0, battleCanvas.width, battleCanvas.height);
       }
+      input.setBattleMode('pvp');
       navigate('battle');
       setBgm('pvp');
     },
@@ -391,6 +562,7 @@ function bootstrap(): void {
   let emblemView: EmblemEditorView | null = null;
   let stageSelectView: ModeSelectView | null = null;
   let arenaSelectView: ModeSelectView | null = null;
+  let arcadeHubView: ArcadeHubView | null = null;
 
   const leaveOnlineRoomAndReturn = (targetRoute: ScreenRoute) => {
     battleHud.closePause();
@@ -402,6 +574,16 @@ function bootstrap(): void {
     onlineClient.leaveRoom();
     clearRoomQueryParam();
     navigate(targetRoute);
+  };
+
+  const getActiveBlueprintWithEmblem = (): VehicleBlueprint => {
+    const bp = defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!;
+    const em = defaultStorage.getActiveEmblem();
+    const copy = cloneBlueprint(bp);
+    if (em) {
+      copy.emblem = { ...em, pixelGrid: [...em.pixelGrid] };
+    }
+    return copy;
   };
 
   const battleHud = new BattleHudView(
@@ -426,13 +608,8 @@ function bootstrap(): void {
         onlineClient.rematch();
       },
       onLeaveRoom: () => {
-        if (currentRoute === 'result') {
-          leaveOnlineRoomAndReturn('arena_select');
-          arenaSelectView?.enterOnlineMode();
-        } else {
-          leaveOnlineRoomAndReturn('arena_select');
-          arenaSelectView?.enterOnlineMode();
-        }
+        leaveOnlineRoomAndReturn('arena_select');
+        arenaSelectView?.enterOnlineMode();
       },
       onNextStage: () => {
         const next = getNextStageId(activeConfig?.pveStageId);
@@ -449,12 +626,23 @@ function bootstrap(): void {
         battleHud.closePause();
         battleHud.closeResult();
         session.reset();
-        garageReturnRoute = activeConfig?.mode === 'pvp' ? 'arena_select' : 'stage_select';
+        const mode = activeConfig?.mode;
+        if (mode === 'test_range') {
+          navigate('garage');
+          return;
+        }
+        garageReturnRoute =
+          mode === 'pvp'
+            ? 'arena_select'
+            : mode === 'endless' || mode === 'boss_rush'
+              ? 'arcade_hub'
+              : 'stage_select';
         navigate('garage');
       },
       onGoMenu: () => {
         battleHud.closePause();
         battleHud.closeResult();
+        testRangeDraftBackup = null;
         if (isOnlineMatch) {
           leaveOnlineRoomAndReturn('title');
           return;
@@ -486,19 +674,45 @@ function bootstrap(): void {
       },
       onToggleMute: () => toggleMute(),
       onChangeVolumes: (bgm, sfx) => updateVolumes(bgm, sfx),
+      onSelectChip: (chipId) => {
+        if (session.selectChip?.(chipId)) {
+          playSfx('chip_pick');
+          battleHud.closeChipDraft();
+        }
+      },
+      onRerollChipDraft: () => {
+        if (session.rerollChipDraft?.()) {
+          playUiSfx('ui_click');
+        }
+      },
+      onSkipTutorial: () => {
+        playUiSfx('ui_click');
+        battleHud.closePause();
+        battleHud.closeResult();
+        save = defaultStorage.completeTutorial();
+        session.reset();
+        navigate('title');
+      },
+      onTestRangeAction: (action) => {
+        playUiSfx('ui_click');
+        session.triggerTestRangeAction?.(action);
+      },
     },
   );
+  battleHud.setShowDpsMeter(save.preferences.showDpsMeter);
 
-  const getActiveBlueprintWithEmblem = (): VehicleBlueprint => {
-    const bp = defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!;
-    const em = defaultStorage.getActiveEmblem();
-    const copy = cloneBlueprint(bp);
-    if (em) {
-      copy.emblem = { ...em, pixelGrid: [...em.pixelGrid] };
-    }
-    return copy;
+  const startTutorial = () => {
+    playUiSfx('ui_click');
+    activeDailySpec = null;
+    startBattle({
+      mode: 'tutorial',
+      playerBlueprint: resolvePveBlueprint(getActiveBlueprintWithEmblem(), save.partUpgrades),
+      sandboxMode: save.sandboxAllUnlocked,
+      skipCountdown: true,
+    });
   };
 
+  const todayInitial = formatDailyDateKey();
   const titleView = new TitleScreenView(
     renderer,
     {
@@ -509,6 +723,12 @@ function bootstrap(): void {
       sfxVolume: save.sfxVolume,
       clearedStageCount: save.clearedStageIds.length,
       pvpRecord: save.pvpRecord,
+      pilotXp: save.pilotXp,
+      tutorialCompleted: save.tutorialCompleted,
+      dailyCompletedToday: save.dailyCompletedDates.includes(todayInitial),
+      pendingRewardCount: defaultStorage.getPendingRewardCount(),
+      hasGarageAction: hasGarageActionAvailable(save),
+      preferences: save.preferences,
       leftBlueprint: resolvePveBlueprint(
         defaultStorage.getActiveBlueprint() ?? PRESET_BLUEPRINTS[0]!,
         save.partUpgrades,
@@ -519,6 +739,10 @@ function bootstrap(): void {
       onNavigatePve: () => {
         playUiSfx('ui_click');
         navigate('stage_select');
+      },
+      onNavigateArcade: () => {
+        playUiSfx('ui_click');
+        navigate('arcade_hub');
       },
       onNavigatePvp: () => {
         playUiSfx('ui_click');
@@ -535,26 +759,68 @@ function bootstrap(): void {
         emblemReturnRoute = 'title';
         navigate('emblem');
       },
+      onOpenCareer: () => {
+        playUiSfx('ui_click');
+        save = defaultStorage.load();
+        careerModal.open(save);
+      },
+      onStartTutorial: () => startTutorial(),
       onToggleMute: () => toggleMute(),
       onToggleSandbox: (enabled) => {
         syncSandbox(enabled);
         playUiSfx('ui_click');
       },
       onChangeVolumes: (bgm, sfx) => updateVolumes(bgm, sfx),
+      onChangePreferences: (partial) => updatePreferences(partial),
+      onResetSave: () => {
+        save = defaultStorage.reset();
+        audio.setMuted(save.muted);
+        audio.setVolumes(save.bgmVolume, save.sfxVolume);
+        root.dataset.reducedFlash = String(save.preferences.reducedFlash);
+        syncRendererPrefs(save.preferences);
+        battleHud.setShowDpsMeter(save.preferences.showDpsMeter);
+        syncTitleProgress();
+        showAchievementToast(toastContainer, {
+          icon: 'gear',
+          title: '存档已重置',
+          variant: 'cyan',
+        });
+        playUiSfx('ui_click');
+      },
     },
   );
 
   const ensureGarage = (): GarageView => {
     if (!garageView) {
       garageView = new GarageView(renderer, save, {
-        onBack: () => navigate(garageReturnRoute),
+        onBack: () => {
+          testRangeDraftBackup = null;
+          navigate(garageReturnRoute);
+        },
         onOpenEmblem: (bp) => {
           pendingEmblemTarget = cloneBlueprint(bp);
           emblemReturnRoute = 'garage';
           navigate('emblem');
         },
+        onTestRange: (draft, effective) => {
+          testRangeDraftBackup = cloneBlueprint(draft);
+          activeDailySpec = null;
+          startBattle({
+            mode: 'test_range',
+            playerBlueprint: cloneBlueprint(effective),
+            sandboxMode: save.sandboxAllUnlocked,
+            skipCountdown: true,
+          });
+        },
         onDeploy: () => {
-          navigate(garageReturnRoute === 'arena_select' ? 'arena_select' : 'stage_select');
+          testRangeDraftBackup = null;
+          navigate(
+            garageReturnRoute === 'arena_select'
+              ? 'arena_select'
+              : garageReturnRoute === 'arcade_hub'
+                ? 'arcade_hub'
+                : 'stage_select',
+          );
         },
         onSaveBlueprint: (bp) => {
           save = defaultStorage.saveBlueprint(bp);
@@ -580,7 +846,7 @@ function bootstrap(): void {
         onUnlockPart: (partId) => {
           const res = defaultStorage.unlockPart(partId);
           save = res.save;
-          titleView.updateState({ scrap: save.scrap });
+          syncTitleProgress();
           return { ok: res.ok, save };
         },
         onUpgradePart: (partId) => {
@@ -610,11 +876,22 @@ function bootstrap(): void {
         onUiEquip: () => playUiSfx('ui_equip'),
         onUiUnlock: () => playUiSfx('ui_unlock'),
       });
+    } else if (testRangeDraftBackup) {
+      const backup = testRangeDraftBackup;
+      testRangeDraftBackup = null;
+      garageView.updateSave(save, audio.isMuted(), false);
+      garageView.restoreDraft(backup);
     } else {
       garageView.updateSave(save, audio.isMuted(), true);
     }
     garageView.setMode(garageReturnRoute === 'arena_select' ? 'pvp' : 'pve');
-    garageView.setDeployLabel(garageReturnRoute === 'arena_select' ? '返回擂台' : '出战');
+    garageView.setDeployLabel(
+      garageReturnRoute === 'arena_select'
+        ? '返回擂台'
+        : garageReturnRoute === 'arcade_hub'
+          ? '返回街机'
+          : '出战',
+    );
     return garageView;
   };
 
@@ -643,7 +920,6 @@ function bootstrap(): void {
             ? cloneBlueprint(pendingEmblemTarget)
             : cloneBlueprint(defaultStorage.getActiveBlueprint());
           target.emblem = { ...em, pixelGrid: [...em.pixelGrid] };
-          // storage.saveBlueprint automatically clones preset blueprints instead of mutating them
           save = defaultStorage.saveBlueprint(target);
           pendingEmblemTarget = cloneBlueprint(defaultStorage.getActiveBlueprint());
           syncTitleProgress();
@@ -658,6 +934,63 @@ function bootstrap(): void {
       emblemView.updateMute(audio.isMuted());
     }
     return emblemView;
+  };
+
+  const ensureArcadeHub = (): ArcadeHubView => {
+    if (!arcadeHubView) {
+      arcadeHubView = new ArcadeHubView(renderer, save, audio.isMuted(), {
+        onBack: () => navigate('title'),
+        onOpenGarage: () => {
+          garageReturnRoute = 'arcade_hub';
+          navigate('garage');
+        },
+        onToggleMute: () => toggleMute(),
+        onSelectBlueprint: (id) => {
+          save = defaultStorage.setActiveBlueprint(id);
+          syncTitleProgress();
+          return save;
+        },
+        onSelectEmblem: (id) => {
+          save = defaultStorage.setActiveEmblem(id);
+          return save;
+        },
+        onStartEndless: (bp) => {
+          activeDailySpec = null;
+          startBattle({
+            mode: 'endless',
+            playerBlueprint: bp,
+            sandboxMode: save.sandboxAllUnlocked,
+            enableChipDraft: true,
+          });
+        },
+        onStartBossRush: (bp) => {
+          activeDailySpec = null;
+          startBattle({
+            mode: 'boss_rush',
+            playerBlueprint: bp,
+            sandboxMode: save.sandboxAllUnlocked,
+            enableChipDraft: true,
+          });
+        },
+        onStartDaily: (bp, spec) => {
+          activeDailySpec = spec;
+          startBattle({
+            mode: 'endless',
+            pveStageId: spec.arenaTheme,
+            playerBlueprint: bp,
+            sandboxMode: save.sandboxAllUnlocked,
+            enableChipDraft: true,
+            seed: spec.seed,
+            dailyMutators: spec.mutators,
+            dailyDateKey: spec.dateKey,
+          });
+        },
+        onUiClick: () => playUiSfx('ui_click'),
+      });
+    } else {
+      arcadeHubView.updateSave(save, audio.isMuted());
+    }
+    return arcadeHubView;
   };
 
   const createSelectCallbacks = (backRoute: ScreenRoute, sourceRoute: ScreenRoute) => ({
@@ -691,12 +1024,14 @@ function bootstrap(): void {
       return save;
     },
     onStartPve: (stageId: PveStageId, bp: VehicleBlueprint, pveDifficulty: AiDifficulty) => {
+      activeDailySpec = null;
       startBattle({
         mode: 'pve',
         pveStageId: stageId,
         pveDifficulty,
         playerBlueprint: resolvePveBlueprint(bp, save.partUpgrades),
         sandboxMode: save.sandboxAllUnlocked,
+        enableChipDraft: true,
       });
     },
     onStartPvp: (opts: {
@@ -707,6 +1042,7 @@ function bootstrap(): void {
       p1Blueprint: VehicleBlueprint;
       p2Blueprint: VehicleBlueprint;
     }) => {
+      activeDailySpec = null;
       const p1Bp = resolvePvpBlueprint(opts.p1Blueprint);
       const p2Bp =
         opts.opponentType === 'ai'
@@ -724,14 +1060,10 @@ function bootstrap(): void {
       });
     },
     onOnlineCreateRoom: (arenaId: PvpArenaId, bp: VehicleBlueprint) => {
-      void onlineClient.createRoom(arenaId, bp).catch(() => {
-        // Error callback updates lobby status.
-      });
+      void onlineClient.createRoom(arenaId, bp).catch(() => {});
     },
     onOnlineJoinRoom: (code: string, bp: VehicleBlueprint) => {
-      void onlineClient.joinRoom(code, bp).catch(() => {
-        // Error callback updates lobby status.
-      });
+      void onlineClient.joinRoom(code, bp).catch(() => {});
     },
     onOnlineLeaveRoom: () => {
       onlineClient.cancelConnect?.();
@@ -788,6 +1120,7 @@ function bootstrap(): void {
     emblemView?.element.remove();
     stageSelectView?.element.remove();
     arenaSelectView?.element.remove();
+    arcadeHubView?.element.remove();
   };
 
   const resizeBattleCanvas = () => {
@@ -829,6 +1162,7 @@ function bootstrap(): void {
       battleActive: route === 'battle',
       resultActive: route === 'result' && !isOnlineMatch,
       local2P: activeBattle && isLocal2P && !isOnlineMatch,
+      isPvp: activeBattle ? (activeConfig?.mode === 'pvp' || isOnlineMatch) : true,
     });
     input.reset();
 
@@ -855,14 +1189,36 @@ function bootstrap(): void {
         root.appendChild(ensureArenaSelect().element);
         setBgm('garage');
         break;
+      case 'arcade_hub':
+        root.appendChild(ensureArcadeHub().element);
+        setBgm('garage');
+        break;
       case 'battle':
       case 'result':
         battleStage.hidden = false;
         root.appendChild(battleHud.element);
         battleHud.setMuted(audio.isMuted());
         battleHud.setVolumes(save.bgmVolume, save.sfxVolume);
+        battleHud.setShowDpsMeter(save.preferences.showDpsMeter);
         resizeBattleCanvas();
         break;
+    }
+  };
+
+  const resolveBgmForConfig = (config: GameConfig): BgmTrackId => {
+    switch (config.mode) {
+      case 'pvp':
+        return 'pvp';
+      case 'endless':
+        return config.dailyDateKey ? (config.pveStageId ?? 'endless') : 'endless';
+      case 'boss_rush':
+        return 'boss';
+      case 'tutorial':
+      case 'test_range':
+        return 'tutorial';
+      case 'pve':
+      default:
+        return config.pveStageId ?? 'ruins';
     }
   };
 
@@ -882,17 +1238,43 @@ function bootstrap(): void {
     battleHud.reset();
     renderer.clearVfx();
     const initialSnap = session.start(activeConfig);
+    input.setBattleMode(activeConfig.mode);
     resizeBattleCanvas();
 
     navigate('battle');
     battleHud.update(initialSnap, isLocal2P);
-
-    if (config.mode === 'pvp') {
-      setBgm('pvp');
-    } else {
-      setBgm(config.pveStageId ?? 'ruins');
-    }
+    setBgm(resolveBgmForConfig(activeConfig));
   };
+
+  const buildProgressionReport = (
+    snapshot: GameSnapshot,
+    won: boolean,
+    scrapEarned: number,
+    dailyDateKey?: string,
+    bossRushGrade?: BossRushGrade,
+  ): ProgressionReport => ({
+    mode: snapshot.mode,
+    won,
+    stageId: snapshot.stageId,
+    arenaId: snapshot.arenaId,
+    durationSec: snapshot.stats.durationSec,
+    damageDealt: snapshot.stats.damageDealt,
+    enemiesDestroyed: snapshot.stats.enemiesDestroyed,
+    bossDefeated: snapshot.stats.bossDefeated,
+    cratesBroken: snapshot.stats.cratesBroken,
+    usedSecretDoor: snapshot.stats.usedSecretDoor,
+    maxCombo: snapshot.stats.maxCombo,
+    perfectParries: snapshot.stats.perfectParries,
+    flippedOpponents: snapshot.stats.flippedOpponents,
+    overdrivesUsed: snapshot.stats.overdrivesUsed,
+    elitesKilled: snapshot.stats.elitesKilled,
+    chipsPicked: snapshot.stats.chipsPicked,
+    waveReached: snapshot.stats.waveReached ?? snapshot.waveNumber,
+    score: snapshot.stats.score,
+    grade: bossRushGrade,
+    dailyDateKey,
+    scrapEarned,
+  });
 
   const handleOnlineMatchFinished = (
     snapshot: GameSnapshot,
@@ -905,7 +1287,7 @@ function bootstrap(): void {
     battleHud.closePause();
     currentRoute = 'result';
     document.title = ROUTE_TITLES.result;
-    input.setMode({ battleActive: false, local2P: false, resultActive: false });
+    input.setMode({ battleActive: false, local2P: false, resultActive: false, isPvp: true });
     input.reset();
 
     const mySeat: OnlineSeat = onlineSeat ?? 'p1';
@@ -916,9 +1298,15 @@ function bootstrap(): void {
     const scrapEarned = !isValidMatch ? 0 : outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
 
     let newlyUnlockedNames: string[] = [];
+    let progression: ProgressionRewardResult | null = null;
     if (isValidMatch) {
       const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
       save = defaultStorage.recordPvpResult(outcome, scrapEarned);
+      progression = defaultStorage.applyMatchProgression(
+        buildProgressionReport(snapshot, outcome === 'win', scrapEarned),
+      );
+      save = progression.save;
+      announceProgression(progression);
       const afterUnlocked = getUnlockedPartIdSet(save);
       newlyUnlockedNames = ALL_PARTS.filter(
         (p) => !beforeUnlocked.has(p.id) && afterUnlocked.has(p.id),
@@ -935,6 +1323,7 @@ function bootstrap(): void {
       online: { seat: mySeat, pingMs: onlinePingMs },
       scrapEarnedOverride: scrapEarned,
       initialRoom: lastRoom,
+      progression,
     });
   };
 
@@ -943,13 +1332,82 @@ function bootstrap(): void {
     resultRecorded = true;
     currentRoute = 'result';
     document.title = ROUTE_TITLES.result;
-    input.setMode({ battleActive: false, local2P: false, resultActive: true });
+    input.setMode({
+      battleActive: false,
+      local2P: false,
+      resultActive: true,
+      isPvp: snapshot.mode === 'pvp',
+    });
     input.reset();
 
     const beforeUnlocked = getUnlockedPartIdSet(defaultStorage.load());
+    let progression: ProgressionRewardResult | null = null;
+    let scrapOverride: number | undefined;
+    const won = snapshot.winner === 'player';
 
-    if (snapshot.mode === 'pve') {
-      if (snapshot.winner === 'player' && snapshot.stageId) {
+    if (snapshot.mode === 'tutorial') {
+      if (won) {
+        const reward = Math.max(200, snapshot.stats.scrapEarned);
+        scrapOverride = reward;
+        save = defaultStorage.completeTutorial();
+        save = defaultStorage.addScrap(reward);
+        progression = defaultStorage.applyMatchProgression(
+          buildProgressionReport(snapshot, true, reward),
+        );
+        save = progression.save;
+        announceProgression(progression);
+        setBgm('victory');
+      } else {
+        setBgm('defeat');
+      }
+    } else if (snapshot.mode === 'endless') {
+      const wave = snapshot.stats.waveReached ?? snapshot.waveNumber ?? 1;
+      const score = Math.round(snapshot.stats.score ?? 0);
+      let totalScrap = snapshot.stats.scrapEarned;
+      const dailyKey = activeConfig?.dailyDateKey;
+      if (dailyKey) {
+        const spec = activeDailySpec ?? getDailyChallengeSpec(dailyKey);
+        const alreadyDone = save.dailyCompletedDates.includes(dailyKey);
+        const bonus = !alreadyDone && wave >= 3 ? spec.rewardScrap : 0;
+        totalScrap += bonus;
+        save = defaultStorage.recordDailyCompletion(dailyKey, score, totalScrap);
+        scrapOverride = totalScrap;
+      } else {
+        save = defaultStorage.recordEndlessRun(wave, score, totalScrap);
+      }
+      progression = defaultStorage.applyMatchProgression(
+        buildProgressionReport(
+          snapshot,
+          dailyKey ? wave >= 3 : wave >= 5,
+          totalScrap,
+          dailyKey && wave >= 3 ? dailyKey : undefined,
+        ),
+      );
+      save = progression.save;
+      announceProgression(progression);
+      setBgm(wave >= 5 ? 'victory' : 'defeat');
+    } else if (snapshot.mode === 'boss_rush') {
+      const rushGrade = computeBossRushGrade(snapshot.stats.durationSec);
+      if (won) {
+        save = defaultStorage.recordBossRushClear(
+          snapshot.stats.durationSec,
+          rushGrade,
+          snapshot.stats.scrapEarned,
+        );
+        setBgm('victory');
+      } else {
+        if (snapshot.stats.scrapEarned > 0) {
+          save = defaultStorage.addScrap(snapshot.stats.scrapEarned);
+        }
+        setBgm('defeat');
+      }
+      progression = defaultStorage.applyMatchProgression(
+        buildProgressionReport(snapshot, won, snapshot.stats.scrapEarned, undefined, won ? rushGrade : undefined),
+      );
+      save = progression.save;
+      announceProgression(progression);
+    } else if (snapshot.mode === 'pve') {
+      if (won && snapshot.stageId) {
         save = defaultStorage.recordStageClear(
           snapshot.stageId,
           snapshot.stats.durationSec,
@@ -964,13 +1422,24 @@ function bootstrap(): void {
         }
         setBgm('defeat');
       }
+      progression = defaultStorage.applyMatchProgression(
+        buildProgressionReport(snapshot, won, snapshot.stats.scrapEarned),
+      );
+      save = progression.save;
+      announceProgression(progression);
+    } else if (snapshot.mode === 'test_range') {
+      // No permanent progression in test range.
     } else if (isLocal2P) {
-      // Local 2P never pollutes P1 vs AI record, and either winner gets victory fanfare.
       setBgm('victory');
     } else {
       const outcome =
         snapshot.winner === 'player' ? 'win' : snapshot.winner === 'draw' ? 'draw' : 'loss';
       save = defaultStorage.recordPvpResult(outcome, snapshot.stats.scrapEarned);
+      progression = defaultStorage.applyMatchProgression(
+        buildProgressionReport(snapshot, outcome === 'win', snapshot.stats.scrapEarned),
+      );
+      save = progression.save;
+      announceProgression(progression);
       setBgm(outcome === 'loss' ? 'defeat' : 'victory');
     }
 
@@ -980,22 +1449,26 @@ function bootstrap(): void {
     ).map((p) => p.name);
 
     const canUpgrade =
-      snapshot.mode === 'pve' &&
+      snapshot.mode !== 'pvp' &&
+      snapshot.mode !== 'test_range' &&
       canAffordAnyBlueprintUpgrade(defaultStorage.getActiveBlueprint(), save);
     syncTitleProgress();
     battleHud.openResult({
       snapshot,
       isLocal2P,
-      hasNextStage: Boolean(getNextStageId(snapshot.stageId)),
+      hasNextStage: snapshot.mode === 'pve' && Boolean(getNextStageId(snapshot.stageId)),
       newlyUnlockedNames,
       canUpgrade,
+      scrapEarnedOverride: scrapOverride,
+      progression,
     });
   };
 
-  // Mount persistent battle stage hidden underneath view overlays.
+  // Mount persistent battle stage hidden underneath view overlays + global career modal + toasts.
   root.appendChild(battleStage);
+  root.appendChild(careerModal.dialog);
+  root.appendChild(toastContainer);
 
-  // Support direct invite links: https://battle.zorazora.cn/?room=XXXX
   const inviteParam = new URLSearchParams(window.location.search).get('room');
   const inviteCode = inviteParam ? extractRoomCode(inviteParam) : '';
   if (inviteCode.length === 4) {
@@ -1041,6 +1514,9 @@ function bootstrap(): void {
       case 'arena_select':
         arenaSelectView?.render(dtSec);
         break;
+      case 'arcade_hub':
+        arcadeHubView?.render(dtSec);
+        break;
       case 'battle':
       case 'result': {
         if (isOnlineMatch) {
@@ -1073,9 +1549,10 @@ function bootstrap(): void {
             if (battleCtx) {
               const scaleX = battleCanvas.width / LOGICAL_WIDTH;
               const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
+              const renderSnap = applyRenderPreferences(snap, save.preferences);
               battleCtx.save();
               battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-              renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
+              renderer.renderBattle(battleCtx, { ...renderSnap, vfxEvents: [] }, dtSec);
               if (showCrosshairOnline && onlineSeat) {
                 const myTeam: TeamSide = onlineSeat === 'p1' ? 'player' : 'p2';
                 const me = snap.entities.find((e) => e.team === myTeam);
@@ -1149,9 +1626,10 @@ function bootstrap(): void {
         if (battleCtx) {
           const scaleX = battleCanvas.width / LOGICAL_WIDTH;
           const scaleY = battleCanvas.height / LOGICAL_HEIGHT;
+          const renderSnap = applyRenderPreferences(snap, save.preferences);
           battleCtx.save();
           battleCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-          renderer.renderBattle(battleCtx, { ...snap, vfxEvents: [] }, dtSec);
+          renderer.renderBattle(battleCtx, { ...renderSnap, vfxEvents: [] }, dtSec);
           if (showCrosshairLocal) {
             const p1 = snap.entities.find((e) => e.team === 'player');
             drawAimCrosshair(battleCtx, ptrLocal.logicalX, ptrLocal.logicalY, nowMs * 0.001, {

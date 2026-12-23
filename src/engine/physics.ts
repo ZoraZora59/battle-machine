@@ -1,9 +1,11 @@
 import {
   getChassisById,
   getHullById,
+  getPilotOverdrive,
   getPlatformSlopeAngle,
   getPlatformSurfaceY,
   hasPartMilestone,
+  type InputState,
   type JumpPadDef,
   type PlatformDef,
 } from '@shared/index';
@@ -19,12 +21,45 @@ import {
   type EventQueue,
   type RuntimeBoss,
   type RuntimeEntity,
+  type RuntimeHazard,
   type RuntimeJumpPad,
   type RuntimeProp,
   type WorldBounds,
 } from './runtime';
 
 export const DEFAULT_JUMP_PAD_COOLDOWN_MS = 650;
+export const DASH_DURATION_MS = 220;
+export const DASH_INVULN_MS = 150;
+export const DASH_COOLDOWN_MS = 1800;
+
+function countChipStacks(ent: RuntimeEntity, chipId: string): number {
+  let n = 0;
+  for (const id of ent.chipIds) {
+    if (id === chipId) n += 1;
+  }
+  return n;
+}
+
+function getSynergyTier(ent: RuntimeEntity, id: string): 0 | 1 | 2 {
+  for (const syn of ent.activeSynergies) {
+    if (syn.id === id) return syn.tier;
+  }
+  return 0;
+}
+
+function isMagIceImmune(ent: RuntimeEntity): boolean {
+  return (
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1)
+  );
+}
+
+function isMagConveyorImmune(ent: RuntimeEntity): boolean {
+  return (
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 2)
+  );
+}
 
 export const PLATFORM_DROP_MS = 230;
 export const FLIP_DURATION_MS = 680;
@@ -59,12 +94,13 @@ export function applyHorizontalMovement(
   moveDir: number,
   dtSec: number,
   canControl: boolean,
+  platforms: readonly PlatformDef[] = [],
 ): void {
   const chassis = getChassisById(ent.blueprint.chassisId);
   const effectiveDir = canControl ? clamp(moveDir, -1, 1) : 0;
 
-  if (ent.flags.dashing) {
-    // Drill dash manages its own momentum with minimal drag.
+  if (ent.flags.dashing || ent.dashTimerMs > 0) {
+    // Drill / thruster dash manages its own momentum with minimal drag.
     ent.vx *= Math.pow(0.88, dtSec * 60);
     return;
   }
@@ -73,18 +109,56 @@ export function applyHorizontalMovement(
     return;
   }
 
-  const grip = chassis.profile.grip;
+  const stoodPlat =
+    ent.flags.grounded && ent.standingPlatformIdx >= 0 ? platforms[ent.standingPlatformIdx] : undefined;
+  const rawFriction =
+    stoodPlat && !stoodPlat.broken && stoodPlat.friction !== undefined ? stoodPlat.friction : 1;
+  const surfaceFriction = rawFriction < 1 && isMagIceImmune(ent) ? 1 : clamp(rawFriction, 0.08, 1.5);
+  const grip = chassis.profile.grip * surfaceFriction;
+
   const frenzyMult =
     ent.blueprint.hullId === 'hull_spike' &&
     hasPartMilestone(ent.blueprint, 'hull', 2) &&
     ent.postMeleeBuffTimerMs > 0
       ? 1.22
       : 1;
-  const maxSpeed = ent.stats.moveSpeed * frenzyMult;
+  const viperPostDashMult =
+    ent.blueprint.hullId === 'hull_viper' &&
+    hasPartMilestone(ent.blueprint, 'hull', 2) &&
+    ent.postMeleeBuffTimerMs > 0
+      ? 1.15
+      : 1;
+  const aerialMult = getSynergyTier(ent, 'aerial') >= 1 ? 1.1 : 1;
+  const shredSpeedMult =
+    getSynergyTier(ent, 'shred') >= 2 && ent.comboCount >= 6 ? 1.12 : 1;
+  const servoMult = 1 + countChipStacks(ent, 'chip_servo_boost') * 0.14;
+  const cryoMult = ent.cryoSlowTimerMs > 0 && !isMagIceImmune(ent) ? 0.7 : 1;
+  const berserkMult = ent.eliteKind === 'berserk' ? 1.28 : 1;
+  const overdriveSpeedMult =
+    ent.overdriveActiveMs > 0 && getPilotOverdrive(ent.blueprint.pilotId).effectKey === 'phantom_blade'
+      ? 1.45
+      : 1;
+
+  const maxSpeed =
+    ent.stats.moveSpeed *
+    frenzyMult *
+    viperPostDashMult *
+    aerialMult *
+    shredSpeedMult *
+    servoMult *
+    cryoMult *
+    berserkMult *
+    overdriveSpeedMult;
   const targetVx = effectiveDir * maxSpeed;
 
+  const omniDrift =
+    ent.blueprint.chassisId === 'chassis_omni_wheel' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1) &&
+    effectiveDir !== 0 &&
+    ent.vx * effectiveDir < 0;
+
   if (effectiveDir !== 0 && !ent.flags.flipped && ent.flags.stunnedTimerMs <= 0) {
-    const accel = (ent.flags.grounded ? GROUND_ACCEL : AIR_ACCEL) * grip;
+    const accel = (ent.flags.grounded ? GROUND_ACCEL : AIR_ACCEL) * grip * (omniDrift ? 2.4 : 1);
     if (ent.vx < targetVx) {
       ent.vx = Math.min(targetVx, ent.vx + accel * dtSec);
     } else if (ent.vx > targetVx) {
@@ -97,6 +171,166 @@ export function applyHorizontalMovement(
       ent.vx = 0;
     } else {
       ent.vx -= Math.sign(ent.vx) * decel * dtSec;
+    }
+  }
+}
+
+export function tryDash(
+  ent: RuntimeEntity,
+  moveDir: number,
+  input: InputState,
+  events: EventQueue,
+  onDashStart?: (ent: RuntimeEntity) => void,
+): boolean {
+  const dashHeld = Boolean(input.dash);
+  const pressed = dashHeld && !ent.dashPrevInput;
+  ent.dashPrevInput = dashHeld;
+
+  if (!pressed || !ent.alive) return false;
+  if (ent.flags.stunnedTimerMs > 0 || ent.flags.flipped || ent.flags.shielding) return false;
+  if (ent.dashCooldownMs > 0 || ent.dashTimerMs > 0) return false;
+
+  const dir: 1 | -1 = moveDir > 0.1 ? 1 : moveDir < -0.1 ? -1 : ent.facing;
+  const viperM1 = ent.blueprint.hullId === 'hull_viper' && hasPartMilestone(ent.blueprint, 'hull', 1);
+  const viperM2 = ent.blueprint.hullId === 'hull_viper' && hasPartMilestone(ent.blueprint, 'hull', 2);
+  const magM1 = ent.blueprint.chassisId === 'chassis_mag_track' && hasPartMilestone(ent.blueprint, 'chassis', 1);
+  const omniM2 = ent.blueprint.chassisId === 'chassis_omni_wheel' && hasPartMilestone(ent.blueprint, 'chassis', 2);
+  const aerialTier2 = getSynergyTier(ent, 'aerial') >= 2;
+  const servoStacks = countChipStacks(ent, 'chip_servo_boost');
+
+  const cooldownScale =
+    (viperM1 ? 0.75 : 1) *
+    (aerialTier2 ? 0.7 : 1) *
+    Math.max(0.45, 1 - servoStacks * 0.2);
+  const maxCd = Math.round(DASH_COOLDOWN_MS * cooldownScale);
+  const durationMs = magM1 || omniM2 ? 280 : DASH_DURATION_MS;
+  const invulnMs = viperM1 ? 220 : DASH_INVULN_MS;
+  const speed = Math.max(540, ent.stats.moveSpeed * (omniM2 ? 2.28 : magM1 ? 2.18 : 2.0));
+
+  ent.dashDir = dir;
+  ent.facing = dir;
+  ent.dashTimerMs = durationMs;
+  ent.dashCooldownMs = maxCd;
+  ent.dashMaxCooldownMs = maxCd;
+  ent.dashArcTimerMs = magM1 ? 10 : 0;
+  ent.flags.dashing = true;
+  ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, invulnMs);
+  ent.vx = dir * speed;
+  ent.vy = Math.min(ent.vy, 0);
+
+  if (viperM2) {
+    ent.viperFirstStrikeReady = true;
+    ent.postMeleeBuffTimerMs = Math.max(ent.postMeleeBuffTimerMs, 2000);
+  }
+
+  events.emitAudio('dash_boost', { volume: 0.65, pitch: viperM1 ? 1.18 : 1 });
+  events.emitVfx('afterimage', ent.x, ent.y + ent.height * 0.5, {
+    dx: -dir * 38,
+    radius: Math.max(ent.width, ent.height) * 0.6,
+    color: magM1 ? '#66f0ff' : viperM1 ? '#c57aff' : '#5ee3ff',
+    intensity: 1,
+    durationMs: 260,
+  });
+  events.emitVfx('boost', ent.x - dir * (ent.width * 0.45), ent.y + ent.height * 0.58, {
+    angle: dir === 1 ? Math.PI : 0,
+    radius: 36,
+    color: magM1 ? '#66f0ff' : '#ffd452',
+    secondaryColor: '#ffffff',
+    intensity: 1,
+    durationMs: 220,
+  });
+
+  onDashStart?.(ent);
+  return true;
+}
+
+export function stepDash(
+  ent: RuntimeEntity,
+  dtMs: number,
+  events: EventQueue,
+): void {
+  if (ent.dashCooldownMs > 0) {
+    ent.dashCooldownMs = Math.max(0, ent.dashCooldownMs - dtMs);
+  }
+
+  if (ent.dashTimerMs <= 0) return;
+
+  const prevMs = ent.dashTimerMs;
+  ent.dashTimerMs = Math.max(0, ent.dashTimerMs - dtMs);
+
+  // Stop active dash cleanly if stunned/flipped.
+  if (ent.flags.stunnedTimerMs > 0 || ent.flags.flipped || !ent.alive) {
+    ent.dashTimerMs = 0;
+    if (!ent.flags.meleeActive) ent.flags.dashing = false;
+    return;
+  }
+
+  const targetSpeed = Math.max(460, ent.stats.moveSpeed * 1.85);
+  ent.vx = ent.dashDir * Math.max(Math.abs(ent.vx), targetSpeed);
+  ent.flags.dashing = true;
+
+  if (Math.floor(prevMs / 55) !== Math.floor(ent.dashTimerMs / 55)) {
+    events.emitVfx('afterimage', ent.x, ent.y + ent.height * 0.5, {
+      dx: -ent.dashDir * 28,
+      radius: Math.max(ent.width, ent.height) * 0.55,
+      color: '#5ee3ff',
+      intensity: 0.72,
+      durationMs: 210,
+    });
+  }
+
+  if (
+    ent.blueprint.chassisId === 'chassis_mag_track' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 1)
+  ) {
+    ent.dashArcTimerMs -= dtMs;
+    if (ent.dashArcTimerMs <= 0) {
+      ent.dashArcTimerMs = 55;
+      events.emitVfx('lightning', ent.x - ent.dashDir * 16, ent.y + ent.height * 0.75, {
+        dx: -ent.dashDir * 44,
+        dy: -12 + (Math.sin(ent.dashTimerMs * 0.2) * 14),
+        color: '#66f0ff',
+        intensity: 0.95,
+        durationMs: 170,
+      });
+    }
+  }
+
+  if (ent.dashTimerMs <= 0) {
+    if (!ent.flags.meleeActive) {
+      ent.flags.dashing = false;
+    }
+    ent.vx *= 0.62;
+  }
+}
+
+export function stepUpdraftVents(
+  hazards: readonly RuntimeHazard[],
+  entities: RuntimeEntity[],
+  dtSec: number,
+  events: EventQueue,
+): void {
+  if (hazards.length === 0) return;
+  for (const h of hazards) {
+    if (h.kind !== 'updraft_vent' || !h.active) continue;
+    for (const ent of entities) {
+      if (!ent.alive) continue;
+      const inX = ent.x + ent.width * 0.4 > h.x && ent.x - ent.width * 0.4 < h.x + h.width;
+      const inY = ent.y + ent.height >= h.y && ent.y <= h.y + h.height;
+      if (!inX || !inY) continue;
+      const wasGrounded = ent.flags.grounded;
+      ent.vy = Math.max(-520, ent.vy - (GRAVITY + 820) * dtSec);
+      ent.flags.grounded = false;
+      ent.standingPlatformIdx = -1;
+      ent.airJumpsLeft = ent.stats.airJumps;
+      if (wasGrounded) {
+        events.emitVfx('boost', ent.x, ent.y + ent.height, {
+          radius: 32,
+          color: '#b7f3ff',
+          intensity: 0.7,
+          durationMs: 200,
+        });
+      }
     }
   }
 }
@@ -282,10 +516,22 @@ export function applyKnockback(
     target.flags.grounded &&
     target.blueprint.chassisId === 'chassis_twin_tread' &&
     hasPartMilestone(target.blueprint, 'chassis', 2);
+  const titanFortress =
+    target.blueprint.hullId === 'hull_titan' &&
+    hasPartMilestone(target.blueprint, 'hull', 2);
+  const ironAegisActive =
+    target.overdriveActiveMs > 0 &&
+    getPilotOverdrive(target.blueprint.pilotId).effectKey === 'iron_aegis';
+  const heavyTier2 = getSynergyTier(target, 'heavy') >= 2;
+  const dashSuperArmor = target.dashTimerMs > 0;
 
   let resist = 1;
-  if (drillSuperArmor) resist *= 0.2;
+  if (drillSuperArmor || ironAegisActive) resist *= 0.22;
+  else if (titanFortress) resist *= 0.45;
   else if (treadAnchor) resist *= 0.55;
+  if (heavyTier2) resist *= 0.6;
+
+  const antiFlip = drillSuperArmor || ironAegisActive || titanFortress || dashSuperArmor;
 
   const massScale = clamp(70 / Math.max(35, target.stats.weight), 0.58, 1.38) * resist;
   target.vx += kx * massScale;
@@ -295,13 +541,13 @@ export function applyKnockback(
       target.flags.grounded = false;
     }
   }
-  if (!drillSuperArmor && stunMs > 0) {
+  if (!drillSuperArmor && !ironAegisActive && stunMs > 0) {
     target.flags.stunnedTimerMs = Math.max(
       target.flags.stunnedTimerMs,
-      treadAnchor ? Math.round(stunMs * 0.6) : stunMs,
+      treadAnchor || titanFortress ? Math.round(stunMs * 0.6) : stunMs,
     );
   }
-  if (!drillSuperArmor && flip) {
+  if (!antiFlip && flip) {
     target.flags.flipped = true;
     const dur = treadAnchor ? Math.round(FLIP_DURATION_MS * 0.5) : FLIP_DURATION_MS;
     target.flipDurationMs = Math.max(target.flipDurationMs, dur);
@@ -318,6 +564,7 @@ export function stepEntityPhysics(
   events: EventQueue,
   props: readonly RuntimeProp[] = [],
   onHardLanding?: (ent: RuntimeEntity, impactVy: number) => void,
+  gravityScale = 1,
 ): void {
   const dtMs = dtSec * 1000;
   const chassis = getChassisById(ent.blueprint.chassisId);
@@ -346,7 +593,8 @@ export function stepEntityPhysics(
   if (wasGrounded && prevStandingIdx >= 0 && ent.dropThroughTimerMs <= 0 && ent.vy >= 0 && !isActiveDrone) {
     const carrier = platforms[prevStandingIdx];
     if (carrier && !carrier.broken) {
-      carryX = ((carrier.vx ?? 0) + (carrier.conveyorSpeed ?? 0)) * dtSec;
+      const beltSpeed = isMagConveyorImmune(ent) ? 0 : (carrier.conveyorSpeed ?? 0);
+      carryX = ((carrier.vx ?? 0) + beltSpeed) * dtSec;
       carryY = (carrier.vy ?? 0) * dtSec;
     }
   }
@@ -364,11 +612,11 @@ export function stepEntityPhysics(
     ent.vy = clamp(ent.vy + springAccel * dtSec, -360, 360);
     ent.legPhase += dtSec * 3.8;
   } else {
-    // Apply gravity (softened slightly on hover jet chassis when descending).
+    // Apply gravity (softened slightly on hover jet chassis when descending; respects low-gravity mutator).
     const gravityFactor =
-      chassis.profile.hoverLift > 0 && ent.vy > 0 && !ent.flags.flipped
+      (chassis.profile.hoverLift > 0 && ent.vy > 0 && !ent.flags.flipped
         ? 1 - chassis.profile.hoverLift * 0.72
-        : 1;
+        : 1) * gravityScale;
     ent.vy = Math.min(MAX_FALL_SPEED, ent.vy + GRAVITY * gravityFactor * dtSec);
   }
 
@@ -695,6 +943,8 @@ export function resolveEntityCollisions(
       const bCanRam = !b.flags.flipped && b.flags.stunnedTimerMs <= 0;
       const aSpikeM1 = a.blueprint.hullId === 'hull_spike' && hasPartMilestone(a.blueprint, 'hull', 1) ? 12 : 0;
       const bSpikeM1 = b.blueprint.hullId === 'hull_spike' && hasPartMilestone(b.blueprint, 'hull', 1) ? 12 : 0;
+      const aOmniM2 = a.blueprint.chassisId === 'chassis_omni_wheel' && hasPartMilestone(a.blueprint, 'chassis', 2);
+      const bOmniM2 = b.blueprint.chassisId === 'chassis_omni_wheel' && hasPartMilestone(b.blueprint, 'chassis', 2);
 
       if (closingSpeed > MIN_RAM_SPEED || a.flags.dashing || b.flags.dashing) {
         const aDashingToward = a.flags.dashing && aCanRam && aToward >= 0;
@@ -710,13 +960,25 @@ export function resolveEntityCollisions(
         if (equalHeadOn) {
           // Equal head-on clash: split damage in half for both vehicles.
           if (a.ramCooldownMs <= 0) {
-            const ramDmg = (8 + hullA.profile.ramDamageBonus + aSpikeM1 + (a.flags.dashing ? 12 : 0)) * 0.5;
+            const ramDmg =
+              (8 + hullA.profile.ramDamageBonus + aSpikeM1 + (a.flags.dashing ? 12 : 0)) *
+              (aOmniM2 ? 2 : 1) *
+              0.5;
             callbacks.onContactDamage(a, b, ramDmg, dirAB * 165, -125, 'ram');
+            if (aOmniM2 && a.overdriveChargeLockMs <= 0 && a.overdriveActiveMs <= 0) {
+              a.overdriveGauge = Math.min(100, a.overdriveGauge + 12);
+            }
             a.ramCooldownMs = 380;
           }
           if (b.ramCooldownMs <= 0) {
-            const ramDmg = (8 + hullB.profile.ramDamageBonus + bSpikeM1 + (b.flags.dashing ? 12 : 0)) * 0.5;
+            const ramDmg =
+              (8 + hullB.profile.ramDamageBonus + bSpikeM1 + (b.flags.dashing ? 12 : 0)) *
+              (bOmniM2 ? 2 : 1) *
+              0.5;
             callbacks.onContactDamage(b, a, ramDmg, -dirAB * 165, -125, 'ram');
+            if (bOmniM2 && b.overdriveChargeLockMs <= 0 && b.overdriveActiveMs <= 0) {
+              b.overdriveGauge = Math.min(100, b.overdriveGauge + 12);
+            }
             b.ramCooldownMs = 380;
           }
         } else if (
@@ -724,8 +986,13 @@ export function resolveEntityCollisions(
           (aDashingToward || (closingSpeed > MIN_RAM_SPEED && aToward > bToward && aToward > MIN_RAM_SPEED * 0.35))
         ) {
           if (a.ramCooldownMs <= 0) {
-            const ramDmg = 8 + hullA.profile.ramDamageBonus + aSpikeM1 + (a.flags.dashing ? 12 : 0);
+            const ramDmg =
+              (8 + hullA.profile.ramDamageBonus + aSpikeM1 + (a.flags.dashing ? 12 : 0)) *
+              (aOmniM2 ? 2 : 1);
             callbacks.onContactDamage(a, b, ramDmg, dirAB * 180, -140, 'ram');
+            if (aOmniM2 && a.overdriveChargeLockMs <= 0 && a.overdriveActiveMs <= 0) {
+              a.overdriveGauge = Math.min(100, a.overdriveGauge + 12);
+            }
             a.ramCooldownMs = 380;
           }
         } else if (
@@ -733,8 +1000,13 @@ export function resolveEntityCollisions(
           (bDashingToward || (closingSpeed > MIN_RAM_SPEED && bToward > aToward && bToward > MIN_RAM_SPEED * 0.35))
         ) {
           if (b.ramCooldownMs <= 0) {
-            const ramDmg = 8 + hullB.profile.ramDamageBonus + bSpikeM1 + (b.flags.dashing ? 12 : 0);
+            const ramDmg =
+              (8 + hullB.profile.ramDamageBonus + bSpikeM1 + (b.flags.dashing ? 12 : 0)) *
+              (bOmniM2 ? 2 : 1);
             callbacks.onContactDamage(b, a, ramDmg, -dirAB * 180, -140, 'ram');
+            if (bOmniM2 && b.overdriveChargeLockMs <= 0 && b.overdriveActiveMs <= 0) {
+              b.overdriveGauge = Math.min(100, b.overdriveGauge + 12);
+            }
             b.ramCooldownMs = 380;
           }
         }
@@ -796,15 +1068,23 @@ export function resolveEntityCollisions(
       }
 
       // Player spike hull ram / dash impact against Boss.
+      const entOmniM2 =
+        ent.blueprint.chassisId === 'chassis_omni_wheel' &&
+        hasPartMilestone(ent.blueprint, 'chassis', 2);
       if (
         callbacks.onBossHitByEntity &&
         ent.ramCooldownMs <= 0 &&
         !ent.flags.flipped &&
         ent.flags.stunnedTimerMs <= 0 &&
-        ((closingToBoss > MIN_RAM_SPEED && hull.profile.ramDamageBonus > 0) || ent.flags.dashing)
+        ((closingToBoss > MIN_RAM_SPEED && (hull.profile.ramDamageBonus > 0 || entOmniM2)) || ent.flags.dashing)
       ) {
-        const ramDmg = 8 + hull.profile.ramDamageBonus + spikeM1 + (ent.flags.dashing ? 12 : 0);
+        const ramDmg =
+          (8 + hull.profile.ramDamageBonus + spikeM1 + (ent.flags.dashing ? 12 : 0)) *
+          (entOmniM2 ? 2 : 1);
         callbacks.onBossHitByEntity(ent, boss, ramDmg, hitX, hitY, 'ram');
+        if (entOmniM2 && ent.overdriveChargeLockMs <= 0 && ent.overdriveActiveMs <= 0) {
+          ent.overdriveGauge = Math.min(100, ent.overdriveGauge + 12);
+        }
         ent.ramCooldownMs = 380;
       }
 

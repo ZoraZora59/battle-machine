@@ -108,8 +108,8 @@ export function computeCombatStats(
   // Extra mass gently trims speed and jump while adding slight stability against recoil.
   const weightOffset = weight - 70;
 
-  const hp = Math.round(clamp(sum('hp') + upg.hp, 150, hasUpgrades ? 680 : 520));
-  const armor = Math.round(clamp(sum('armor') + upg.armor, 0, hasUpgrades ? 75 : 55));
+  const hp = Math.round(clamp(sum('hp') + upg.hp, 150, hasUpgrades ? 740 : 520));
+  const armor = Math.round(clamp(sum('armor') + upg.armor, 0, hasUpgrades ? 80 : 55));
   const moveSpeed = round1(
     clamp(sum('moveSpeed') - weightOffset * 1.15 + upg.moveSpeed, 165, hasUpgrades ? 450 : 390),
   );

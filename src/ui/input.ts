@@ -2,6 +2,7 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   createNeutralInput,
+  type GameMode,
   type InputState,
 } from '@shared/index';
 
@@ -51,6 +52,11 @@ function isResultDialogOpen(): boolean {
   return Boolean(dlg?.open);
 }
 
+function isChipDraftDialogOpen(): boolean {
+  const dlg = document.getElementById('chip-draft-dialog') as HTMLDialogElement | null;
+  return Boolean(dlg?.open);
+}
+
 const MOUSE_MOVE_DEADZONE_PX = 3;
 
 export class InputManager {
@@ -62,6 +68,7 @@ export class InputManager {
   private battleActive = false;
   private resultActive = false;
   private local2P = false;
+  private isPvp = true;
   private gestureListenersActive = false;
 
   private mouseLeftDown = false;
@@ -162,10 +169,22 @@ export class InputManager {
     }
   }
 
-  setMode(opts: { battleActive: boolean; local2P: boolean; resultActive?: boolean }): void {
+  setBattleMode(mode: GameMode): void {
+    this.isPvp = mode === 'pvp';
+  }
+
+  setMode(opts: {
+    battleActive: boolean;
+    local2P: boolean;
+    resultActive?: boolean;
+    isPvp?: boolean;
+  }): void {
     this.battleActive = opts.battleActive;
     this.resultActive = Boolean(opts.resultActive);
     this.local2P = opts.local2P;
+    if (typeof opts.isPvp === 'boolean') {
+      this.isPvp = opts.isPvp;
+    }
     if (!opts.battleActive) {
       this.mouseLeftDown = false;
       this.mouseMiddleDown = false;
@@ -184,10 +203,11 @@ export class InputManager {
       firingPrimary: this.mouseLeftDown,
       firingSecondary: this.mouseRightDown || this.keys.has('KeyF'),
       shielding:
-        this.mouseMiddleDown ||
-        this.keys.has('ShiftLeft') ||
-        this.keys.has('ShiftRight') ||
-        this.keys.has('KeyQ'),
+        this.isPvp &&
+        (this.mouseMiddleDown ||
+          this.keys.has('ShiftLeft') ||
+          this.keys.has('ShiftRight') ||
+          this.keys.has('KeyQ')),
     };
   }
 
@@ -212,7 +232,7 @@ export class InputManager {
     this.reset();
   }
 
-  private applyGamepad(gp: Gamepad, target: InputState, facing: 1 | -1): boolean {
+  private applyGamepad(gp: Gamepad, target: InputState, facing: 1 | -1, pvpMode: boolean): boolean {
     const deadzone = 0.25;
     const ax = gp.axes[0] ?? 0;
     const ay = gp.axes[1] ?? 0;
@@ -228,7 +248,12 @@ export class InputManager {
     if (gp.buttons[0]?.pressed || gp.buttons[4]?.pressed) target.jump = true;
     if (gp.buttons[2]?.pressed || gp.buttons[7]?.pressed) target.firePrimary = true;
     if (gp.buttons[1]?.pressed || gp.buttons[6]?.pressed) target.fireSecondary = true;
-    if (gp.buttons[3]?.pressed || gp.buttons[5]?.pressed) target.shield = true;
+    if (pvpMode) {
+      if (gp.buttons[3]?.pressed || gp.buttons[5]?.pressed) target.shield = true;
+    } else {
+      if (gp.buttons[5]?.pressed) target.dash = true;
+      if (gp.buttons[3]?.pressed) target.overdrive = true;
+    }
     if (gp.buttons[8]?.pressed) target.interact = true;
 
     const rx = gp.axes[2] ?? 0;
@@ -260,12 +285,24 @@ export class InputManager {
     p1.firePrimary = this.keys.has('KeyJ') || (!this.local2P && this.mouseLeftDown);
     p1.fireSecondary =
       this.keys.has('KeyK') || (!this.local2P && (this.mouseRightDown || this.keys.has('KeyF')));
-    p1.shield =
-      this.keys.has('KeyL') ||
-      this.keys.has('ShiftLeft') ||
-      (!this.local2P &&
-        (this.keys.has('ShiftRight') || this.keys.has('KeyQ') || this.mouseMiddleDown));
     p1.interact = this.keys.has('KeyE');
+
+    if (this.isPvp) {
+      // Preserve exact PVP bindings with zero conflicts (2P local / online).
+      p1.shield =
+        this.keys.has('KeyL') ||
+        this.keys.has('ShiftLeft') ||
+        (!this.local2P &&
+          (this.keys.has('ShiftRight') || this.keys.has('KeyQ') || this.mouseMiddleDown));
+      p1.dash = false;
+      p1.overdrive = false;
+    } else {
+      // Non-PVP modes (pve, endless, boss_rush, tutorial, test_range): dash & overdrive.
+      p1.shield = false;
+      p1.dash =
+        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyL');
+      p1.overdrive = this.keys.has('KeyQ') || this.keys.has('KeyX');
+    }
 
     const baseFacing = p1Ref?.facing ?? 1;
     let p1Aim = baseFacing >= 0 ? 0 : Math.PI;
@@ -315,7 +352,8 @@ export class InputManager {
     }
 
     // Basic Gamepad support (pad 0 -> P1, pad 1 -> P2 in local 2P)
-    const gamepads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    const gamepads =
+      typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
     const connected = Array.from(gamepads).filter((g): g is Gamepad => Boolean(g && g.connected));
     const gp0 = connected[0];
     if (gp0) {
@@ -324,12 +362,12 @@ export class InputManager {
         this.options.onTogglePause?.();
       }
       this.lastGamepadPausePressed = startPressed;
-      this.applyGamepad(gp0, p1, baseFacing);
+      this.applyGamepad(gp0, p1, baseFacing, this.isPvp);
     } else {
       this.lastGamepadPausePressed = false;
     }
     if (this.local2P && connected[1]) {
-      this.applyGamepad(connected[1], p2, p2Facing);
+      this.applyGamepad(connected[1], p2, p2Facing, true);
     }
 
     return { p1, p2 };
@@ -438,6 +476,9 @@ export class InputManager {
     }
 
     if (hasOpenModalDialog()) {
+      if (isChipDraftDialogOpen()) {
+        return;
+      }
       if (!e.repeat) {
         if (code === 'KeyP' && isPauseDialogOpen() && this.battleActive) {
           e.preventDefault();
