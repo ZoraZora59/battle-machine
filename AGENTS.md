@@ -42,4 +42,24 @@
 ```
 - 路径别名：`@shared/*`, `@engine/*`, `@render/*`, `@ui/*`。
 - 提交前必须保证 `typecheck` 与 `build` 零错误。
-- **发布部署 SOP**：每次推送代码至远端后，必须按本机全局 `AGENTS.md` 中的 `battle-machine` 部署 SOP 同步构建前后端产物并更新线上部署（`https://battle.zorazora.cn`），完成健康检查与资源验证后再汇报完成。
+
+## 上线部署 SOP（每次推送代码后必须执行）
+
+目标站点：`https://battle.zorazora.cn`（`ssh aliyun`，不记录凭证）。每次 `git push` 后必须同步更新线上部署：
+
+1. **本地构建前后端产物**：
+   ```bash
+   /Users/zora/.local/bin/mise exec -- pnpm build && /Users/zora/.local/bin/mise exec -- pnpm build:server
+   ```
+2. **同步前端静态产物并修正属主**（保留宝塔 `.user.ini`）：
+   ```bash
+   rsync -avz --delete --exclude='.user.ini' --no-owner --no-group dist/ aliyun:/www/wwwroot/battle.zorazora.cn/ && ssh aliyun 'chown -R www:www /www/wwwroot/battle.zorazora.cn/index.html /www/wwwroot/battle.zorazora.cn/assets'
+   ```
+3. **原子替换联机服务端并重启 PM2**：
+   ```bash
+   scp dist-server/server.mjs aliyun:/www/wwwroot/battle-machine-ws/server.mjs.tmp && ssh aliyun 'mv /www/wwwroot/battle-machine-ws/server.mjs.tmp /www/wwwroot/battle-machine-ws/server.mjs && pm2 startOrRestart /www/wwwroot/battle-machine-ws/ecosystem.config.cjs --update-env && pm2 save'
+   ```
+4. **线上验收**：
+   - `ssh aliyun 'pm2 status battle-machine-ws && pm2 logs battle-machine-ws --lines 15 --nostream'` 确认 `online` 且无异常日志；
+   - `curl -fsS https://battle.zorazora.cn/health` 返回 `ok: true`；
+   - 线上 `index.html` 与 `dist/index.html` 完全一致，且新哈希 JS/CSS 与新增静态资源均返回 HTTP 200。
