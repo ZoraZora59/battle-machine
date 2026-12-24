@@ -77,7 +77,7 @@ export const MIN_RAM_SPEED = 185;
 export const CONTACT_SAW_INTERVAL_MS = 140;
 
 function clampEntityX(ent: RuntimeEntity, bounds: WorldBounds): void {
-  const halfW = ent.width / 2;
+  const halfW = (ent.width * ent.sizeScale) / 2;
   const minX = bounds.wallInset + halfW;
   const maxX = bounds.unlockRightWall
     ? bounds.worldWidth - halfW * 0.25
@@ -97,6 +97,7 @@ export function applyHorizontalMovement(
   dtSec: number,
   canControl: boolean,
   platforms: readonly PlatformDef[] = [],
+  partySpeedBonus = 1,
 ): void {
   const chassis = getChassisById(ent.blueprint.chassisId);
   const effectiveDir = canControl ? clamp(moveDir, -1, 1) : 0;
@@ -140,6 +141,9 @@ export function applyHorizontalMovement(
     ent.overdriveActiveMs > 0 && getPilotOverdrive(ent.blueprint.pilotId).effectKey === 'phantom_blade'
       ? 1.45
       : 1;
+  const springBootsMult = ent.springBootsTimerMs > 0 ? 1.25 : 1;
+  const jackpotSpeedMult = ent.jackpotTimerMs > 0 ? 1.28 : 1;
+  const shrunkSpeedMult = ent.shrunkTimerMs > 0 ? 1.18 : 1;
 
   const maxSpeed =
     ent.stats.moveSpeed *
@@ -150,7 +154,11 @@ export function applyHorizontalMovement(
     servoMult *
     cryoMult *
     berserkMult *
-    overdriveSpeedMult;
+    overdriveSpeedMult *
+    springBootsMult *
+    jackpotSpeedMult *
+    shrunkSpeedMult *
+    partySpeedBonus;
   const targetVx = effectiveDir * maxSpeed;
 
   const omniDrift =
@@ -427,13 +435,17 @@ export function tryJump(
         slopeBoost = Math.min(115, uphillSpeed * 0.65);
       }
     }
-    ent.vy = -(ent.stats.jumpPower + slopeBoost);
+    const springJumpMult = ent.springBootsTimerMs > 0 ? 1.32 : 1;
+    ent.vy = -(ent.stats.jumpPower + slopeBoost) * springJumpMult;
     ent.flags.grounded = false;
     ent.standingPlatformIdx = -1;
     ent.coyoteTimerMs = 0;
     ent.jumpBufferTimerMs = 0;
-    ent.airJumpsLeft = ent.stats.airJumps;
-    events.emitAudio('jump', { volume: 0.42, pitch: 0.96 + Math.min(0.2, ent.stats.airJumps * 0.1) });
+    ent.airJumpsLeft = ent.stats.airJumps + (ent.springBootsTimerMs > 0 ? 1 : 0);
+    events.emitAudio(ent.springBootsTimerMs > 0 ? 'party_boing' : 'jump', {
+      volume: ent.springBootsTimerMs > 0 ? 0.56 : 0.42,
+      pitch: 0.96 + Math.min(0.2, ent.stats.airJumps * 0.1),
+    });
     events.emitVfx('smoke', ent.x, ent.y + ent.height, { radius: 16, intensity: 0.5 });
     // Scout Lv.3: brief evasion invulnerability, +1 mag ammo & counter damage buff on jump takeoff.
     if (
@@ -477,8 +489,12 @@ export function tryJump(
     // Mid-air double/triple jump consumes a fresh press.
     ent.airJumpsLeft -= 1;
     ent.jumpBufferTimerMs = 0;
-    ent.vy = -ent.stats.jumpPower * 0.92;
-    events.emitAudio('jump', { volume: 0.38, pitch: 1.18 });
+    const springJumpMult = ent.springBootsTimerMs > 0 ? 1.32 : 1;
+    ent.vy = -ent.stats.jumpPower * 0.92 * springJumpMult;
+    events.emitAudio(ent.springBootsTimerMs > 0 ? 'party_boing' : 'jump', {
+      volume: ent.springBootsTimerMs > 0 ? 0.52 : 0.38,
+      pitch: 1.18,
+    });
     events.emitVfx('shockwave', ent.x, ent.y + ent.height, {
       radius: 26,
       color: chassis.profile.hoverLift > 0 ? '#6be7ff' : '#ffd452',
@@ -917,6 +933,7 @@ export interface ContactCollisionCallbacks {
     knockX: number,
     knockY: number,
     reason: 'saw' | 'ram',
+    flip?: boolean,
   ) => void;
   onBossContact?: (boss: RuntimeBoss, victim: RuntimeEntity, rawDamage: number, knockX: number) => void;
   onBossHitByEntity?: (
@@ -951,8 +968,12 @@ export function resolveEntityCollisions(
       const b = entities[j]!;
       if (!b.alive) continue;
 
-      const rectA = getCenteredRect(a.x, a.y, a.width, a.height);
-      const rectB = getCenteredRect(b.x, b.y, b.width, b.height);
+      const wA = a.width * a.sizeScale;
+      const hA = a.height * a.sizeScale;
+      const wB = b.width * b.sizeScale;
+      const hB = b.height * b.sizeScale;
+      const rectA = getCenteredRect(a.x, a.y + a.height - hA, wA, hA);
+      const rectB = getCenteredRect(b.x, b.y + b.height - hB, wB, hB);
       if (!rectsOverlap(rectA, rectB)) continue;
 
       const overlapX = Math.min(rectA.right, rectB.right) - Math.max(rectA.left, rectB.left);
@@ -1027,6 +1048,18 @@ export function resolveEntityCollisions(
       const bSpikeM1 = b.blueprint.hullId === 'hull_spike' && hasPartMilestone(b.blueprint, 'hull', 1) ? 12 : 0;
       const aOmniM2 = a.blueprint.chassisId === 'chassis_omni_wheel' && hasPartMilestone(a.blueprint, 'chassis', 2);
       const bOmniM2 = b.blueprint.chassisId === 'chassis_omni_wheel' && hasPartMilestone(b.blueprint, 'chassis', 2);
+
+      const aGiantOrJackpot = a.giantTimerMs > 0 || a.jackpotTimerMs > 0;
+      const bGiantOrJackpot = b.giantTimerMs > 0 || b.jackpotTimerMs > 0;
+      if (aGiantOrJackpot !== bGiantOrJackpot && Math.abs(a.vx - b.vx) >= 90) {
+        const big = aGiantOrJackpot ? a : b;
+        const small = aGiantOrJackpot ? b : a;
+        if (!big.flags.flipped && big.flags.stunnedTimerMs <= 0 && big.ramCooldownMs <= 0) {
+          const knockDir = small.x >= big.x ? 1 : -1;
+          callbacks.onContactDamage(big, small, 18, knockDir * 320, -240, 'ram', true);
+          big.ramCooldownMs = 460;
+        }
+      }
 
       if (closingSpeed > MIN_RAM_SPEED || a.flags.dashing || b.flags.dashing) {
         const aDashingToward = a.flags.dashing && aCanRam && aToward >= 0;
