@@ -108,7 +108,39 @@ export function addOverdriveGauge(
 
   const voltBoost = getSynergyTier(ent, 'volt') >= 1 ? 1.25 : 1;
   const cellBoost = 1 + countChipStacks(ent, 'chip_overdrive_cell') * 0.45;
-  ent.overdriveGauge = clamp(ent.overdriveGauge + rawAmount * voltBoost * cellBoost, 0, 100);
+  const rankBoost =
+    ent.comboRank === 'SS'
+      ? 1.28
+      : ent.comboRank === 'S'
+        ? 1.18
+        : ent.comboRank === 'A'
+          ? 1.1
+          : 1;
+  ent.overdriveGauge = clamp(
+    ent.overdriveGauge + rawAmount * voltBoost * cellBoost * rankBoost,
+    0,
+    100,
+  );
+}
+
+/**
+ * Smoothly diminishes stacked offensive multipliers past 1.85x so synergies stay
+ * exciting without allowing one-frame boss melts.
+ */
+export function softCapOffenseMult(rawMult: number): number {
+  if (rawMult <= 1.85) return rawMult;
+  const excess = rawMult - 1.85;
+  return 1.85 + excess / (1 + excess * 0.95);
+}
+
+function getPelletFalloff(proj: RuntimeProjectile, hitX: number, hitY: number): number {
+  if (proj.kind !== 'pellet' || proj.originX === undefined || proj.originY === undefined) {
+    return 1;
+  }
+  const dist = Math.hypot(hitX - proj.originX, hitY - proj.originY);
+  if (dist <= 220) return 1;
+  if (dist >= 480) return 0.55;
+  return 1 - ((dist - 220) / (480 - 220)) * 0.45;
 }
 
 export function updateComboRank(ent: RuntimeEntity, events: CombatContext['events']): ComboRank {
@@ -689,8 +721,8 @@ export function getEffectiveAmmoRegenMs(ent: RuntimeEntity, mode: GameMode): num
   return Math.max(120, Math.round(ent.stats.ammoRegenMs * mult));
 }
 
-function getAmmoRefillStep(maxAmmo: number): number {
-  return maxAmmo >= 14 ? 2 : 1;
+function getAmmoRefillStep(ent: RuntimeEntity): number {
+  return ent.blueprint.primaryId === 'primary_twin_mg' ? 2 : 1;
 }
 
 function getWeaponHeatGain(id: PrimaryWeaponId): number {
@@ -870,11 +902,11 @@ export function applyDamageToEntity(
 
   const heavyTier = getSynergyTier(target, 'heavy');
   const effectiveArmor =
-    (target.armor + (heavyTier >= 1 ? 6 : 0) + (hasMutator(ctx, 'cryo_storm') ? 8 : 0)) *
+    (target.armor + (heavyTier >= 1 ? 5 : 0) + (hasMutator(ctx, 'cryo_storm') ? 8 : 0)) *
     (1 - clamp(options?.armorBypass ?? 0, 0, 0.9));
   let damage = rawDamage * getDamageMitigationFactor(effectiveArmor) * guardFactor;
-  if (heavyTier >= 2) damage *= 0.82;
-  else if (heavyTier === 1) damage *= 0.89;
+  if (heavyTier >= 2) damage *= 0.9;
+  else if (heavyTier === 1) damage *= 0.94;
 
   // Drill Lv.3: 60% damage reduction while dashing.
   if (
@@ -892,13 +924,13 @@ export function applyDamageToEntity(
   ) {
     damage *= 0.65;
   }
-  // Titan Lv.6 fortress core: 30% dmg reduction when low HP (<=45%).
+  // Titan Lv.6 fortress core: 20% dmg reduction when low HP (<=45%).
   if (
     target.blueprint.hullId === 'hull_titan' &&
     hasPartMilestone(target.blueprint, 'hull', 2) &&
     target.hp <= target.maxHp * 0.45
   ) {
-    damage *= 0.7;
+    damage *= 0.8;
   }
   // Knox overdrive Iron Aegis: 65% dmg reduction.
   if (
@@ -907,8 +939,10 @@ export function applyDamageToEntity(
   ) {
     damage *= 0.35;
   }
+
+  let offenseMult = 1;
   if (source && source.flags.overchargeTimerMs > 0) {
-    damage *= OVERCHARGE_MULT;
+    offenseMult *= OVERCHARGE_MULT;
   }
   // Dome Lv.3: tactical fire control boosts combo damage by 15%.
   if (
@@ -919,7 +953,7 @@ export function applyDamageToEntity(
     hasPartMilestone(source.blueprint, 'hull', 1) &&
     source.comboCount >= (ctx.mode === 'pvp' ? 2 : 4)
   ) {
-    damage *= 1.15;
+    offenseMult *= 1.15;
   }
   // Viper Lv.3: first-strike / backstab +25% crit damage.
   let bonusCrit = Boolean(options?.crit);
@@ -931,7 +965,7 @@ export function applyDamageToEntity(
     hasPartMilestone(source.blueprint, 'hull', 1) &&
     source.facing === target.facing
   ) {
-    damage *= 1.25;
+    offenseMult *= 1.25;
     bonusCrit = true;
   }
   // Viper Lv.6: post-dash first strike +40% crit damage.
@@ -944,24 +978,24 @@ export function applyDamageToEntity(
     hasPartMilestone(source.blueprint, 'hull', 2)
   ) {
     source.viperFirstStrikeReady = false;
-    damage *= 1.4;
+    offenseMult *= 1.4;
     bonusCrit = true;
   }
   // Aerial synergy tier 1: airborne +15% damage.
   if (source && !source.flags.grounded && getSynergyTier(source, 'aerial') >= 1) {
-    damage *= 1.15;
+    offenseMult *= 1.15;
   }
   // Cryo vulnerable (+15% damage taken when chilled).
   if (target.cryoSlowTimerMs > 0) {
-    damage *= 1.15;
+    offenseMult *= 1.15;
   }
-  // Chip: Executioner AI (crit chance +25% / +45% dmg vs target <40% HP).
+  // Chip: Executioner AI (crit chance +22% / +35% dmg vs target <40% HP).
   if (!options?.isBurn && !options?.isThorns && source && countChipStacks(source, 'chip_crit_executioner') > 0) {
     if (target.hp < target.maxHp * 0.4) {
-      damage *= 1.45;
+      offenseMult *= 1.35;
       bonusCrit = true;
-    } else if (ctx.rng() < 0.25) {
-      damage *= 1.5;
+    } else if (ctx.rng() < 0.22) {
+      offenseMult *= 1.5;
       bonusCrit = true;
     }
   }
@@ -974,10 +1008,12 @@ export function applyDamageToEntity(
     getPilotOverdrive(source.blueprint.pilotId).effectKey === 'cryo_nova' &&
     ctx.rng() < 0.4
   ) {
-    damage *= 1.45;
+    offenseMult *= 1.45;
     bonusCrit = true;
   }
-  // Daily mutator: glass cannon (+60% dmg dealt).
+  damage *= softCapOffenseMult(offenseMult);
+
+  // Daily mutator: glass cannon (+60% dmg dealt, independent mode modifier).
   if (hasMutator(ctx, 'glass_cannon')) {
     damage *= 1.6;
   }
@@ -986,7 +1022,8 @@ export function applyDamageToEntity(
   }
 
   const finalDamage = Math.max(1, Math.round(damage));
-  target.hp = Math.max(0, target.hp - finalDamage);
+  const prevHp = target.hp;
+  target.hp = Math.max(0, prevHp - finalDamage);
   target.hitFlash = 1;
   // Reset Bastion out-of-combat self-repair timer on non-burn hits.
   if (!options?.isThorns) {
@@ -1031,7 +1068,7 @@ export function applyDamageToEntity(
     (hasTitanThorns || hasBastionThorns) &&
     Math.hypot(source.x - target.x, source.y - target.y) <= (hasTitanThorns ? 185 : 155)
   ) {
-    const reflectPct = hasTitanThorns ? 0.3 : 0.18;
+    const reflectPct = hasTitanThorns ? 0.2 : 0.18;
     const thornsDmg = Math.max(2, Math.round(rawDamage * reflectPct));
     applyDamageToEntity(ctx, source, thornsDmg, target, {
       armorBypass: 0.25,
@@ -1096,6 +1133,44 @@ export function applyDamageToEntity(
   }
 
   if (target.hp <= 0) {
+    // Last-Stand anti-one-shot protection (non-PVP, once per zone/wave/boss, before Phoenix Core).
+    if (
+      target.isPlayer &&
+      ctx.mode !== 'pvp' &&
+      target.lastStandAvailable &&
+      prevHp > target.maxHp * 0.22
+    ) {
+      target.lastStandAvailable = false;
+      target.hp = Math.max(1, Math.round(target.maxHp * 0.08));
+      target.alive = true;
+      target.flags.invulnTimerMs = Math.max(target.flags.invulnTimerMs, 650);
+      target.flags.flipped = false;
+      target.flags.stunnedTimerMs = 0;
+      ctx.events.emitVfx('shockwave', target.x, target.y + target.height * 0.5, {
+        radius: 180,
+        color: '#ffd952',
+        intensity: 1.35,
+        durationMs: 360,
+      });
+      ctx.events.emitVfx('hit_text', target.x, target.y - 30, {
+        text: '绝境求生!',
+        color: '#ffd952',
+        intensity: 1.4,
+      });
+      ctx.events.emitAudio('shield_break', { volume: 0.88, pitch: 0.9 });
+      ctx.requestCameraShake(10);
+      ctx.requestHitstop?.(48);
+      for (const foe of ctx.entities) {
+        if (!foe.alive || !isHostileTeam(target.team, foe.team)) continue;
+        const dx = foe.x - target.x;
+        const dy = foe.y + foe.height * 0.5 - (target.y + target.height * 0.5);
+        if (Math.hypot(dx, dy) <= 180) {
+          applyKnockback(foe, (dx >= 0 ? 1 : -1) * 320, -180, 260, false);
+        }
+      }
+      return { dealt: finalDamage, blocked: false, killed: false };
+    }
+
     // Phoenix Core epic chip: revive once at 50% HP with radial clear blast!
     if (target.reviveAvailable && target.isPlayer) {
       target.reviveAvailable = false;
@@ -1188,7 +1263,7 @@ export function applyDamageToEntity(
     if (source && source.alive) {
       // Kill healing: Siphon Core chip & Vampiric Armor mutator.
       const vampPct =
-        countChipStacks(source, 'chip_vamp_core') * 0.12 +
+        countChipStacks(source, 'chip_vamp_core') * 0.1 +
         (source.isPlayer && hasMutator(ctx, 'vampiric_armor') ? 0.18 : 0);
       if (vampPct > 0 && source.hp < source.maxHp) {
         const heal = Math.max(2, Math.round(source.maxHp * vampPct));
@@ -1245,8 +1320,8 @@ export function applyDamageToBoss(
   const hitWeakPoint = !isBurn && boss.weakPointExposed && distToWeak <= 58;
   const effectiveArmor = boss.armor * (1 - clamp(armorBypass, 0, 0.9));
   let damage = rawDamage * getDamageMitigationFactor(effectiveArmor);
-  if (hitWeakPoint) damage *= WEAK_POINT_MULT;
-  if (source && source.flags.overchargeTimerMs > 0) damage *= OVERCHARGE_MULT;
+  let offenseMult = 1;
+  if (source && source.flags.overchargeTimerMs > 0) offenseMult *= OVERCHARGE_MULT;
   if (
     !isBurn &&
     source &&
@@ -1254,41 +1329,56 @@ export function applyDamageToBoss(
     hasPartMilestone(source.blueprint, 'hull', 1) &&
     source.comboCount >= 4
   ) {
-    damage *= 1.15;
+    offenseMult *= 1.15;
   }
   if (source && getSynergyTier(source, 'siege') >= 2) {
-    damage *= 1.18;
+    offenseMult *= 1.18;
   }
   if (boss.cryoSlowTimerMs && boss.cryoSlowTimerMs > 0) {
-    damage *= 1.15;
+    offenseMult *= 1.15;
   }
   if (!isBurn && source && countChipStacks(source, 'chip_crit_executioner') > 0 && boss.hp < boss.maxHp * 0.4) {
-    damage *= 1.45;
+    offenseMult *= 1.35;
   }
+  damage *= softCapOffenseMult(offenseMult);
+  // Independent Boss weak point & mode multipliers.
+  if (hitWeakPoint) damage *= WEAK_POINT_MULT;
   if (hasMutator(ctx, 'glass_cannon')) {
     damage *= 1.6;
   }
 
   const finalDamage = Math.max(1, Math.round(damage));
-  boss.hp = Math.max(0, boss.hp - finalDamage);
+  const prevHp = boss.hp;
+  let nextHp = Math.max(0, prevHp - finalDamage);
+  // Phase-lock gate prevents bursting straight past a Boss phase transition threshold.
+  if (boss.phaseThresholds.length > 0) {
+    for (const threshold of boss.phaseThresholds) {
+      if (prevHp > threshold && nextHp < threshold) {
+        nextHp = threshold;
+        break;
+      }
+    }
+  }
+  boss.hp = nextHp;
+  const actualDealt = Math.max(0, prevHp - nextHp);
   boss.hitFlash = 1;
 
   if (source) {
-    source.damageDealt += finalDamage;
+    source.damageDealt += actualDealt;
     if (source.isPlayer) {
-      ctx.stats.damageDealt += finalDamage;
+      ctx.stats.damageDealt += actualDealt;
       source.comboCount += 1;
       source.comboTimerMs = COMBO_WINDOW_MS;
       ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
       updateComboRank(source, ctx.events);
-      addOverdriveGauge(ctx, source, clamp(finalDamage * 0.1, 1.2, 6));
-      source.score += Math.round(finalDamage * (hitWeakPoint ? 1.5 : 0.6));
+      addOverdriveGauge(ctx, source, clamp(actualDealt * 0.1, 1.2, 6));
+      source.score += Math.round(actualDealt * (hitWeakPoint ? 1.5 : 0.6));
       ctx.stats.score = Math.round(source.score);
     }
   }
 
   ctx.events.emitVfx('hit_text', hitX, hitY - 8, {
-    text: hitWeakPoint ? `${finalDamage}!` : `${finalDamage}`,
+    text: hitWeakPoint ? `${actualDealt}!` : `${actualDealt}`,
     color: hitWeakPoint ? '#ffe066' : isBurn ? '#ff8a34' : '#ffab40',
     intensity: hitWeakPoint ? 1.3 : 0.85,
   });
@@ -1296,7 +1386,7 @@ export function applyDamageToBoss(
   if (!isBurn) {
     ctx.events.emitAudio(hitWeakPoint ? 'hit_crit' : 'hit_armor', { volume: hitWeakPoint ? 0.72 : 0.45 });
   }
-  ctx.onBossDamaged?.(boss, finalDamage);
+  ctx.onBossDamaged?.(boss, actualDealt);
 
   if (boss.hp <= 0) {
     boss.alive = false;
@@ -1347,10 +1437,10 @@ export function applyDamageToBoss(
         ctx.stats.score = Math.round(source.score);
       }
     }
-    return { dealt: finalDamage, blocked: false, killed: true };
+    return { dealt: actualDealt, blocked: false, killed: true };
   }
 
-  return { dealt: finalDamage, blocked: false, killed: false };
+  return { dealt: actualDealt, blocked: false, killed: false };
 }
 
 export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode): void {
@@ -1369,7 +1459,7 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
     return;
   }
 
-  const refillStep = getAmmoRefillStep(ent.maxAmmo);
+  const refillStep = getAmmoRefillStep(ent);
   const regenMs = getEffectiveAmmoRegenMs(ent, mode);
   // Scout Lv.6: +35% faster ammo regeneration while moving fast.
   const speedloadBoost =
@@ -1494,12 +1584,12 @@ export function tryFirePrimary(
       muzzleY = turretY + Math.sin(approxAngle) * profile.muzzleLength;
       const dx = dir * clamp(Math.abs(input.aimX - ent.x), 95, 740);
       const targetY = clamp(input.aimY ?? ent.y + ent.height, 140, ctx.bounds.groundY);
-      const flightTime = clamp(0.64 + Math.abs(dx) / 1350, 0.68, 1.18);
+      const flightTime = clamp(0.46 + Math.abs(dx) / 1550, 0.5, 0.92);
       const vx = dx / flightTime;
       const vy = clamp(
         (targetY - muzzleY - 0.5 * g * flightTime * flightTime) / flightTime,
         -1220,
-        -520,
+        -480,
       );
       angle = Math.atan2(vy, vx);
       computedMortarSpeed = Math.hypot(vx, vy);
@@ -1527,7 +1617,7 @@ export function tryFirePrimary(
   const spreadRad = ((ent.stats.spreadDeg * (siegeMode ? 0.5 : 1)) * Math.PI) / 180;
   const siegeTier = getSynergyTier(ent, 'siege');
   const siegeDmgMult = siegeTier >= 2 ? 1.22 : siegeTier === 1 ? 1.12 : 1;
-  const apChipMult = 1 + countChipStacks(ent, 'chip_ap_rounds') * 0.16;
+  const apChipMult = 1 + countChipStacks(ent, 'chip_ap_rounds') * 0.14;
   const blastChipMult = 1 + countChipStacks(ent, 'chip_blast_charge') * 0.25;
   const pyroBlastMult = getSynergyTier(ent, 'pyro') >= 2 ? 1.2 : 1;
   const siegeBlastMult = siegeTier >= 1 ? 1.18 : 1;
@@ -1561,26 +1651,24 @@ export function tryFirePrimary(
 
   const isShotgun = primary.id === 'primary_shotgun';
   const isMissile = primary.id === 'primary_missile';
-  const totalShots = isShotgun && shotgunMagnum ? burstCount + 1 : burstCount;
+  const totalShots = burstCount;
 
   for (let i = 0; i < totalShots; i++) {
-    const isSlug = isShotgun && shotgunMagnum && i === totalShots - 1;
     const fanSpread = isShotgun
       ? ((i - (burstCount - 1) / 2) / Math.max(1, burstCount - 1)) * spreadRad * 1.85 +
         (ctx.rng() - 0.5) * spreadRad * 0.25
       : isMissile
         ? ((i - (totalShots - 1) / 2) * 0.19) + (ctx.rng() - 0.5) * 0.05
         : (ctx.rng() - 0.5) * 2 * spreadRad;
-    const shotAngle = isSlug ? angle : angle + fanSpread;
+    const shotAngle = angle + fanSpread;
     const baseSpeed = computedMortarSpeed ?? ent.stats.projectileSpeed;
     const speed =
-      (isSlug ? baseSpeed * 1.15 : baseSpeed) *
-      (totalShots > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
+      baseSpeed * (totalShots > 1 ? 0.96 + ctx.rng() * 0.08 : 1);
     const offsetPerp = totalShots > 1 ? (i - (totalShots - 1) / 2) * (isShotgun ? 3.5 : 7) : 0;
     const px = muzzleX - Math.sin(angle) * offsetPerp;
     const py = muzzleY + Math.cos(angle) * offsetPerp;
     const burnFromMods =
-      (napalmStacks * 14 + (pyroTier1 ? 10 : 0) + (shotgunDragon || isSlug || missileThermo ? 16 : 0)) *
+      (napalmStacks * 14 + (pyroTier1 ? 10 : 0) + (shotgunDragon || missileThermo ? 16 : 0)) *
       (pyroTier1 ? 1.35 : 1);
     const chainDmg =
       (primary.id === 'primary_railgun' && primaryM1 ? ent.stats.primaryDamage * dmgScale * 0.45 : 0) +
@@ -1596,27 +1684,26 @@ export function tryFirePrimary(
       kind:
         ent.archetype === 'cryo_bomber'
           ? 'cryo_orb'
-          : isSlug
-            ? 'shell'
-            : profile.projectileKind,
+          : profile.projectileKind,
       x: px,
       y: py,
       prevX: px,
       prevY: py,
+      ...(profile.projectileKind === 'pellet' && ent.archetype !== 'cryo_bomber'
+        ? { originX: px, originY: py }
+        : {}),
       vx: Math.cos(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
       vy: Math.sin(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
       radius:
         ent.archetype === 'cryo_bomber'
           ? 9
-          : isSlug
-            ? 7.5
-            : profile.projectileRadius + (howitzerThermo || plasmaSingularity || missileThermo ? 1.5 : 0),
+          : profile.projectileRadius + (howitzerThermo || plasmaSingularity || missileThermo ? 1.5 : 0),
       angle: shotAngle,
-      damage: ent.stats.primaryDamage * dmgScale * (isSlug ? 2.1 : overheatedShot ? 1.25 : 1),
+      damage: ent.stats.primaryDamage * dmgScale * (overheatedShot ? 1.18 : 1),
       blastRadius:
         ent.archetype === 'cryo_bomber'
           ? 76
-          : isShotgun && !isSlug
+          : isShotgun
             ? (shotgunDragon ? 24 : 0)
             : blastRadiusScaled,
       color:
@@ -1624,7 +1711,7 @@ export function tryFirePrimary(
           ? '#6be7ff'
           : ent.archetype === 'sniper_mech'
             ? '#ff4c5b'
-            : isSlug || shotgunDragon
+            : shotgunDragon
               ? '#ff5f24'
               : overheatedShot
                 ? '#ff5733'
@@ -1639,7 +1726,7 @@ export function tryFirePrimary(
             ? 4200
             : isMissile
               ? 2900
-              : isShotgun && !isSlug
+              : isShotgun
                 ? 560
                 : profile.projectileKind === 'shell'
                   ? 2400
@@ -1653,17 +1740,19 @@ export function tryFirePrimary(
           ? 0.65
           : railSuperEmp
             ? 0.75
-            : missileThermo || overheatedShot
-              ? 0.45
-              : profile.projectileKind === 'rail'
-                ? 0.55
-                : mortarConcuss
-                  ? 0.4
-                  : primary.id === 'primary_howitzer' || isSlug
-                    ? 0.18
-                    : profile.projectileKind === 'plasma'
-                      ? 0.2
-                      : 0,
+            : overheatedShot
+              ? 0.3
+              : missileThermo
+                ? 0.25
+                : profile.projectileKind === 'rail'
+                  ? 0.55
+                  : mortarConcuss
+                    ? 0.4
+                    : primary.id === 'primary_howitzer'
+                      ? 0.12
+                      : profile.projectileKind === 'plasma'
+                        ? 0.2
+                        : 0,
       knockback:
         isShotgun
           ? shotgunDragon ? 140 : shotgunMagnum ? 105 : 75
@@ -1677,7 +1766,7 @@ export function tryFirePrimary(
         (railSuperEmp
           ? 720
           : missileThermo
-            ? 480
+            ? 260
             : plasmaSingularity
               ? 420
               : shotgunDragon
@@ -1690,7 +1779,7 @@ export function tryFirePrimary(
                       ? 260
                       : 0) * voltShieldMult,
       ),
-      ...(overheatedShot || isSlug || shotgunDragon || napalmStacks > 0 || pyroTier1
+      ...(overheatedShot || shotgunDragon || napalmStacks > 0 || pyroTier1
         ? { burnDps: Math.max(12, burnFromMods), igniteOnBlast: true, blastBurnDps: Math.max(12, burnFromMods) }
         : {}),
       ...(primary.id === 'primary_howitzer' && primaryM1 ? { splitKind: 'howitzer_frag' as const } : {}),
@@ -1701,7 +1790,7 @@ export function tryFirePrimary(
       ...(plasmaBounce ? { bouncesLeft: 1 } : {}),
       ...(plasmaSingularity ? { singularityRadius: 150 } : {}),
       ...(overheatedShot ? { overheatedShot: true } : {}),
-      ...(isMissile ? { homingStrength: missileSalvo ? 4.8 : 3.2 } : {}),
+      ...(isMissile ? { homingStrength: missileSalvo ? 3.8 : 2.8 } : {}),
       ...(shotgunDragon ? { isDragonBreath: true, empShieldBreak: true } : {}),
       ...(missileThermo ? { armorShred: true } : {}),
       ...(cryoStacks > 0 || ent.archetype === 'cryo_bomber' ? { cryoSlowMs: ent.archetype === 'cryo_bomber' ? 2200 : 1600 } : {}),
@@ -3327,7 +3416,7 @@ function spawnSubmunitions(
         vy: Math.sin(a) * fragSpeed,
         radius: 4.5,
         angle: a,
-        damage: proj.damage * 0.28,
+        damage: proj.damage * 0.22,
         blastRadius: 0,
         color: '#ffba42',
         ageMs: 0,
@@ -3352,8 +3441,8 @@ function spawnSubmunitions(
     });
   } else if (proj.splitKind === 'mortar_cluster') {
     // Airburst drops 3 diving cluster bomblets fanning down over the target zone.
-    const spreadVx = [proj.vx * 0.65 - 65, proj.vx, proj.vx * 1.35 + 65];
-    const baseVy = Math.max(120, proj.vy + 130);
+    const spreadVx = [proj.vx * 0.82 - 45, proj.vx, proj.vx * 1.18 + 45];
+    const baseVy = Math.max(60, proj.vy + 45);
     for (const vx of spreadVx) {
       ctx.projectiles.push({
         id: ctx.nextProjectileId(),
@@ -3370,8 +3459,8 @@ function spawnSubmunitions(
         vy: baseVy,
         radius: 6.5,
         angle: Math.atan2(baseVy, vx),
-        damage: proj.damage * 0.52,
-        blastRadius: 68,
+        damage: proj.damage * 0.68,
+        blastRadius: 86,
         color: '#ff7034',
         ageMs: 0,
         maxLifeMs: 2200,
@@ -3426,7 +3515,11 @@ function triggerBlast(
     if (proj.hitIds.has(target.id)) continue;
     const dist = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
     if (dist <= radius + Math.max(target.width, target.height) * 0.35) {
-      const falloff = clamp(1 - dist / (radius + 45) * 0.55, 0.38, 1);
+      const falloff = clamp(
+        1 - (dist / (radius + 45)) * 0.55,
+        proj.kind === 'mortar' ? 0.58 : 0.38,
+        1,
+      );
       const dir = target.x >= x ? 1 : -1;
       applyDamageToEntity(ctx, target, proj.damage * falloff, source, {
         armorBypass: proj.armorBypass,
@@ -3985,7 +4078,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         const closeShotgunBonus =
           proj.kind === 'pellet' && proj.empShieldBreak && proj.ageMs <= 250;
         const directDmgMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
-        applyDamageToEntity(ctx, target, proj.damage * directDmgMult, source, {
+        const pelletFalloff = getPelletFalloff(proj, hitX, hitY);
+        applyDamageToEntity(ctx, target, proj.damage * directDmgMult * pelletFalloff, source, {
           armorBypass: proj.armorBypass,
           knockX: dir * proj.knockback * (closeShotgunBonus ? 1.45 : 1),
           knockY: proj.kind === 'mortar' ? -220 : proj.kind === 'shell' ? -110 : -45,
@@ -4136,7 +4230,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         } else {
           proj.hitIds.add(ctx.boss.id);
           const bossDirectMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
-          applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult, source, hitX, hitY, proj.armorBypass);
+          const pelletFalloff = getPelletFalloff(proj, hitX, hitY);
+          applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult * pelletFalloff, source, hitX, hitY, proj.armorBypass);
           if ((proj.cryoSlowMs && proj.cryoSlowMs > 0) || proj.kind === 'cryo_orb') {
             ctx.boss.cryoSlowTimerMs = Math.max(ctx.boss.cryoSlowTimerMs ?? 0, proj.cryoSlowMs ?? CRYO_SLOW_DURATION_MS);
           }

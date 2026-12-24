@@ -601,6 +601,13 @@ export function createRuntimeBoss(
 ): RuntimeBoss {
   const firstPhase = def.phases[0]!;
   const maxHp = Math.max(200, Math.round(def.maxHp * hpScale));
+  const phaseThresholds = def.phases
+    .filter((p) => p.phase > 1)
+    .map((p) => Math.floor(maxHp * p.hpRatioThreshold))
+    .sort((a, b) => b - a);
+  const isStage1To3 =
+    def.id === 'iron_jaw' || def.id === 'furnace_arbiter' || def.id === 'dome_overlord';
+  const initIdleMs = isStage1To3 ? 990 : 1100;
   const startX = Math.max(worldWidth - def.width * 0.9 - 80, worldWidth * 0.72);
   const startY = groundY - def.height;
   return {
@@ -630,8 +637,8 @@ export function createRuntimeBoss(
     primaryColor: def.primaryColor,
     secondaryColor: def.secondaryColor,
     accentColor: def.accentColor,
-    attackTimerMs: 1100,
-    stateDurationMs: 1100,
+    attackTimerMs: initIdleMs,
+    stateDurationMs: initIdleMs,
     pendingAttack: null,
     attackPatternIndex: 0,
     subTimerMs: 0,
@@ -652,6 +659,7 @@ export function createRuntimeBoss(
     burnSourceId: null,
     burnSourceTeam: null,
     damageScale,
+    phaseThresholds,
     cryoSlowTimerMs: 0,
     orbitalStrikes: [],
   };
@@ -790,11 +798,11 @@ export function stepBoss(
     boss.attackState = 'stunned';
     boss.pendingAttack = null;
     boss.laserLength = 0;
-    boss.attackTimerMs = 950;
-    boss.stateDurationMs = 950;
-    boss.invulnTimerMs = 900;
+    boss.attackTimerMs = 1100;
+    boss.stateDurationMs = 1100;
+    boss.invulnTimerMs = 1150;
     boss.weakPointExposed = true;
-    boss.phaseTransitionFlashMs = 950;
+    boss.phaseTransitionFlashMs = 1100;
     boss.vx = 0;
 
     // Knockback wave gives player breathing room during Boss phase transition.
@@ -1020,23 +1028,23 @@ export function stepBoss(
           };
           ctx.projectiles.push(proj);
         }
-        // Omega Titan Phase 3+ schedules a telegraphed orbital beam on the player's position.
+        // Omega Titan Phase 2+ schedules a telegraphed orbital beam on the player's position.
         if (def.id === 'omega_titan' && boss.phase >= 2 && (!boss.orbitalStrikes || boss.orbitalStrikes.length < 2)) {
           const strikeX = clamp(player.x, ctx.bounds.wallInset + 64, ctx.bounds.worldWidth - ctx.bounds.wallInset - 64);
           boss.orbitalStrikes = boss.orbitalStrikes ?? [];
           boss.orbitalStrikes.push({
             x: strikeX,
-            timerMs: 980,
-            maxTimerMs: 980,
+            timerMs: 1050,
+            maxTimerMs: 1050,
             radius: 78,
-            damage: (22 + boss.phase * 4) * boss.damageScale,
+            damage: (19 + boss.phase * 3.5) * boss.damageScale,
           });
           ctx.events.emitVfx('sniper_line', strikeX, 0, {
             dx: 0,
             dy: ctx.bounds.groundY,
             color: '#e066ff',
             intensity: 1.25,
-            durationMs: 950,
+            durationMs: 1020,
           });
           ctx.events.emitAudio('sniper_lock', { volume: 0.52, pitch: 0.85 });
         }
@@ -1051,8 +1059,13 @@ export function stepBoss(
         );
       }
       if (boss.attackTimerMs <= 0) {
+        const isStage1To3 =
+          def.id === 'iron_jaw' || def.id === 'furnace_arbiter' || def.id === 'dome_overlord';
         boss.attackState = 'idle';
-        boss.stateDurationMs = Math.max(680, 1080 - boss.phase * 120);
+        boss.stateDurationMs = Math.max(
+          isStage1To3 ? 610 : 680,
+          Math.round((1080 - boss.phase * 120) * (isStage1To3 ? 0.9 : 1)),
+        );
         boss.attackTimerMs = boss.stateDurationMs;
       }
       break;
@@ -1061,9 +1074,11 @@ export function stepBoss(
     case 'slam': {
       boss.vx = player ? Math.sign(player.x - boss.x) * 140 * boss.speedMult : 0;
       if (boss.attackTimerMs <= 0) {
+        const isStage1To3 =
+          def.id === 'iron_jaw' || def.id === 'furnace_arbiter' || def.id === 'dome_overlord';
         boss.attackState = 'idle';
-        boss.stateDurationMs = 980;
-        boss.attackTimerMs = 980;
+        boss.stateDurationMs = isStage1To3 ? 880 : 980;
+        boss.attackTimerMs = boss.stateDurationMs;
       }
       break;
     }
@@ -1088,9 +1103,11 @@ export function stepBoss(
         }
       }
       if (boss.attackTimerMs <= 0) {
+        const isStage1To3 =
+          def.id === 'iron_jaw' || def.id === 'furnace_arbiter' || def.id === 'dome_overlord';
         boss.attackState = 'idle';
-        boss.stateDurationMs = 900;
-        boss.attackTimerMs = 900;
+        boss.stateDurationMs = isStage1To3 ? 810 : 900;
+        boss.attackTimerMs = boss.stateDurationMs;
       }
       break;
     }
@@ -1160,8 +1177,13 @@ export function stepBoss(
       boss.laserLength = 0;
       boss.weakPointExposed = true;
       if (boss.attackTimerMs <= 0) {
+        const isStage1To3 =
+          def.id === 'iron_jaw' || def.id === 'furnace_arbiter' || def.id === 'dome_overlord';
         boss.attackState = 'idle';
-        boss.stateDurationMs = Math.max(600, 960 - boss.phase * 100);
+        boss.stateDurationMs = Math.max(
+          isStage1To3 ? 540 : 600,
+          Math.round((960 - boss.phase * 100) * (isStage1To3 ? 0.9 : 1)),
+        );
         boss.attackTimerMs = boss.stateDurationMs;
       }
       break;

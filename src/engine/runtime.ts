@@ -311,6 +311,8 @@ export interface RuntimeEntity extends EntitySnapshot {
   magFluxAccumMs: number;
   orbitalBeaconTimerMs: number;
   reviveAvailable: boolean;
+  lastStandAvailable: boolean;
+  lowHpKillPity: number;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -353,6 +355,8 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
   orbitalTargetY?: number;
   orbitalDelayMs?: number;
   sourceTurretId?: string;
+  originX?: number;
+  originY?: number;
 }
 
 export interface RuntimeDeployable extends DeployableSnapshot {
@@ -493,6 +497,7 @@ export interface RuntimeBoss extends BossSnapshot {
   burnSourceId: string | null;
   burnSourceTeam: TeamSide | null;
   damageScale: number;
+  phaseThresholds: number[];
   cryoSlowTimerMs?: number;
   orbitalStrikes?: BossOrbitalStrike[];
 }
@@ -533,6 +538,7 @@ export function createRuntimeEntity(options: {
   maxShieldCharges: number;
   hpScale?: number;
   eliteKind?: EnemyEliteKind;
+  lastStandAvailable?: boolean;
   enemyMeta?: EnemyAiMemory;
 }): RuntimeEntity {
   const hull = getHullById(options.blueprint.hullId);
@@ -680,6 +686,8 @@ export function createRuntimeEntity(options: {
     magFluxAccumMs: 0,
     orbitalBeaconTimerMs: 6000,
     reviveAvailable: false,
+    lastStandAvailable: options.lastStandAvailable ?? options.maxShieldCharges === 0,
+    lowHpKillPity: 0,
     enemyMeta: options.enemyMeta,
   };
 }

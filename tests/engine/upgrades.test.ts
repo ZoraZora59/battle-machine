@@ -1068,7 +1068,7 @@ describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
     );
   });
 
-  it('primary_shotgun Lv.3 fires expanded magnum spread + center slug and Lv.6 ignites & drains shields', () => {
+  it('primary_shotgun Lv.3 fires expanded magnum spread and Lv.6 adds extra pellet, ignites & drains shields', () => {
     const lv0Stats = computeCombatStats(
       makeBp('primary_shotgun', 'secondary_chainsaw', 'chassis_twin_tread', 'hull_scout'),
     );
@@ -1088,7 +1088,8 @@ describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
         secondary: 0,
       }),
     );
-    expect(lv3Stats.burstCount).toBe(lv0Stats.burstCount + 2);
+    expect(lv3Stats.burstCount).toBe(lv0Stats.burstCount + 1);
+    expect(lv6Stats.burstCount).toBe(lv0Stats.burstCount + 2);
     expect(lv6Stats.magSize).toBe(lv0Stats.magSize + 2);
 
     const pLv3 = createRuntimeEntity({
@@ -1110,9 +1111,10 @@ describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
     const c3 = makeContext('pve', [pLv3]);
     c3.events.beginStep();
     tryFirePrimary(c3.ctx, pLv3, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
-    expect(c3.projectiles.length).toBe(lv3Stats.burstCount + 1);
-    expect(c3.projectiles.some((p) => p.kind === 'shell')).toBe(true);
-    expect(c3.projectiles.filter((p) => p.kind === 'pellet').length).toBe(lv3Stats.burstCount);
+    expect(c3.projectiles.length).toBe(lv3Stats.burstCount);
+    expect(c3.projectiles.every((p) => p.kind === 'pellet')).toBe(true);
+    expect(c3.projectiles.every((p) => p.originX !== undefined && p.originY !== undefined)).toBe(true);
+    expect(c3.projectiles.every((p) => p.knockback >= 105)).toBe(true);
 
     // Lv.6 dragon breath ignites target and carries shield drain.
     const pLv6 = createRuntimeEntity({
@@ -1165,7 +1167,7 @@ describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
     const c0 = makeContext('pve', [pLv0]);
     tryFirePrimary(c0.ctx, pLv0, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
     expect(c0.projectiles).toHaveLength(2);
-    expect(c0.projectiles[0]!.homingStrength).toBeCloseTo(3.2, 2);
+    expect(c0.projectiles[0]!.homingStrength).toBeCloseTo(2.8, 2);
 
     const pLv6 = createRuntimeEntity({
       id: 'm6',
@@ -1199,8 +1201,8 @@ describe('Battle Machine 1.0 new parts Lv.1..6 & Lv.3/Lv.6 milestones', () => {
     // Aim horizontally while target sits elevated at y=420 -> missiles steer upward to hit!
     tryFirePrimary(c6.ctx, pLv6, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
     expect(c6.projectiles).toHaveLength(3);
-    expect(c6.projectiles.every((p) => p.kind === 'missile' && (p.homingStrength ?? 0) >= 4.5)).toBe(true);
-    expect(c6.projectiles.every((p) => p.armorShred && p.igniteOnBlast && (p.empShieldDrainMs ?? 0) >= 480)).toBe(true);
+    expect(c6.projectiles.every((p) => p.kind === 'missile' && (p.homingStrength ?? 0) >= 3.5)).toBe(true);
+    expect(c6.projectiles.every((p) => p.armorShred && p.igniteOnBlast && (p.empShieldDrainMs ?? 0) >= 240)).toBe(true);
 
     const foeStartHp = foe.hp;
     runCombatTicks(c6.ctx, c6.events, 45);

@@ -47,7 +47,9 @@ import {
   createRuntimeHazards,
   createRuntimeProps,
   findSupportPlatformIdx,
+  getComboScrapMult,
   rollRandomEliteKind,
+  rollSmartPickupKind,
   stepHazards,
 } from './pveMode';
 import {
@@ -126,30 +128,25 @@ const ENDLESS_ENEMY_POOL: readonly EnemyArchetype[] = [
   'cryo_bomber',
 ];
 
-const PICKUP_ROLL: ReadonlyArray<{ kind: PickupKind; weight: number }> = [
-  { kind: 'ammo', weight: 34 },
-  { kind: 'repair', weight: 28 },
-  { kind: 'overcharge', weight: 14 },
-  { kind: 'rapid_fire', weight: 14 },
-  { kind: 'scrap', weight: 10 },
-];
+const BOSS_RUSH_HP_SCALES: readonly number[] = [0.88, 0.9, 0.92, 0.95, 0.98];
 
-function rollPickupKind(rng: () => number, allowRepair: boolean): PickupKind {
-  const pool = allowRepair ? PICKUP_ROLL : PICKUP_ROLL.filter((p) => p.kind !== 'repair');
-  const total = pool.reduce((sum, item) => sum + item.weight, 0);
-  let r = rng() * total;
-  for (const item of pool) {
-    r -= item.weight;
-    if (r <= 0) return item.kind;
-  }
-  return 'ammo';
+function getEndlessWaveScales(wave: number): {
+  hpScale: number;
+  dmgScale: number;
+  bossHpScale: number;
+} {
+  return {
+    hpScale: 0.88 + wave * 0.2 + Math.max(0, wave - 5) * 0.14,
+    dmgScale: 0.85 + wave * 0.075 + Math.max(0, wave - 8) * 0.06,
+    bossHpScale: 0.9 + Math.floor(wave / 5) * 0.42,
+  };
 }
 
 function computeBossRushGrade(durationSec: number): BossRushGrade {
-  if (durationSec <= 150) return 'S+';
-  if (durationSec <= 210) return 'S';
-  if (durationSec <= 290) return 'A';
-  if (durationSec <= 390) return 'B';
+  if (durationSec <= 145) return 'S+';
+  if (durationSec <= 195) return 'S';
+  if (durationSec <= 265) return 'A';
+  if (durationSec <= 350) return 'B';
   return 'C';
 }
 
@@ -580,6 +577,7 @@ export class EndlessModeState {
   private spawnWave(wave: number): void {
     this.waveNumber = wave;
     this.stats.waveReached = Math.max(this.stats.waveReached ?? 0, wave);
+    this.player.lastStandAvailable = true;
     this.pendingSpawns = [];
     this.boss = null;
     this.bossStageDef = null;
@@ -593,8 +591,7 @@ export class EndlessModeState {
     }
 
     const isBossWave = wave % 5 === 0;
-    const hpScale = 0.74 + wave * 0.13;
-    const dmgScale = 0.7 + wave * 0.06;
+    const { hpScale, dmgScale, bossHpScale } = getEndlessWaveScales(wave);
 
     if (isBossWave) {
       const bossIdx = (Math.floor(wave / 5) - 1) % BOSS_RUSH_ORDER.length;
@@ -604,7 +601,7 @@ export class EndlessModeState {
         bossStage.boss,
         this.bounds.worldWidth,
         this.bounds.groundY,
-        0.72 + wave * 0.09,
+        bossHpScale,
         dmgScale,
       );
       this.events.emitAudio('boss_warning', { volume: 0.9 });
@@ -660,7 +657,7 @@ export class EndlessModeState {
   private spawnPickup(x: number, y: number, kind: PickupKind): void {
     const value =
       kind === 'scrap'
-        ? 25
+        ? 12
         : kind === 'ammo'
           ? this.player.stats.magSize * 2
           : kind === 'repair'
@@ -719,24 +716,36 @@ export class EndlessModeState {
         const allowRepair = !this.dailyMutators.includes('vampiric_armor');
         const drop = crate.guaranteed && (allowRepair || crate.guaranteed !== 'repair')
           ? crate.guaranteed
-          : rollPickupKind(this.rng, allowRepair);
+          : rollSmartPickupKind(this.player, this.rng, allowRepair);
+        if (drop === 'repair') {
+          this.player.lowHpKillPity = 0;
+        }
         this.spawnPickup(crate.x, crate.y + crate.height * 0.4, drop);
       },
       onEntityKilled: (victim) => {
         if (victim.team === 'enemy') {
-          const scrapBase = victim.eliteKind ? 22 : 12;
+          const scrapBase = victim.eliteKind ? 4 : 2;
           this.stats.scrapEarned += this.dailyMutators.includes('elite_surge')
             ? Math.round(scrapBase * 1.8)
             : scrapBase;
           this.player.score += victim.eliteKind ? 160 : 85;
           this.stats.score = Math.round(this.player.score);
-          if (this.rng() < 0.34) {
-            const allowRepair = !this.dailyMutators.includes('vampiric_armor');
-            this.spawnPickup(
-              victim.x,
-              victim.y + victim.height * 0.4,
-              rollPickupKind(this.rng, allowRepair),
-            );
+          const allowRepair = !this.dailyMutators.includes('vampiric_armor');
+          const hpRatio = this.player.hp / Math.max(1, this.player.maxHp);
+          const lowHp = allowRepair && hpRatio < 0.35;
+          if (lowHp && this.player.lowHpKillPity >= 3) {
+            this.player.lowHpKillPity = 0;
+            this.spawnPickup(victim.x, victim.y + victim.height * 0.4, 'repair');
+          } else if (this.rng() < (lowHp ? 0.58 : 0.34)) {
+            const drop = rollSmartPickupKind(this.player, this.rng, allowRepair);
+            if (drop === 'repair') {
+              this.player.lowHpKillPity = 0;
+            } else if (lowHp) {
+              this.player.lowHpKillPity += 1;
+            }
+            this.spawnPickup(victim.x, victim.y + victim.height * 0.4, drop);
+          } else if (lowHp) {
+            this.player.lowHpKillPity += 1;
           }
         }
       },
@@ -744,7 +753,7 @@ export class EndlessModeState {
   }
 
   private openWaveChipDraft(): void {
-    const waveScrap = 45 + this.waveNumber * 12;
+    const waveScrap = 12 + Math.min(this.waveNumber, 12) * 2;
     this.stats.scrapEarned += this.dailyMutators.includes('elite_surge')
       ? Math.round(waveScrap * 1.8)
       : waveScrap;
@@ -753,7 +762,7 @@ export class EndlessModeState {
 
     // Small wave recovery & ammo resupply.
     if (!this.dailyMutators.includes('vampiric_armor')) {
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(this.player.maxHp * 0.2));
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(this.player.maxHp * 0.14));
     }
     const maxReserve = this.player.stats.magSize * PVE_RULES.maxReserveMags;
     this.player.reserveAmmo = Math.min(maxReserve, this.player.reserveAmmo + this.player.stats.magSize * 2);
@@ -828,7 +837,8 @@ export class EndlessModeState {
       p.delayMs -= simDtMs;
       if (p.delayMs <= 0) {
         this.pendingSpawns.splice(i, 1);
-        this.spawnEnemy(p.archetype, p.x, 0.74 + this.waveNumber * 0.13, 0.7 + this.waveNumber * 0.06);
+        const { hpScale, dmgScale } = getEndlessWaveScales(this.waveNumber);
+        this.spawnEnemy(p.archetype, p.x, hpScale, dmgScale);
       }
     }
 
@@ -892,11 +902,16 @@ export class EndlessModeState {
 
     if (this.boss && this.bossStageDef) {
       stepBoss(ctx, this.boss, this.bossStageDef.boss, this.player, dtSec, {
-        onSummonEnemy: (archetype, x) =>
-          this.spawnEnemy(archetype, x, 0.6 + this.waveNumber * 0.08, 0.7 + this.waveNumber * 0.04),
+        onSummonEnemy: (archetype, x) => {
+          const { hpScale, dmgScale } = getEndlessWaveScales(this.waveNumber);
+          this.spawnEnemy(archetype, x, hpScale * 0.65, dmgScale * 0.75);
+        },
         onDeathSequenceComplete: () => {
           this.stats.bossDefeated = true;
-          this.stats.scrapEarned += 140;
+          const bossScrap = Math.round(50 * getComboScrapMult(this.stats.maxCombo));
+          this.stats.scrapEarned += this.dailyMutators.includes('elite_surge')
+            ? Math.round(bossScrap * 1.8)
+            : bossScrap;
           this.player.score += 750;
           this.stats.score = Math.round(this.player.score);
           this.boss = null;
@@ -910,7 +925,7 @@ export class EndlessModeState {
       this.boss,
       dtSec,
       this.bounds,
-      createStandardContactCallbacks(() => ctx, 0.72 + this.waveNumber * 0.05),
+      createStandardContactCallbacks(() => ctx, getEndlessWaveScales(this.waveNumber).dmgScale),
     );
     stepProjectiles(ctx, dtSec);
     stepArenaPropsShared(ctx, this.props, this.entities, this.boss, this.hazards, this.platforms, this.bounds, dtSec, simDtMs);
@@ -1103,6 +1118,7 @@ export class BossRushModeState {
     this.player.vy = 0;
     this.player.facing = 1;
     this.player.flags.grounded = true;
+    this.player.lastStandAvailable = true;
     clearTransientStates(this.player);
     this.entities = [this.player];
 
@@ -1110,7 +1126,7 @@ export class BossRushModeState {
       this.stage.boss,
       this.bounds.worldWidth,
       this.bounds.groundY,
-      0.88,
+      BOSS_RUSH_HP_SCALES[index] ?? 0.94,
       0.9,
     );
     this.phase = 'boss_intro';
@@ -1155,14 +1171,18 @@ export class BossRushModeState {
         this.slowMoTimerMs = Math.max(this.slowMoTimerMs, durationMs);
       },
       onCrateBroken: (crate) => {
+        const dropKind = crate.guaranteed ?? rollSmartPickupKind(this.player, this.rng, true);
+        if (dropKind === 'repair') {
+          this.player.lowHpKillPity = 0;
+        }
         this.pickups.push({
           id: `br_p_${this.pickupSeq++}`,
-          kind: crate.guaranteed ?? rollPickupKind(this.rng, true),
+          kind: dropKind,
           x: crate.x,
           y: crate.y + crate.height * 0.4,
           vy: -220,
           radius: 17,
-          value: crate.guaranteed === 'repair' ? Math.round(this.player.maxHp * 0.35) : this.player.stats.magSize * 2,
+          value: dropKind === 'repair' ? Math.round(this.player.maxHp * 0.35) : this.player.stats.magSize * 2,
           bobPhase: 0,
           lifeRatio: 1,
           grounded: false,
@@ -1293,7 +1313,7 @@ export class BossRushModeState {
           if (this.stageIndex + 1 >= BOSS_RUSH_ORDER.length) {
             const rushGrade = computeBossRushGrade(this.stats.durationSec);
             this.stats.bossDefeated = true;
-            this.stats.scrapEarned += 650;
+            this.stats.scrapEarned += Math.round(650 * getComboScrapMult(this.stats.maxCombo));
             this.stats.grade = mapBossRushGradeToMatchGrade(rushGrade);
             this.winner = 'player';
             this.endReason = 'boss_defeated';
@@ -1336,6 +1356,7 @@ export class BossRushModeState {
     );
 
     if (!this.player.alive) {
+      this.stats.scrapEarned += this.stageIndex * 85;
       this.stats.score = Math.round(this.player.score);
       this.stats.grade = 'C';
       this.winner = 'boss';

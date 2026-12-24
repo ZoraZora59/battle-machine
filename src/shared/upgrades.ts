@@ -13,7 +13,7 @@ export const MAX_PART_UPGRADE_LEVEL = 6;
 export const MILESTONE_TIER1_LEVEL = 3;
 export const MILESTONE_TIER2_LEVEL = 6;
 export const PVP_UPGRADE_POINT_BUDGET = 10;
-export const PVE_UPGRADE_COSTS = [60, 100, 160, 230, 320, 440] as const;
+export const PVE_UPGRADE_COSTS = [55, 95, 150, 220, 310, 420] as const;
 
 export const UPGRADABLE_SLOTS: readonly UpgradableSlot[] = [
   'hull',
@@ -34,8 +34,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_howitzer: {
     partId: 'primary_howitzer',
     slot: 'primary',
-    perLevelChip: '伤+4.5 速+0.08 装填-35',
-    perLevel: { primaryDamage: 4.5, fireRate: 0.08, blastRadius: 3, ammoRegenMs: -35 },
+    perLevelChip: '伤+4.4 速+0.08 装填-30',
+    perLevel: { primaryDamage: 4.4, fireRate: 0.08, blastRadius: 3, ammoRegenMs: -30 },
     atLevels: {
       2: { magSize: 1 },
       4: { magSize: 1 },
@@ -57,8 +57,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_twin_mg: {
     partId: 'primary_twin_mg',
     slot: 'primary',
-    perLevelChip: '伤+1.1 速+0.35 弹+2',
-    perLevel: { primaryDamage: 1.1, fireRate: 0.35, magSize: 2, spreadDeg: -0.25 },
+    perLevelChip: '伤+0.65 速+0.22 弹+2',
+    perLevel: { primaryDamage: 0.65, fireRate: 0.22, magSize: 2, spreadDeg: -0.2 },
     atLevels: {
       3: { burstCount: 1 },
     },
@@ -78,8 +78,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_railgun: {
     partId: 'primary_railgun',
     slot: 'primary',
-    perLevelChip: '伤+7 装填-65 弹速+40',
-    perLevel: { primaryDamage: 7, ammoRegenMs: -65, projectileSpeed: 40 },
+    perLevelChip: '伤+6.5 速+0.025 装填-65',
+    perLevel: { primaryDamage: 6.5, fireRate: 0.025, ammoRegenMs: -65, projectileSpeed: 40 },
     atLevels: {
       3: { magSize: 1 },
       6: { magSize: 1 },
@@ -100,8 +100,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_mortar: {
     partId: 'primary_mortar',
     slot: 'primary',
-    perLevelChip: '伤+6.5 爆+6 装填-55',
-    perLevel: { primaryDamage: 6.5, blastRadius: 6, ammoRegenMs: -55 },
+    perLevelChip: '伤+8.5 爆+6 装填-55',
+    perLevel: { primaryDamage: 8.5, blastRadius: 6, ammoRegenMs: -55 },
     atLevels: {
       3: { magSize: 1 },
       6: { magSize: 1 },
@@ -122,8 +122,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_plasma: {
     partId: 'primary_plasma',
     slot: 'primary',
-    perLevelChip: '伤+4 速+0.22 爆+4 弹+1',
-    perLevel: { primaryDamage: 4, fireRate: 0.22, blastRadius: 4, magSize: 1 },
+    perLevelChip: '伤+3.4 速+0.14 装填-38',
+    perLevel: { primaryDamage: 3.4, fireRate: 0.14, blastRadius: 3.5, magSize: 1, ammoRegenMs: -38 },
     milestone1: {
       level: 3,
       id: 'plasma_ricochet',
@@ -140,33 +140,33 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_shotgun: {
     partId: 'primary_shotgun',
     slot: 'primary',
-    perLevelChip: '伤+1.3 速+0.12 扩-0.5',
-    perLevel: { primaryDamage: 1.3, fireRate: 0.12, spreadDeg: -0.5, ammoRegenMs: -35 },
+    perLevelChip: '伤+0.75 速+0.07 扩-0.35',
+    perLevel: { primaryDamage: 0.75, fireRate: 0.07, spreadDeg: -0.35 },
     atLevels: {
-      3: { burstCount: 2 },
-      6: { magSize: 2 },
+      3: { burstCount: 1 },
+      6: { burstCount: 1, magSize: 2 },
     },
     milestone1: {
       level: 3,
       id: 'shotgun_magnum',
       name: '重装弹簇',
-      chip: '弹丸+2 · 近距击退',
+      chip: '弹丸+1 · 近距击退',
     },
     milestone2: {
       level: 6,
       id: 'shotgun_dragon',
       name: '龙息炽散',
-      chip: '燃烧弹丸 · 弹容+2',
+      chip: '燃烧 · 弹丸+1 · 弹容+2',
     },
   },
   primary_missile: {
     partId: 'primary_missile',
     slot: 'primary',
-    perLevelChip: '伤+3 爆+5 装填-50',
-    perLevel: { primaryDamage: 3, blastRadius: 5, ammoRegenMs: -50, projectileSpeed: 30 },
+    perLevelChip: '伤+1.1 爆+2.5 装填-25',
+    perLevel: { primaryDamage: 1.1, blastRadius: 2.5, ammoRegenMs: -25 },
     atLevels: {
       3: { burstCount: 1 },
-      6: { magSize: 2, blastRadius: 24 },
+      6: { magSize: 2 },
     },
     milestone1: {
       level: 3,
@@ -178,7 +178,7 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
       level: 6,
       id: 'missile_thermo',
       name: '温压核弹头',
-      chip: '范围+24 · 破盾爆破',
+      chip: '弹容+2 · 破盾爆破',
     },
   },
 
@@ -314,8 +314,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_scout: {
     partId: 'hull_scout',
     slot: 'hull',
-    perLevelChip: 'HP+14 速+6 跃+5',
-    perLevel: { hp: 14, moveSpeed: 6, jumpPower: 5 },
+    perLevelChip: 'HP+18 甲+1 速+6 跃+5',
+    perLevel: { hp: 18, armor: 1, moveSpeed: 6, jumpPower: 5 },
     milestone1: {
       level: 3,
       id: 'scout_evade',
@@ -390,8 +390,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_titan: {
     partId: 'hull_titan',
     slot: 'hull',
-    perLevelChip: 'HP+26 甲+3 后坐-1.2',
-    perLevel: { hp: 26, armor: 3, recoil: -1.2 },
+    perLevelChip: 'HP+20 甲+2 后坐-1',
+    perLevel: { hp: 20, armor: 2, recoil: -1 },
     milestone1: {
       level: 3,
       id: 'titan_aegis',
@@ -408,8 +408,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_viper: {
     partId: 'hull_viper',
     slot: 'hull',
-    perLevelChip: 'HP+13 速+7 跃+6 装填-20',
-    perLevel: { hp: 13, moveSpeed: 7, jumpPower: 6, ammoRegenMs: -20 },
+    perLevelChip: 'HP+16 甲+1 速+7 跃+5',
+    perLevel: { hp: 16, armor: 1, moveSpeed: 7, jumpPower: 5 },
     milestone1: {
       level: 3,
       id: 'viper_phase',

@@ -5,6 +5,7 @@ import {
   cloneBlueprint,
   evaluatePlatforms,
   getChipById,
+  getComboRank,
   getPlatformSurfaceY,
   getPveStage,
   hasPartMilestone,
@@ -14,6 +15,7 @@ import {
   type AiDifficulty,
   type BossDef,
   type ChipDraftSnapshot,
+  type ComboRank,
   type DailyMutatorId,
   type EnemyArchetype,
   type EnemyEliteKind,
@@ -345,6 +347,17 @@ export function rollRandomEliteKind(rng: () => number): EnemyEliteKind {
   return 'volatile';
 }
 
+export function getComboScrapMult(comboCountOrRank: number | ComboRank): number {
+  const rank =
+    typeof comboCountOrRank === 'number'
+      ? getComboRank(comboCountOrRank)
+      : comboCountOrRank;
+  if (rank === 'SS') return 1.35;
+  if (rank === 'S') return 1.2;
+  if (rank === 'A') return 1.1;
+  return 1;
+}
+
 const PICKUP_WEIGHTS: ReadonlyArray<{ kind: PickupKind; weight: number }> = [
   { kind: 'ammo', weight: 32 },
   { kind: 'repair', weight: 28 },
@@ -353,14 +366,62 @@ const PICKUP_WEIGHTS: ReadonlyArray<{ kind: PickupKind; weight: number }> = [
   { kind: 'scrap', weight: 12 },
 ];
 
-function rollPickupKind(rng: () => number): PickupKind {
-  const total = PICKUP_WEIGHTS.reduce((sum, item) => sum + item.weight, 0);
-  let r = rng() * total;
-  for (const item of PICKUP_WEIGHTS) {
-    r -= item.weight;
-    if (r <= 0) return item.kind;
+export function rollSmartPickupKind(
+  player: RuntimeEntity,
+  rng: () => number,
+  allowRepair = true,
+): PickupKind {
+  const hpRatio = player.hp / Math.max(1, player.maxHp);
+  const lowAmmo = player.ammo + player.reserveAmmo <= player.maxAmmo;
+
+  if (allowRepair && hpRatio < 0.35 && player.lowHpKillPity >= 3) {
+    player.lowHpKillPity = 0;
+    return 'repair';
   }
-  return 'ammo';
+
+  let pool: Array<{ kind: PickupKind; weight: number }>;
+  if (allowRepair && hpRatio < 0.35) {
+    pool = [
+      { kind: 'repair', weight: 62 },
+      { kind: 'ammo', weight: 18 },
+      { kind: 'overcharge', weight: 8 },
+      { kind: 'rapid_fire', weight: 7 },
+      { kind: 'scrap', weight: 5 },
+    ];
+  } else if (hpRatio > 0.88 || !allowRepair) {
+    pool = [
+      { kind: 'overcharge', weight: 30 },
+      { kind: 'rapid_fire', weight: 28 },
+      { kind: 'scrap', weight: 22 },
+      { kind: 'ammo', weight: 20 },
+    ];
+  } else {
+    pool = PICKUP_WEIGHTS.map((item) => ({ ...item }));
+  }
+
+  if (lowAmmo) {
+    for (const item of pool) {
+      if (item.kind === 'ammo') {
+        item.weight *= 2;
+        break;
+      }
+    }
+  }
+
+  const total = pool.reduce((sum, item) => sum + item.weight, 0);
+  let r = rng() * total;
+  let picked: PickupKind = pool[pool.length - 1]?.kind ?? 'ammo';
+  for (const item of pool) {
+    r -= item.weight;
+    if (r <= 0) {
+      picked = item.kind;
+      break;
+    }
+  }
+  if (picked === 'repair') {
+    player.lowHpKillPity = 0;
+  }
+  return picked;
 }
 
 interface PendingEnemySpawn {
@@ -635,6 +696,7 @@ export class PveModeState {
     this.player.facing = 1;
     this.player.flags.grounded = true;
     this.player.standingPlatformIdx = -1;
+    this.player.lastStandAvailable = true;
     if (index > 0) {
       this.clearPlayerTransientStates();
     }
@@ -791,6 +853,19 @@ export class PveModeState {
     this.player.facing = 1;
     this.player.flags.grounded = true;
     this.player.standingPlatformIdx = -1;
+    this.player.lastStandAvailable = true;
+    // Boss arena respite resupply (+20% HP unless vampiric_armor, +1 reserve mag).
+    if (!this.dailyMutators.includes('vampiric_armor')) {
+      this.player.hp = Math.min(
+        this.player.maxHp,
+        this.player.hp + Math.round(this.player.maxHp * 0.2),
+      );
+    }
+    const maxReserve = this.player.stats.magSize * PVE_RULES.maxReserveMags;
+    this.player.reserveAmmo = Math.min(
+      maxReserve,
+      this.player.reserveAmmo + this.player.stats.magSize,
+    );
     this.clearPlayerTransientStates();
     this.entities = [this.player];
 
@@ -1393,7 +1468,13 @@ export class PveModeState {
       onCrateBroken: (crate) => {
         this.player.score += 20;
         this.stats.score = Math.round(this.player.score);
-        const dropKind = crate.guaranteed ?? rollPickupKind(this.rng);
+        const allowRepair = !this.dailyMutators.includes('vampiric_armor');
+        const dropKind = crate.guaranteed && (allowRepair || crate.guaranteed !== 'repair')
+          ? crate.guaranteed
+          : rollSmartPickupKind(this.player, this.rng, allowRepair);
+        if (dropKind === 'repair') {
+          this.player.lowHpKillPity = 0;
+        }
         this.spawnPickup(crate.x, crate.y + crate.height * 0.4, dropKind);
       },
       onSecretDoorBroken: () => {
@@ -1402,8 +1483,22 @@ export class PveModeState {
       onEntityKilled: (victim) => {
         if (victim.team === 'enemy') {
           this.stats.scrapEarned += this.difficultyScale.dmg > 1 ? 16 : 12;
-          if (this.rng() < ENEMY_DROP_CHANCE) {
-            this.spawnPickup(victim.x, victim.y + victim.height * 0.45, rollPickupKind(this.rng));
+          const allowRepair = !this.dailyMutators.includes('vampiric_armor');
+          const hpRatio = this.player.hp / Math.max(1, this.player.maxHp);
+          const lowHp = allowRepair && hpRatio < 0.35;
+          if (lowHp && this.player.lowHpKillPity >= 3) {
+            this.player.lowHpKillPity = 0;
+            this.spawnPickup(victim.x, victim.y + victim.height * 0.45, 'repair');
+          } else if (this.rng() < (lowHp ? 0.58 : ENEMY_DROP_CHANCE)) {
+            const dropKind = rollSmartPickupKind(this.player, this.rng, allowRepair);
+            if (dropKind === 'repair') {
+              this.player.lowHpKillPity = 0;
+            } else if (lowHp) {
+              this.player.lowHpKillPity += 1;
+            }
+            this.spawnPickup(victim.x, victim.y + victim.height * 0.45, dropKind);
+          } else if (lowHp) {
+            this.player.lowHpKillPity += 1;
           }
         }
       },
@@ -1643,7 +1738,8 @@ export class PveModeState {
             this.bossDef.scrapReward +
             (this.stats.usedSecretDoor ? SECRET_DOOR_BONUS_SCRAP : 0);
           const rewardMult = this.difficultyScale.dmg > 1 ? 1.35 : 1;
-          this.stats.scrapEarned += Math.floor(baseClearScrap * rewardMult);
+          const comboMult = getComboScrapMult(this.stats.maxCombo);
+          this.stats.scrapEarned += Math.floor(baseClearScrap * rewardMult * comboMult);
           if (this.dailyMutators.includes('elite_surge')) {
             this.stats.scrapEarned = Math.round(this.stats.scrapEarned * 1.8);
           }
@@ -1720,6 +1816,14 @@ export class PveModeState {
 
     // Check player defeat.
     if (!this.player.alive) {
+      const bossProgress =
+        this.isBossZone && this.boss
+          ? clamp(1 - this.boss.hp / Math.max(1, this.boss.maxHp), 0, 1)
+          : 0;
+      const defeatProgressScrap = Math.round(
+        this.zoneIndex * 25 + bossProgress * this.bossDef.scrapReward * 0.35,
+      );
+      this.stats.scrapEarned += defeatProgressScrap;
       this.stats.score = Math.round(this.player.score);
       this.stats.grade = 'C';
       this.winner = this.isBossZone ? 'boss' : 'enemy';

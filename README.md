@@ -74,7 +74,7 @@ battle-machine/
 ├── src/render/          # Canvas 2D 分层渲染、11 原画、生态粒子、VFX 与程序化重钢摇滚 Web Audio
 ├── src/ui/              # 标题页、新兵演习引导、街机中心、战勋档案、车库、徽章工坊、HUD 与输入管理
 ├── src/main.ts          # 路由、成长结算、偏好同步与主循环入口
-└── tests/               # Vitest 单元测试、跨模块与联机集成测试（8 文件 / 99 用例）
+└── tests/               # Vitest 单元测试、跨模块与联机集成测试（9 文件 / 107 用例）
 ```
 
 ## 许可证

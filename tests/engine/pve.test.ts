@@ -296,13 +296,49 @@ describe('PVE side-scrolling campaign', () => {
 
       const p1 = snap.entities.find((e) => e.isPlayer)!;
       const input = createNeutralInput();
+      input.overdrive = (p1.overdriveGauge ?? 0) >= 100;
 
-      // Grab repair or close buff pickups when safe.
+      // Grab repair or close buff pickups when safe (never walk blind into active Boss attacks).
       const repair = snap.pickups.find((p) => p.kind === 'repair');
       const closeBuff = snap.pickups.find(
         (p) => (p.kind === 'overcharge' || p.kind === 'rapid_fire') && Math.abs(p.x - p1.x) < 260,
       );
-      if (repair && p1.hp < p1.maxHp * 0.9) {
+      if (snap.isBossZone && snap.boss && snap.boss.alive) {
+        const b = snap.boss;
+        const dx = b.x - p1.x;
+        input.aimAngle = Math.atan2(b.weakPointY - (p1.y + p1.height * 0.4), b.weakPointX - p1.x);
+        input.firePrimary = true;
+        const bossDangerous =
+          b.attackState === 'charge' ||
+          b.attackState === 'slam' ||
+          snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 180);
+        if (repair && p1.hp < p1.maxHp * 0.85 && !bossDangerous && Math.abs(repair.x - b.x) > 150) {
+          input.right = repair.x > p1.x + 8;
+          input.left = repair.x < p1.x - 8;
+          input.down = repair.y > p1.y + p1.height + 12;
+          input.jump = repair.y > p1.y + p1.height + 12 && p1.flags.grounded && i % 6 === 0;
+        } else if (Math.abs(dx) < 340) {
+          if (dx > 0 && p1.x > 140) {
+            input.left = true;
+          } else if (dx <= 0 && p1.x < 1140) {
+            input.right = true;
+          } else {
+            input.jump = i % 18 < 11;
+            input.dash = (p1.dashCooldownProgress ?? 0) >= 1;
+            input.right = p1.x <= 140;
+            input.left = p1.x >= 1140;
+          }
+        } else if (Math.abs(dx) > 580) {
+          input.right = dx > 0;
+          input.left = dx <= 0;
+        }
+        if (bossDangerous) {
+          input.jump = i % 24 < 10;
+          if (b.attackState === 'charge' && Math.abs(dx) < 220 && (p1.dashCooldownProgress ?? 0) >= 1) {
+            input.dash = true;
+          }
+        }
+      } else if (repair && p1.hp < p1.maxHp * 0.9) {
         input.right = repair.x > p1.x + 8;
         input.left = repair.x < p1.x - 8;
         input.down = repair.y > p1.y + p1.height + 12;
@@ -310,21 +346,6 @@ describe('PVE side-scrolling campaign', () => {
       } else if (closeBuff) {
         input.right = closeBuff.x > p1.x + 8;
         input.left = closeBuff.x < p1.x - 8;
-      } else if (snap.isBossZone && snap.boss && snap.boss.alive) {
-        const b = snap.boss;
-        const dx = b.x - p1.x;
-        input.aimAngle = Math.atan2(b.weakPointY - (p1.y + p1.height * 0.4), b.weakPointX - p1.x);
-        input.firePrimary = true;
-        if (Math.abs(dx) < 340) {
-          input.left = dx > 0;
-          input.right = dx <= 0;
-        } else if (Math.abs(dx) > 580) {
-          input.right = dx > 0;
-          input.left = dx <= 0;
-        }
-        if (b.attackState === 'charge' || b.attackState === 'slam' || snap.projectiles.some((pr) => pr.team !== 'player' && Math.abs(pr.x - p1.x) < 180)) {
-          input.jump = i % 24 < 10;
-        }
       } else {
         const enemies = snap.entities.filter((e) => e.team === 'enemy' && e.alive);
         const bunkers = (snap.props ?? []).filter(
@@ -434,20 +455,41 @@ describe('PVE side-scrolling campaign', () => {
       const p1 = snap.entities.find((e) => e.isPlayer)!;
       const boss = snap.boss!;
       const dx = boss.x - p1.x;
-      // Dodge-kiting bot with railgun firing every cooldown.
+      // Dodge-kiting bot with railgun firing every cooldown, using overdrive & dash cleanly.
       const input = createNeutralInput();
       input.aimAngle = Math.atan2(boss.weakPointY - (p1.y + p1.height * 0.4), boss.weakPointX - p1.x);
       input.firePrimary = true;
-      if (Math.abs(dx) < 350) {
-        input.left = dx > 0;
-        input.right = dx <= 0;
+      input.overdrive = (p1.overdriveGauge ?? 0) >= 100;
+      const nearProj = snap.projectiles.some(
+        (pr) => pr.team !== 'player' && Math.hypot(pr.x - p1.x, pr.y - (p1.y + p1.height * 0.5)) < 175,
+      );
+      if (Math.abs(dx) < 340) {
+        if (dx > 0 && p1.x > 140) {
+          input.left = true;
+        } else if (dx <= 0 && p1.x < 1140) {
+          input.right = true;
+        } else {
+          // Corner escape: jump & dash across boss.
+          input.jump = i % 18 < 11;
+          input.dash = (p1.dashCooldownProgress ?? 0) >= 1;
+          input.right = p1.x <= 140;
+          input.left = p1.x >= 1140;
+        }
       } else if (p1.x < 160) {
         input.right = true;
       } else if (p1.x > 1050) {
         input.left = true;
       }
-      if (boss.attackState === 'charge' || boss.attackState === 'slam' || boss.attackState === 'barrage') {
-        input.jump = i % 20 === 0;
+      if (
+        nearProj ||
+        boss.attackState === 'charge' ||
+        boss.attackState === 'slam' ||
+        boss.attackState === 'barrage'
+      ) {
+        input.jump = i % 22 < 10;
+        if (boss.attackState === 'charge' && Math.abs(dx) < 220 && (p1.dashCooldownProgress ?? 0) >= 1) {
+          input.dash = true;
+        }
       }
       s.step(FIXED_DT_MS, input);
     }

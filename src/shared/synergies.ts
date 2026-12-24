@@ -27,8 +27,8 @@ export const SYNERGY_DEFS: readonly SynergyDef[] = [
     icon: 'shield',
     tier1Count: 2,
     tier2Count: 3,
-    tier1Chip: 'HP+12% · 护甲+6',
-    tier2Chip: 'HP+22% · 抗击退40%',
+    tier1Chip: 'HP+10% · 护甲+5',
+    tier2Chip: 'HP+18% · 抗击退35%',
   },
   {
     id: 'pyro',
