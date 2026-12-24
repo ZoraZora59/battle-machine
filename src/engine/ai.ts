@@ -10,9 +10,12 @@ import {
 } from '@shared/index';
 import {
   clamp,
+  type RuntimeCrate,
+  type RuntimeDeployable,
   type RuntimeEntity,
   type RuntimeHazard,
   type RuntimeJumpPad,
+  type RuntimePickup,
   type RuntimeProjectile,
   type RuntimeProp,
 } from './runtime';
@@ -203,6 +206,9 @@ export function computeAiInput(
   hazards: readonly RuntimeHazard[] = [],
   jumpPads: readonly RuntimeJumpPad[] = [],
   props: readonly RuntimeProp[] = [],
+  crates: readonly RuntimeCrate[] = [],
+  pickups: readonly RuntimePickup[] = [],
+  deployables: readonly RuntimeDeployable[] = [],
 ): InputState {
   const input = createNeutralInput();
   if (!self.alive || !opponent.alive) return input;
@@ -364,22 +370,100 @@ export function computeAiInput(
   if (criticalBarrel) {
     const barrelCx = criticalBarrel.x + criticalBarrel.width * 0.5;
     moveDir = self.x >= barrelCx ? (self.x > 1160 ? -1 : 1) : self.x < 120 ? 1 : -1;
-  } else if (dy < -95 && self.flags.grounded && jumpPads.length > 0) {
-    const feetY = self.y + self.height;
-    let bestPad: RuntimeJumpPad | null = null;
-    let bestDist = 160;
-    for (const pad of jumpPads) {
-      if (pad.cooldownTimerMs > 0 || Math.abs(feetY - pad.y) > 40) continue;
-      const dist = Math.abs(pad.x + pad.width * 0.5 - self.x);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestPad = pad;
+  } else {
+    // Party mode: sidestep directly beneath an incoming hostile party_anvil.
+    const anvilThreat = projectiles.find(
+      (proj) =>
+        proj.kind === 'party_anvil' &&
+        proj.team !== self.team &&
+        Math.abs(proj.x - self.x) < 95 &&
+        proj.y < self.y + self.height,
+    );
+    if (anvilThreat) {
+      if (self.x < 150) moveDir = 1;
+      else if (self.x > 1130) moveDir = -1;
+      else moveDir = self.x >= anvilThreat.x ? 1 : -1;
+    } else if (difficulty !== 'rookie' && difficulty !== 'easy' && (pickups.length > 0 || crates.length > 0)) {
+      // Party mode: normal+ AI opportunistically seeks valuable pickups or nearby crates.
+      const selfHpRatio = self.hp / Math.max(1, self.maxHp);
+      let bestTargetX: number | null = null;
+      let bestTargetY = selfCy;
+      let bestScore = 0;
+
+      for (const p of pickups) {
+        const dist = Math.hypot(p.x - self.x, p.y - selfCy);
+        if (dist > 460) continue;
+        let value = 120;
+        if (p.kind === 'jackpot_star') value = 360;
+        else if (p.kind === 'giant_mech') value = 310;
+        else if (p.kind === 'shield_charge') value = 270;
+        else if (p.kind === 'repair') value = selfHpRatio < 0.75 ? 300 : 70;
+        else if (p.kind === 'homing_flock' || p.kind === 'party_drone') value = 230;
+        else if (p.kind === 'anvil_rain' || p.kind === 'disco_balls') value = 200;
+        const score = value - dist * 0.45;
+        if (score > bestScore) {
+          bestScore = score;
+          bestTargetX = p.x;
+          bestTargetY = p.y;
+        }
       }
-    }
-    if (bestPad) {
-      const padCx = bestPad.x + bestPad.width * 0.5;
-      if (Math.abs(padCx - self.x) > 10) {
-        moveDir = padCx > self.x ? 1 : -1;
+
+      if (bestTargetX === null) {
+        for (const c of crates) {
+          if (c.y < 140) continue;
+          const dist = Math.hypot(c.x - self.x, c.y + c.height * 0.5 - selfCy);
+          if (dist > 310) continue;
+          const value = c.tier === 'golden' ? 280 : c.tier === 'mystery' ? 190 : 140;
+          const score = value - dist * 0.55;
+          if (score > bestScore) {
+            bestScore = score;
+            bestTargetX = c.x;
+            bestTargetY = c.y + c.height * 0.5;
+          }
+        }
+      }
+
+      if (bestTargetX !== null && Math.abs(bestTargetX - self.x) > 14) {
+        moveDir = bestTargetX > self.x ? 1 : -1;
+        if (bestTargetY < self.y - 55 && self.flags.grounded) {
+          mem.wantJump = true;
+        }
+      } else if (dy < -95 && self.flags.grounded && jumpPads.length > 0) {
+        const feetY = self.y + self.height;
+        let bestPad: RuntimeJumpPad | null = null;
+        let bestDist = 160;
+        for (const pad of jumpPads) {
+          if (pad.cooldownTimerMs > 0 || Math.abs(feetY - pad.y) > 40) continue;
+          const dist = Math.abs(pad.x + pad.width * 0.5 - self.x);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPad = pad;
+          }
+        }
+        if (bestPad) {
+          const padCx = bestPad.x + bestPad.width * 0.5;
+          if (Math.abs(padCx - self.x) > 10) {
+            moveDir = padCx > self.x ? 1 : -1;
+          }
+        }
+      }
+    } else if (dy < -95 && self.flags.grounded && jumpPads.length > 0) {
+      const feetY = self.y + self.height;
+      let bestPad: RuntimeJumpPad | null = null;
+      let bestDist = 160;
+      for (const pad of jumpPads) {
+        if (pad.cooldownTimerMs > 0 || Math.abs(feetY - pad.y) > 40) continue;
+        const dist = Math.abs(pad.x + pad.width * 0.5 - self.x);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPad = pad;
+        }
+      }
+      if (bestPad) {
+        const padCx = bestPad.x + bestPad.width * 0.5;
+        if (Math.abs(padCx - self.x) > 10) {
+          moveDir = padCx > self.x ? 1 : -1;
+        }
       }
     }
   }
@@ -399,6 +483,20 @@ export function computeAiInput(
   });
   if (blockingBarricade && self.flags.grounded) {
     mem.jumpHoldMs = 240;
+  }
+
+  // Party mode: jump over grounded hostile banana_trap ahead.
+  if (self.flags.grounded && deployables.length > 0) {
+    const feetY = self.y + self.height;
+    const trapAhead = deployables.find((dep) => {
+      if (!dep.alive || dep.kind !== 'banana_trap' || dep.team === self.team) return false;
+      if (Math.abs(dep.y + dep.height - feetY) > 36) return false;
+      const dist = (dep.x - self.x) * moveDir;
+      return dist >= 10 && dist <= 115;
+    });
+    if (trapAhead) {
+      mem.jumpHoldMs = 240;
+    }
   }
 
   // Predictive aiming (with mortar ballistic lead & gravity compensation).

@@ -322,6 +322,18 @@ export interface RuntimeEntity extends EntitySnapshot {
   knoxShockwaveTimerMs: number;
   comboGainCooldownMs: number;
   comboDmgAccum: number;
+  sizeScale: number;
+  targetSizeScale: number;
+  partyBubbleTimerMs: number;
+  giantTimerMs: number;
+  shrunkTimerMs: number;
+  springBootsTimerMs: number;
+  jackpotTimerMs: number;
+  swapTimerMs: number;
+  swapPartnerId: string | null;
+  swapTargetX?: number;
+  swapTargetY?: number;
+  emergencyDropTriggered: boolean;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -369,6 +381,10 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
   volleyId?: number;
   pelletScale?: number;
   chipChainLightningDamage?: number;
+  anvilHoverMs?: number;
+  anvilTargetX?: number;
+  anvilGroundY?: number;
+  partyBounceCooldowns?: Map<string, number>;
 }
 
 export interface RuntimeDeployable extends DeployableSnapshot {
@@ -383,12 +399,14 @@ export interface RuntimeDeployable extends DeployableSnapshot {
   range: number;
   detonated: boolean;
   ownerIsPlayer: boolean;
+  standingPlatformIdx?: number;
 }
 
 export interface RuntimePickup extends PickupSnapshot {
   ageMs: number;
   maxLifeMs: number;
   standingPlatformIdx: number;
+  vx?: number;
 }
 
 export interface RuntimeCrate extends CrateSnapshot {
@@ -396,6 +414,10 @@ export interface RuntimeCrate extends CrateSnapshot {
   vy: number;
   grounded: boolean;
   standingPlatformIdx: number;
+  tier?: 'normal' | 'mystery' | 'golden';
+  parachute?: boolean;
+  swayPhase?: number;
+  baseX?: number;
 }
 
 export interface RuntimeHazard extends HazardSnapshot {
@@ -460,13 +482,15 @@ export interface CombatContext {
   dailyMutators?: DailyMutatorId[];
   deployables?: RuntimeDeployable[];
   gravityScale?: number;
+  partyMode?: boolean;
+  turboMayhemActive?: boolean;
   nextEntityId: () => string;
   nextProjectileId: () => string;
   nextDeployableId?: () => string;
   requestCameraShake: (amount: number) => void;
   requestHitstop?: (ms: number) => void;
   requestSlowMo?: (scale: number, durationMs: number) => void;
-  onCrateBroken?: (crate: RuntimeCrate) => void;
+  onCrateBroken?: (crate: RuntimeCrate, breaker?: RuntimeEntity | null) => void;
   onSecretDoorBroken?: (door: RuntimeSecretDoor) => void;
   onEntityKilled?: (victim: RuntimeEntity, killerId: string | null) => void;
   onBossDamaged?: (boss: RuntimeBoss, dmg: number) => void;
@@ -709,6 +733,16 @@ export function createRuntimeEntity(options: {
     knoxShockwaveTimerMs: 0,
     comboGainCooldownMs: 0,
     comboDmgAccum: 0,
+    sizeScale: 1,
+    targetSizeScale: 1,
+    partyBubbleTimerMs: 0,
+    giantTimerMs: 0,
+    shrunkTimerMs: 0,
+    springBootsTimerMs: 0,
+    jackpotTimerMs: 0,
+    swapTimerMs: 0,
+    swapPartnerId: null,
+    emergencyDropTriggered: false,
     enemyMeta: options.enemyMeta,
   };
 }
@@ -775,10 +809,20 @@ export function toEntitySnapshot(e: RuntimeEntity): EntitySnapshot {
     sniperTargetX: e.sniperTargetX,
     sniperTargetY: e.sniperTargetY,
     activeSynergies: e.activeSynergies.length > 0 ? e.activeSynergies.map((s) => ({ ...s })) : undefined,
+    ...(e.sizeScale !== 1 ? { sizeScale: e.sizeScale } : {}),
+    ...(e.swapTargetX !== undefined && e.swapTargetY !== undefined
+      ? { swapTargetX: e.swapTargetX, swapTargetY: e.swapTargetY }
+      : {}),
     flags: {
       ...e.flags,
       overdriving: e.overdriveActiveMs > 0,
       chilled: e.cryoSlowTimerMs > 0,
+      ...(e.partyBubbleTimerMs > 0 ? { partyBubbleTimerMs: e.partyBubbleTimerMs } : {}),
+      ...(e.giantTimerMs > 0 ? { giantTimerMs: e.giantTimerMs } : {}),
+      ...(e.shrunkTimerMs > 0 ? { shrunkTimerMs: e.shrunkTimerMs } : {}),
+      ...(e.springBootsTimerMs > 0 ? { springBootsTimerMs: e.springBootsTimerMs } : {}),
+      ...(e.jackpotTimerMs > 0 ? { jackpotTimerMs: e.jackpotTimerMs } : {}),
+      ...(e.swapTimerMs > 0 ? { swapTimerMs: e.swapTimerMs } : {}),
     },
   };
 }
@@ -889,6 +933,9 @@ export function toCrateSnapshot(c: RuntimeCrate): CrateSnapshot {
     maxHp: c.maxHp,
     hitFlash: c.hitFlash,
     dropHint: c.dropHint,
+    ...(c.tier !== undefined ? { tier: c.tier } : {}),
+    ...(c.parachute !== undefined ? { parachute: c.parachute } : {}),
+    ...(c.swayPhase !== undefined ? { swayPhase: c.swayPhase } : {}),
   };
 }
 

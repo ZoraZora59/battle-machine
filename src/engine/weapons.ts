@@ -1,5 +1,6 @@
 import {
   PVE_RULES,
+  PVP_PARTY_RULES,
   PVP_RULES,
   getChipById,
   getComboRank,
@@ -27,6 +28,7 @@ import {
   getCenteredRect,
   getTopLeftRect,
   isHostileTeam,
+  lerp,
   segmentIntersectsRect,
   type CombatContext,
   type RuntimeBoss,
@@ -571,13 +573,105 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
     d.muzzleFlash = Math.max(0, d.muzzleFlash - dtSec * 8);
     d.hitFlash = Math.max(0, d.hitFlash - dtSec * 6);
 
+    // Party Drone: smoothly hovers near owner and fires colorful plasma shots.
+    if (d.kind === 'party_drone') {
+      const owner = ctx.entities.find((e) => e.id === d.ownerId && e.alive) ?? null;
+      if (!owner || d.ageMs >= d.maxLifeMs || d.hp <= 0) {
+        d.alive = false;
+        list.splice(i, 1);
+        continue;
+      }
+      const targetX = owner.x - owner.facing * 28;
+      const targetY = owner.y - 38 + Math.sin(d.ageMs * 0.005) * 6;
+      const smooth = clamp(dtSec * 8.5, 0, 1);
+      d.x = lerp(d.x, targetX, smooth);
+      d.y = lerp(d.y, targetY, smooth);
+      d.fireCooldownMs = Math.max(0, d.fireCooldownMs - dtMs);
+
+      let droneTarget: { x: number; y: number; dist: number } | null = null;
+      for (const foe of ctx.entities) {
+        if (!foe.alive || !isHostileTeam(d.team, foe.team)) continue;
+        const tx = foe.x;
+        const ty = foe.y + foe.height * 0.45;
+        const dist = Math.hypot(tx - d.x, ty - (d.y + d.height * 0.5));
+        if (dist <= d.range && (!droneTarget || dist < droneTarget.dist)) {
+          droneTarget = { x: tx, y: ty, dist };
+        }
+      }
+      if (droneTarget) {
+        d.aimAngle = Math.atan2(droneTarget.y - (d.y + d.height * 0.5), droneTarget.x - d.x);
+        if (d.fireCooldownMs <= 0) {
+          d.fireCooldownMs = 620;
+          d.muzzleFlash = 1;
+          const colors = ['#58e0f7', '#ff4eb8', '#ffe066', '#9ef048'] as const;
+          const shotColor = colors[Math.floor(d.ageMs / 620) % colors.length]!;
+          const mx = d.x + Math.cos(d.aimAngle) * 16;
+          const my = d.y + d.height * 0.5 + Math.sin(d.aimAngle) * 16;
+          ctx.projectiles.push({
+            id: ctx.nextProjectileId(),
+            ownerId: d.ownerId,
+            sourceRefId: d.id,
+            team: d.team,
+            ownerTeam: d.team,
+            kind: 'plasma',
+            x: mx,
+            y: my,
+            prevX: mx,
+            prevY: my,
+            vx: Math.cos(d.aimAngle) * 760,
+            vy: Math.sin(d.aimAngle) * 760,
+            radius: 5,
+            angle: d.aimAngle,
+            damage: d.damage,
+            blastRadius: 0,
+            color: shotColor,
+            ageMs: 0,
+            maxLifeMs: 1100,
+            piercing: false,
+            gravityScale: 0,
+            trail: [{ x: mx, y: my }],
+            hitIds: new Set<string>(),
+            armorBypass: 0.15,
+            knockback: 55,
+            pullForce: 0,
+          });
+          ctx.events.emitAudio('fire_plasma', { volume: 0.28, pitch: 1.38 });
+        }
+      }
+      continue;
+    }
+
+    // Carry grounded deployables (especially banana_trap) on moving platforms/conveyors.
+    if (d.grounded && d.standingPlatformIdx !== undefined && d.standingPlatformIdx >= 0) {
+      const plat = ctx.platforms[d.standingPlatformIdx];
+      if (plat && !plat.broken) {
+        const carryX = ((plat.vx ?? 0) + (plat.conveyorSpeed ?? 0)) * dtSec;
+        d.x = clamp(
+          d.x + carryX,
+          ctx.bounds.wallInset + d.width * 0.5,
+          ctx.bounds.worldWidth - ctx.bounds.wallInset - d.width * 0.5,
+        );
+        if (d.x >= plat.x && d.x <= plat.x + plat.width) {
+          d.y = getPlatformSurfaceY(plat, d.x) - d.height;
+          d.vy = 0;
+        } else {
+          d.grounded = false;
+          d.standingPlatformIdx = -1;
+        }
+      } else {
+        d.grounded = false;
+        d.standingPlatformIdx = -1;
+      }
+    }
+
     // Simple vertical gravity settle onto platform or ground.
     if (!d.grounded) {
       const prevBottom = d.y + d.height;
       d.vy = Math.min(800, d.vy + GRAVITY * dtSec);
       d.y += d.vy * dtSec;
       const newBottom = d.y + d.height;
-      for (const plat of ctx.platforms) {
+      for (let pi = 0; pi < ctx.platforms.length; pi++) {
+        const plat = ctx.platforms[pi]!;
         if (plat.broken) continue;
         if (d.x < plat.x || d.x > plat.x + plat.width) continue;
         const surfY = getPlatformSurfaceY(plat, d.x);
@@ -585,6 +679,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
           d.y = surfY - d.height;
           d.vy = 0;
           d.grounded = true;
+          d.standingPlatformIdx = pi;
           break;
         }
       }
@@ -592,14 +687,62 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
         d.y = ctx.bounds.groundY - d.height;
         d.vy = 0;
         d.grounded = true;
+        d.standingPlatformIdx = -1;
       }
     }
 
     // Expire or destroyed -> Lv.6 self-destruct blast!
     if (d.ageMs >= d.maxLifeMs || d.hp <= 0) {
       d.alive = false;
-      detonateDeployableIfTier2(ctx, d);
+      if (d.kind === 'turret') {
+        detonateDeployableIfTier2(ctx, d);
+      } else {
+        ctx.events.emitVfx('smoke', d.x, d.y + d.height * 0.5, { radius: 20, intensity: 0.6 });
+      }
       list.splice(i, 1);
+      continue;
+    }
+
+    // Banana Trap: trip grounded hostile vehicles.
+    if (d.kind === 'banana_trap') {
+      const trapRect = getCenteredRect(d.x, d.y, d.width + 6, d.height + 6);
+      let triggered = false;
+      for (const foe of ctx.entities) {
+        if (!foe.alive || !isHostileTeam(d.team, foe.team)) continue;
+        if (!foe.flags.grounded && foe.y + foe.height < d.y - 6) continue;
+        const fw = foe.width * foe.sizeScale;
+        const fh = foe.height * foe.sizeScale;
+        const fRect = getCenteredRect(foe.x, foe.y + foe.height - fh, fw, fh);
+        if (
+          trapRect.left < fRect.right &&
+          trapRect.right > fRect.left &&
+          trapRect.top < fRect.bottom &&
+          trapRect.bottom > fRect.top
+        ) {
+          const owner = ctx.entities.find((e) => e.id === d.ownerId) ?? null;
+          const dir = foe.vx >= 0 ? 1 : -1;
+          ctx.events.emitAudio('party_slip', { volume: 0.85 });
+          ctx.events.emitVfx('hit_text', foe.x, foe.y - 24, {
+            text: 'SLIP!',
+            color: '#ffe066',
+            intensity: 1.35,
+          });
+          ctx.events.emitVfx('smoke', d.x, d.y + d.height * 0.5, { radius: 24, color: '#ffe066', intensity: 0.8 });
+          applyDamageToEntity(ctx, foe, d.damage, owner, {
+            armorBypass: 0.2,
+            knockX: dir * 240,
+            knockY: -220,
+            stunMs: 380,
+            flip: true,
+          });
+          triggered = true;
+          break;
+        }
+      }
+      if (triggered) {
+        d.alive = false;
+        list.splice(i, 1);
+      }
       continue;
     }
 
@@ -758,8 +901,17 @@ function detonateDeployableIfTier2(ctx: CombatContext, d: RuntimeDeployable): vo
   }
 }
 
-export function getEffectiveAmmoRegenMs(ent: RuntimeEntity, mode: GameMode): number {
-  const mult = mode === 'pvp' ? PVP_RULES.ammoRegenMultiplier : PVE_RULES.ammoRegenMultiplier;
+export function getEffectiveAmmoRegenMs(
+  ent: RuntimeEntity,
+  mode: GameMode,
+  partyMode = false,
+): number {
+  const mult =
+    mode === 'pvp'
+      ? partyMode
+        ? PVP_PARTY_RULES.ammoRegenMultiplier
+        : PVP_RULES.ammoRegenMultiplier
+      : PVE_RULES.ammoRegenMultiplier;
   return Math.max(120, Math.round(ent.stats.ammoRegenMs * mult));
 }
 
@@ -915,6 +1067,37 @@ export function applyDamageToEntity(
     return { dealt: 0, blocked: true, killed: false };
   }
 
+  // Party bubble auto-shield absorbs 100% of one hit without consuming manual shieldCharges.
+  if (target.partyBubbleTimerMs > 0 && !options?.isBurn) {
+    target.partyBubbleTimerMs = 0;
+    ctx.events.emitVfx('shield_break', target.x, target.y + target.height * 0.45, {
+      radius: 96,
+      color: '#7efaff',
+      intensity: 1.35,
+    });
+    ctx.events.emitVfx('shockwave', target.x, target.y + target.height * 0.5, {
+      radius: 145,
+      color: '#7efaff',
+      intensity: 1.1,
+      durationMs: 280,
+    });
+    ctx.events.emitVfx('hit_text', target.x, target.y - 18, {
+      text: 'POP!',
+      color: '#7efaff',
+      intensity: 1.25,
+    });
+    ctx.events.emitAudio('shield_break', { volume: 0.78, pitch: 1.25 });
+    for (const near of ctx.entities) {
+      if (!near.alive || !isHostileTeam(target.team, near.team)) continue;
+      const dx = near.x - target.x;
+      const dy = near.y + near.height * 0.5 - (target.y + target.height * 0.5);
+      if (Math.hypot(dx, dy) <= 155) {
+        applyKnockback(near, (dx >= 0 ? 1 : -1) * 320, -180, 180, false);
+      }
+    }
+    return { dealt: 0, blocked: true, killed: false };
+  }
+
   // Shield bruiser periodic frontal armor guard (flank or armor-bypass to crack).
   let guardFactor = 1;
   let guarded = false;
@@ -1013,9 +1196,17 @@ export function applyDamageToEntity(
     }
   }
 
+  // Giant party buff: 28% damage reduction & stun/flip immunity.
+  if (target.giantTimerMs > 0) {
+    damage *= 0.72;
+  }
+
   let offenseMult = 1;
   if (source && source.flags.overchargeTimerMs > 0) {
     offenseMult *= OVERCHARGE_MULT;
+  }
+  if (!options?.isBurn && !options?.isThorns && source && source.shrunkTimerMs > 0) {
+    offenseMult *= 0.75;
   }
   // Knox overdrive Iron Aegis: +28% PVP / +32% PVE primary/melee damage while active.
   if (
@@ -1220,12 +1411,14 @@ export function applyDamageToEntity(
   }
 
   if (options?.knockX || options?.knockY || options?.stunMs || options?.flip) {
+    const shrunkKnockMult = target.shrunkTimerMs > 0 ? 1.35 : 1;
+    const isGiant = target.giantTimerMs > 0;
     applyKnockback(
       target,
-      (options.knockX ?? 0) * (guarded ? 0.35 : 1),
-      (options.knockY ?? 0) * (guarded ? 0.5 : 1),
-      guarded ? Math.round((options.stunMs ?? 0) * 0.4) : (options.stunMs ?? 0),
-      guarded ? false : (options.flip ?? false),
+      (options.knockX ?? 0) * (guarded ? 0.35 : 1) * shrunkKnockMult,
+      (options.knockY ?? 0) * (guarded ? 0.5 : 1) * shrunkKnockMult,
+      isGiant ? 0 : guarded ? Math.round((options.stunMs ?? 0) * 0.4) : (options.stunMs ?? 0),
+      isGiant ? false : guarded ? false : (options.flip ?? false),
     );
   }
 
@@ -1740,7 +1933,13 @@ export function applyDamageToBoss(
   return { dealt: actualDealt, blocked: false, killed: false };
 }
 
-export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode): void {
+export function stepAmmoRegen(
+  ent: RuntimeEntity,
+  dtMs: number,
+  mode: GameMode,
+  partyMode = false,
+  turboMayhem = false,
+): void {
   if (ent.ammo >= ent.maxAmmo) {
     ent.ammoRegenTimerMs = 0;
     ent.ammoRegenDelayMs = 0;
@@ -1757,7 +1956,7 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
   }
 
   const refillStep = getAmmoRefillStep(ent);
-  const regenMs = getEffectiveAmmoRegenMs(ent, mode);
+  const regenMs = getEffectiveAmmoRegenMs(ent, mode, partyMode);
   // Scout Lv.6: +35% faster ammo regeneration while moving (>=140px/s).
   const speedloadBoost =
     ent.blueprint.hullId === 'hull_scout' &&
@@ -1771,7 +1970,9 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
       ? 1.1
       : 1;
   const quickLoaderBoost = 1 + countChipStacks(ent, 'chip_quick_loader') * 0.22;
-  const effDtMs = dtMs * speedloadBoost * voltRegenBoost * domeRegenBoost * quickLoaderBoost;
+  const partyRegenBoost = ent.jackpotTimerMs > 0 || turboMayhem ? 3 : 1;
+  const effDtMs =
+    dtMs * speedloadBoost * voltRegenBoost * domeRegenBoost * quickLoaderBoost * partyRegenBoost;
 
   if (mode === 'pvp') {
     // PVP: strictly zero reserve ammo, slow natural recharge only.
@@ -2550,7 +2751,9 @@ export function tryTriggerSecondary(
         ctx.deployables = [];
       }
       const maxTurrets = ctx.mode === 'pvp' ? 1 : (secM1 ? 2 : 1);
-      const owned = ctx.deployables.filter((d) => d.ownerId === ent.id && d.alive);
+      const owned = ctx.deployables.filter(
+        (d) => d.ownerId === ent.id && d.alive && d.kind === 'turret',
+      );
       if (owned.length >= maxTurrets) {
         const oldest = owned[0]!;
         oldest.alive = false;
@@ -2902,8 +3105,9 @@ export function detonateBarrel(
   const cy = barrel.y + barrel.height * 0.5;
   const radius = barrel.blastRadius ?? DEFAULT_BARREL_RADIUS;
   const enemyDmg = barrel.blastDamage ?? DEFAULT_BARREL_DAMAGE;
-  const creditSource =
-    source && source.isPlayer
+  const creditSource = ctx.partyMode
+    ? source
+    : source && source.isPlayer
       ? source
       : (ctx.entities.find((e) => e.isPlayer && e.alive) ?? source ?? null);
 
@@ -2939,7 +3143,7 @@ export function detonateBarrel(
     if (dist > radius + Math.max(target.width, target.height) * 0.35) continue;
     const falloff = clamp(1 - (dist / (radius + 45)) * 0.45, 0.45, 1);
     const dir = target.x >= cx ? 1 : -1;
-    if (target.team === 'player') {
+    if (target.team === 'player' && !ctx.partyMode) {
       applyDamageToEntity(ctx, target, BARREL_PLAYER_DAMAGE * falloff, null, {
         armorBypass: 0.1,
         knockX: dir * 210 * falloff,
@@ -2989,7 +3193,7 @@ export function detonateBarrel(
       blastBox.top < cRect.bottom &&
       blastBox.bottom > cRect.top
     ) {
-      damageCrate(ctx, crate, enemyDmg * 0.85);
+      damageCrate(ctx, crate, enemyDmg * 0.85, creditSource);
     }
   }
 
@@ -3118,7 +3322,7 @@ function damageWorldObjectsInRect(
     const cRect = getCenteredRect(crate.x, crate.y, crate.width, crate.height);
     if (rect.left < cRect.right && rect.right > cRect.left && rect.top < cRect.bottom && rect.bottom > cRect.top) {
       hitIds?.add(crate.id);
-      damageCrate(ctx, crate, damage);
+      damageCrate(ctx, crate, damage, source);
     }
   }
 
@@ -3606,8 +3810,10 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
       ? clamp(1 - ent.meleeCooldownMs / ent.stats.meleeCooldownMs, 0, 1)
       : 1;
 
-  // Weapon heat dissipation.
-  if (ent.weaponHeat > 0) {
+  // Weapon heat dissipation (turbo mayhem locks heat at 0).
+  if (ctx.turboMayhemActive) {
+    ent.weaponHeat = 0;
+  } else if (ent.weaponHeat > 0) {
     const coolRate = ent.fireCooldownMs > 0 ? 0.22 : 0.48;
     ent.weaponHeat = Math.max(0, ent.weaponHeat - coolRate * dtSec);
   }
@@ -3720,13 +3926,14 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
     }
   }
 
-  stepAmmoRegen(ent, dtMs, ctx.mode);
+  stepAmmoRegen(ent, dtMs, ctx.mode, ctx.partyMode, ctx.turboMayhemActive);
 }
 
 export function damageCrate(
   ctx: CombatContext,
   crate: { id: string; x: number; y: number; width: number; height: number; hp: number; hitFlash: number; guaranteed?: string },
   damage: number,
+  source?: RuntimeEntity | null,
 ): boolean {
   const idx = ctx.crates.findIndex((c) => c.id === crate.id);
   if (idx < 0) return false;
@@ -3736,13 +3943,17 @@ export function damageCrate(
   ctx.events.emitVfx('spark', target.x, target.y + target.height * 0.5, { radius: 12, intensity: 0.55 });
   if (target.hp <= 0) {
     ctx.crates.splice(idx, 1);
-    ctx.stats.cratesBroken += 1;
+    if (ctx.partyMode && source?.team === 'p2') {
+      ctx.stats.p2CratesBroken = (ctx.stats.p2CratesBroken ?? 0) + 1;
+    } else {
+      ctx.stats.cratesBroken += 1;
+    }
     ctx.events.emitVfx('crate_break', target.x, target.y + target.height * 0.5, {
       radius: 42,
       intensity: 1,
     });
     ctx.events.emitAudio('crate_break', { volume: 0.72 });
-    ctx.onCrateBroken?.(target);
+    ctx.onCrateBroken?.(target, source ?? null);
     return true;
   }
   return false;
@@ -3871,7 +4082,7 @@ function triggerBlast(
   const source = ctx.entities.find((e) => e.id === proj.ownerId) ?? null;
   ctx.events.emitVfx('explosion', x, y, {
     radius: Math.max(26, radius),
-    color: proj.kind === 'plasma' ? '#4cf3ff' : '#ff7b29',
+    color: proj.kind === 'plasma' ? '#4cf3ff' : proj.kind === 'party_rocket' ? proj.color : '#ff7b29',
     secondaryColor: '#ffe066',
     intensity: radius >= 80 ? 1.25 : 0.95,
   });
@@ -3965,7 +4176,7 @@ function triggerBlast(
   }
 
   const blastBox = { left: x - radius, right: x + radius, top: y - radius, bottom: y + radius };
-  if (proj.team === 'player') {
+  if (proj.team === 'player' || (ctx.partyMode && proj.team === 'p2')) {
     damageWorldObjectsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
   } else {
     damagePropsAndScaffoldsInRect(ctx, blastBox, proj.damage * 0.85, proj.hitIds, source, proj.team);
@@ -3992,6 +4203,54 @@ function projectileHitsRect(
   return circleIntersectsRect(proj.x, proj.y, proj.radius, rect) ? 1 : null;
 }
 
+function triggerAnvilImpact(
+  ctx: CombatContext,
+  proj: RuntimeProjectile,
+  x: number,
+  y: number,
+): void {
+  const radius = Math.max(135, proj.blastRadius);
+  const source = ctx.entities.find((e) => e.id === proj.ownerId) ?? null;
+  ctx.events.emitVfx('explosion', x, y, {
+    radius: radius * 0.9,
+    color: '#ffe066',
+    secondaryColor: '#ff7034',
+    intensity: 1.45,
+  });
+  ctx.events.emitVfx('shockwave', x, y, {
+    radius,
+    color: '#ffe066',
+    intensity: 1.35,
+    durationMs: 320,
+  });
+  ctx.events.emitVfx('debris', x, y - 6, {
+    radius: radius * 0.55,
+    intensity: 1.15,
+  });
+  ctx.events.emitVfx('hit_text', x, y - 34, {
+    text: '100T!',
+    color: '#ffe066',
+    intensity: 1.5,
+  });
+  ctx.events.emitAudio('party_anvil', { volume: 0.92 });
+  ctx.requestCameraShake(12);
+
+  for (const target of ctx.entities) {
+    if (!target.alive || !isHostileTeam(proj.team, target.team)) continue;
+    const dist = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
+    if (dist <= radius + Math.max(target.width, target.height) * 0.35 * target.sizeScale) {
+      const dir = target.x >= x ? 1 : -1;
+      applyDamageToEntity(ctx, target, proj.damage, source, {
+        armorBypass: proj.armorBypass,
+        knockX: dir * 240,
+        knockY: -260,
+        stunMs: 360,
+        flip: true,
+      });
+    }
+  }
+}
+
 export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
   const dtMs = dtSec * 1000;
 
@@ -4001,12 +4260,81 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     proj.ageMs += dtMs;
     const stepIdx = ctx.projectiles.indexOf(proj);
     if (stepIdx < 0) continue;
+
+    // Party anvil: hover trembling overhead, then slam downward hard!
+    if (proj.kind === 'party_anvil') {
+      if (proj.anvilHoverMs !== undefined && proj.anvilHoverMs > 0) {
+        proj.anvilHoverMs = Math.max(0, proj.anvilHoverMs - dtMs);
+        const baseX = proj.anvilTargetX ?? proj.x;
+        proj.x = baseX + Math.sin(proj.ageMs * 0.08) * 3;
+        proj.vy = 0;
+        proj.prevX = proj.x;
+        proj.prevY = proj.y;
+        continue;
+      }
+      proj.prevX = proj.x;
+      proj.prevY = proj.y;
+      proj.x = proj.anvilTargetX ?? proj.x;
+      proj.vy = Math.min(1150, proj.vy + GRAVITY * 2.1 * dtSec);
+      proj.y += proj.vy * dtSec;
+      if (proj.trail) {
+        proj.trail.push({ x: proj.x, y: proj.y });
+        if (proj.trail.length > 6) proj.trail.shift();
+      }
+
+      let impacted = false;
+      for (const target of ctx.entities) {
+        if (!target.alive || !isHostileTeam(proj.team, target.team)) continue;
+        const tw = target.width * target.sizeScale;
+        const th = target.height * target.sizeScale;
+        const tRect = getCenteredRect(target.x, target.y + target.height - th, tw, th);
+        if (projectileHitsRect(proj, tRect, true) !== null) {
+          triggerAnvilImpact(ctx, proj, proj.x, proj.y);
+          impacted = true;
+          break;
+        }
+      }
+      if (!impacted) {
+        for (const plat of ctx.platforms) {
+          if (plat.broken) continue;
+          if (proj.x + proj.radius < plat.x || proj.x - proj.radius > plat.x + plat.width) continue;
+          const surfY = getPlatformSurfaceY(plat, proj.x);
+          if (proj.prevY + proj.radius <= surfY + 12 && proj.y + proj.radius >= surfY) {
+            proj.y = surfY - proj.radius;
+            triggerAnvilImpact(ctx, proj, proj.x, proj.y);
+            impacted = true;
+            break;
+          }
+        }
+      }
+      if (!impacted && proj.y + proj.radius >= (proj.anvilGroundY ?? ctx.bounds.groundY)) {
+        proj.y = (proj.anvilGroundY ?? ctx.bounds.groundY) - proj.radius;
+        triggerAnvilImpact(ctx, proj, proj.x, proj.y);
+        impacted = true;
+      }
+      if (impacted || proj.ageMs >= proj.maxLifeMs) {
+        const removeIdx = ctx.projectiles.indexOf(proj);
+        if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
+      }
+      continue;
+    }
+
+    // Decay per-target bounce hit cooldowns for disco balls.
+    if (proj.partyBounceCooldowns && proj.partyBounceCooldowns.size > 0) {
+      for (const [key, rem] of proj.partyBounceCooldowns) {
+        const next = rem - dtMs;
+        if (next <= 0) proj.partyBounceCooldowns.delete(key);
+        else proj.partyBounceCooldowns.set(key, next);
+      }
+    }
+
     if (proj.ageMs >= proj.maxLifeMs) {
       if (
         proj.kind === 'mortar' ||
         proj.kind === 'shell' ||
         proj.kind === 'boss_missile' ||
         proj.kind === 'missile' ||
+        proj.kind === 'party_rocket' ||
         proj.kind === 'cryo_orb'
       ) {
         triggerBlast(ctx, proj, proj.x, proj.y);
@@ -4097,7 +4425,12 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
     // Out of horizontal world bounds (allow high-arc mortar rounds to soar well above viewport).
     const minTopY = proj.kind === 'mortar' ? -950 : -260;
-    if (proj.x < -80 || proj.x > ctx.bounds.worldWidth + 80 || proj.y < minTopY) {
+    if (proj.kind === 'disco_ball' && proj.y - proj.radius < 24) {
+      proj.y = 24 + proj.radius;
+      proj.vy = Math.abs(proj.vy);
+      proj.angle = Math.atan2(proj.vy, proj.vx);
+      ctx.events.emitAudio('party_boing', { volume: 0.36, pitch: 1.3 });
+    } else if (proj.x < -80 || proj.x > ctx.bounds.worldWidth + 80 || proj.y < minTopY) {
       const removeIdx = ctx.projectiles.indexOf(proj);
       if (removeIdx >= 0) ctx.projectiles.splice(removeIdx, 1);
       continue;
@@ -4112,8 +4445,24 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       proj.x = hitLeftWall
         ? ctx.bounds.wallInset + proj.radius
         : ctx.bounds.worldWidth - ctx.bounds.wallInset - proj.radius;
-      // Plasma Lv.3: bounce off side walls once instead of terminating!
-      if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+      if (proj.kind === 'disco_ball') {
+        if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+          proj.bouncesLeft -= 1;
+          proj.vx = -proj.vx;
+          proj.angle = Math.atan2(proj.vy, proj.vx);
+          proj.prevX = proj.x;
+          proj.prevY = proj.y;
+          ctx.events.emitAudio('party_boing', { volume: 0.48, pitch: 1.15 });
+          ctx.events.emitVfx('shockwave', proj.x, proj.y, {
+            radius: 34,
+            color: proj.color,
+            intensity: 0.9,
+            durationMs: 200,
+          });
+          continue;
+        }
+      } else if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+        // Plasma Lv.3: bounce off side walls once instead of terminating!
         proj.bouncesLeft -= 1;
         proj.vx = -proj.vx;
         proj.angle = Math.atan2(proj.vy, proj.vx);
@@ -4161,15 +4510,19 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
       }
     }
 
-    // Crate hit check (PVE player shots).
-    if (!shouldRemove && proj.team === 'player' && proj.kind !== 'hook') {
+    // Crate hit check (PVE player shots, or both fighters in party PVP).
+    if (
+      !shouldRemove &&
+      (proj.team === 'player' || (ctx.partyMode && proj.team === 'p2')) &&
+      proj.kind !== 'hook'
+    ) {
       for (let c = ctx.crates.length - 1; c >= 0; c--) {
         const crate = ctx.crates[c]!;
         if (proj.hitIds.has(crate.id)) continue;
         const cRect = getCenteredRect(crate.x, crate.y, crate.width, crate.height);
         if (projectileHitsRect(proj, cRect, useSweep) !== null) {
           proj.hitIds.add(crate.id);
-          damageCrate(ctx, crate, proj.damage);
+          damageCrate(ctx, crate, proj.damage, source);
           if (proj.blastRadius >= 40) {
             triggerBlast(ctx, proj, proj.x, proj.y);
           }
@@ -4213,8 +4566,12 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
 
       for (const target of ctx.entities) {
         if (!target.alive || !isHostileTeam(proj.team, target.team)) continue;
-        if (proj.kind !== 'flame' && proj.hitIds.has(target.id)) continue;
-        const tRect = getCenteredRect(target.x, target.y, target.width, target.height);
+        if (proj.kind !== 'flame' && proj.kind !== 'disco_ball' && proj.hitIds.has(target.id)) {
+          continue;
+        }
+        const tw = target.width * target.sizeScale;
+        const th = target.height * target.sizeScale;
+        const tRect = getCenteredRect(target.x, target.y + target.height - th, tw, th);
         const hitT = projectileHitsRect(proj, tRect, useSweep);
         if (hitT !== null) {
           hits.push({ kind: 'entity', target, t: hitT });
@@ -4415,6 +4772,33 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             target.burnSourceId = proj.ownerId;
             target.burnSourceTeam = proj.team;
             tryFlamerDetonate(ctx, source, proj.team, target.id, hitX, hitY, wasBurning);
+          });
+          continue;
+        }
+
+        if (proj.kind === 'disco_ball') {
+          if (!proj.partyBounceCooldowns) {
+            proj.partyBounceCooldowns = new Map<string, number>();
+          }
+          if ((proj.partyBounceCooldowns.get(target.id) ?? 0) > 0) {
+            continue;
+          }
+          proj.partyBounceCooldowns.set(target.id, 220);
+          const dir = proj.vx >= 0 ? 1 : -1;
+          applyDamageToEntity(ctx, target, proj.damage, source, {
+            armorBypass: proj.armorBypass,
+            knockX: dir * proj.knockback,
+            knockY: -140,
+          });
+          proj.vx = -proj.vx * 0.96;
+          proj.vy = -Math.max(260, Math.abs(proj.vy) * 0.85);
+          proj.angle = Math.atan2(proj.vy, proj.vx);
+          ctx.events.emitAudio('party_boing', { volume: 0.56, pitch: 1.25 });
+          ctx.events.emitVfx('shockwave', hitX, hitY, {
+            radius: 36,
+            color: proj.color,
+            intensity: 1,
+            durationMs: 220,
           });
           continue;
         }
@@ -4687,8 +5071,26 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
     // Ground collision.
     if (!shouldRemove && proj.y + proj.radius >= ctx.bounds.groundY) {
       proj.y = ctx.bounds.groundY - proj.radius;
-      // Plasma Lv.3: bounce off ground once!
-      if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+      if (proj.kind === 'disco_ball') {
+        if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+          proj.bouncesLeft -= 1;
+          proj.vy = -Math.max(320, Math.abs(proj.vy) * 0.92);
+          proj.angle = Math.atan2(proj.vy, proj.vx);
+          proj.prevX = proj.x;
+          proj.prevY = proj.y;
+          ctx.events.emitAudio('party_boing', { volume: 0.5, pitch: 1.05 });
+          ctx.events.emitVfx('shockwave', proj.x, proj.y, {
+            radius: 36,
+            color: proj.color,
+            intensity: 0.95,
+            durationMs: 210,
+          });
+          continue;
+        }
+        ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 22, color: proj.color, intensity: 0.9 });
+        shouldRemove = true;
+      } else if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+        // Plasma Lv.3: bounce off ground once!
         proj.bouncesLeft -= 1;
         proj.vy = -Math.max(180, Math.abs(proj.vy) * 0.85);
         proj.angle = Math.atan2(proj.vy, proj.vx);
@@ -4698,15 +5100,15 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         proj.prevY = proj.y;
         ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 20, color: '#4cf3ff', intensity: 0.9 });
         continue;
-      }
-      if (proj.kind === 'hook' || proj.kind === 'flame' || proj.kind === 'bullet' || proj.kind === 'saw_wave') {
+      } else if (proj.kind === 'hook' || proj.kind === 'flame' || proj.kind === 'bullet' || proj.kind === 'saw_wave') {
         if (proj.kind === 'bullet') {
           ctx.events.emitVfx('spark', proj.x, proj.y, { radius: 10, intensity: 0.45 });
         }
+        shouldRemove = true;
       } else {
         triggerBlast(ctx, proj, proj.x, proj.y);
+        shouldRemove = true;
       }
-      shouldRemove = true;
     }
 
     // Platform collision: skip broken scaffolds; breakable scaffolds take damage; solid platforms block all non-hook shots; descending mortar detonates on elevated one-way platforms.
@@ -4738,7 +5140,7 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             }
           }
 
-          if (proj.kind === 'mortar' && proj.vy > 0) {
+          if ((proj.kind === 'mortar' || proj.kind === 'disco_ball') && proj.vy > 0) {
             const surfY = getPlatformSurfaceY(plat, proj.x);
             const prevSurfY = getPlatformSurfaceY(plat, proj.prevX);
             if (
@@ -4748,6 +5150,25 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
               proj.x - proj.radius <= plat.x + plat.width
             ) {
               proj.y = surfY - proj.radius;
+              if (proj.kind === 'disco_ball') {
+                if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+                  proj.bouncesLeft -= 1;
+                  proj.vy = -Math.max(300, Math.abs(proj.vy) * 0.92);
+                  proj.angle = Math.atan2(proj.vy, proj.vx);
+                  proj.prevX = proj.x;
+                  proj.prevY = proj.y;
+                  ctx.events.emitAudio('party_boing', { volume: 0.46, pitch: 1.12 });
+                  ctx.events.emitVfx('shockwave', proj.x, proj.y, {
+                    radius: 32,
+                    color: proj.color,
+                    intensity: 0.85,
+                    durationMs: 190,
+                  });
+                } else {
+                  shouldRemove = true;
+                }
+                break;
+              }
               triggerBlast(ctx, proj, proj.x, proj.y);
               shouldRemove = true;
               break;
@@ -4772,6 +5193,29 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           if (isBreakable && !proj.hitIds.has(pKey)) {
             proj.hitIds.add(pKey);
             damagePlatform(ctx, pIdx, proj.damage, hitX, hitY);
+          }
+          if (proj.kind === 'disco_ball') {
+            if (proj.bouncesLeft && proj.bouncesLeft > 0) {
+              proj.bouncesLeft -= 1;
+              const surfY = getPlatformSurfaceY(plat, proj.x);
+              if (proj.vy > 0 && proj.prevY + proj.radius <= surfY + 10) {
+                proj.y = surfY - proj.radius;
+                proj.vy = -Math.max(300, Math.abs(proj.vy) * 0.92);
+              } else {
+                proj.vx = -proj.vx;
+              }
+              proj.angle = Math.atan2(proj.vy, proj.vx);
+              proj.prevX = proj.x;
+              proj.prevY = proj.y;
+              ctx.events.emitAudio('party_boing', { volume: 0.46, pitch: 1.12 });
+              ctx.events.emitVfx('shockwave', proj.x, proj.y, {
+                radius: 32,
+                color: proj.color,
+                intensity: 0.85,
+                durationMs: 190,
+              });
+              break;
+            }
           }
           if (proj.blastRadius >= 32) triggerBlast(ctx, proj, hitX, hitY);
           shouldRemove = true;
@@ -4808,16 +5252,17 @@ export function triggerHardLandingShock(
   const isOmniSlam =
     ent.blueprint.chassisId === 'chassis_omni_wheel' &&
     hasPartMilestone(ent.blueprint, 'chassis', 1);
-  if (!isSawSlam && !isQuadSlam && !isOmniSlam) return;
+  const isSpringSlam = ent.springBootsTimerMs > 0 && impactVy >= 380;
+  if (!isSawSlam && !isQuadSlam && !isOmniSlam && !isSpringSlam) return;
 
   ent.sawSlamCooldownMs = 1500;
   ent.omniSlamCooldownMs = 1500;
-  const radius = isOmniSlam ? 175 : isQuadSlam ? 165 : 165;
-  const dmg = isOmniSlam ? 34 : isQuadSlam ? 32 : 28;
+  const radius = isSpringSlam && !isSawSlam && !isQuadSlam && !isOmniSlam ? 155 : isOmniSlam ? 175 : 165;
+  const dmg = isSpringSlam && !isSawSlam && !isQuadSlam && !isOmniSlam ? 12 : isOmniSlam ? 34 : isQuadSlam ? 32 : 28;
   const bypass = isQuadSlam ? 0.25 : 0.35;
-  const knockY = isOmniSlam ? -360 : isQuadSlam ? -340 : -300;
-  const stunMs = isOmniSlam ? 340 : isQuadSlam ? 280 : 180;
-  const color = isOmniSlam ? '#66f0ff' : isQuadSlam ? '#ffe066' : '#ffd452';
+  const knockY = isSpringSlam ? -360 : isOmniSlam ? -360 : isQuadSlam ? -340 : -300;
+  const stunMs = isOmniSlam ? 340 : isQuadSlam ? 280 : isSawSlam ? 180 : 0;
+  const color = isSpringSlam ? '#ffe066' : isOmniSlam ? '#66f0ff' : isQuadSlam ? '#ffe066' : '#ffd452';
   const groundY = ent.y + ent.height;
 
   ctx.events.emitVfx('shockwave', ent.x, groundY, {
@@ -4830,7 +5275,16 @@ export function triggerHardLandingShock(
     radius: radius * 0.55,
     intensity: 0.9,
   });
-  ctx.events.emitAudio('explosion_sm', { volume: 0.65, pitch: isQuadSlam ? 0.78 : 1.05 });
+  if (isSpringSlam) {
+    ctx.events.emitVfx('hit_text', ent.x, ent.y - 22, {
+      text: 'BOING!',
+      color: '#ffe066',
+      intensity: 1.25,
+    });
+    ctx.events.emitAudio('party_boing', { volume: 0.72, pitch: 1.08 });
+  } else {
+    ctx.events.emitAudio('explosion_sm', { volume: 0.65, pitch: isQuadSlam ? 0.78 : 1.05 });
+  }
   ctx.requestCameraShake(7);
 
   for (const target of ctx.entities) {
