@@ -1,14 +1,25 @@
 import {
   AI_DIFFICULTIES,
   ALL_PARTS,
+  CHASSIS_CATALOG,
+  HULL_CATALOG,
+  MAX_PART_UPGRADE_LEVEL,
+  PAINT_CATALOG,
+  PILOT_CATALOG,
+  PRIMARY_CATALOG,
   PVE_STAGES,
   PVP_ARENAS,
+  PVP_PARTY_RULES,
   PVP_RULES,
   PVP_UPGRADE_POINT_BUDGET,
+  SECONDARY_CATALOG,
+  UPGRADABLE_SLOTS,
   cloneBlueprint,
+  createZeroUpgrades,
   extractRoomCode,
   formatUpgradeSummary,
   getAiPvpPointBudget,
+  isPartUnlockedByContext,
   resolvePveBlueprint,
   resolvePvpBlueprint,
   sumUpgradePoints,
@@ -16,10 +27,12 @@ import {
   type CanvasRendererLike,
   type EmblemConfig,
   type OnlineSeat,
+  type PartDef,
   type PveStageDef,
   type PveStageId,
   type PvpArenaDef,
   type PvpArenaId,
+  type PvpRuleMode,
   type RoomStatePayload,
   type SaveData,
   type VehicleBlueprint,
@@ -51,16 +64,106 @@ export interface ModeSelectCallbacks {
     opponentType: 'ai' | 'local2p';
     aiDifficulty: AiDifficulty;
     bestOf: 1 | 3;
+    ruleMode: PvpRuleMode;
     p1Blueprint: VehicleBlueprint;
     p2Blueprint: VehicleBlueprint;
   }) => void;
-  onOnlineCreateRoom?: (arenaId: PvpArenaId, blueprint: VehicleBlueprint) => void;
+  onOnlineCreateRoom?: (arenaId: PvpArenaId, blueprint: VehicleBlueprint, ruleMode: PvpRuleMode, bestOf: 1 | 3) => void;
   onOnlineJoinRoom?: (code: string, blueprint: VehicleBlueprint) => void;
   onOnlineLeaveRoom?: () => void;
   onOnlineSetArena?: (arenaId: PvpArenaId) => void;
+  onOnlineSetRuleMode?: (ruleMode: PvpRuleMode) => void;
+  onOnlineSetBestOf?: (bestOf: 1 | 3) => void;
   onOnlineSetReady?: (ready: boolean) => void;
   onOnlineUpdateBlueprint?: (blueprint: VehicleBlueprint) => void;
   onUiClick: () => void;
+}
+
+const RANDOM_PARTY_NAMES = [
+  '彩虹暴龙',
+  '棉花糖重坦',
+  '电音飞虎',
+  '派对小霸王',
+  '蹦蹦铁甲',
+  '糖果飓风',
+  '爆米花重炮',
+  '星云泡泡车',
+  '闪电团子',
+  '蹦迪钢牙',
+] as const;
+
+const BRIGHT_PAINT_IDS = new Set([
+  'paint_hazard_amber',
+  'paint_crimson_rust',
+  'paint_cobalt_storm',
+  'paint_arctic_camo',
+  'paint_gold_champion',
+  'paint_neon_cyber',
+]);
+
+function pickRandom<T>(items: readonly T[]): T {
+  return items[Math.floor(Math.random() * items.length)]!;
+}
+
+function buildRandomPartyBlueprint(save: SaveData, emblem?: EmblemConfig): VehicleBlueprint {
+  const ctx = {
+    unlockedPartIds: save.unlockedPartIds,
+    clearedStageIds: save.clearedStageIds,
+    pvpWins: save.pvpRecord.wins,
+    sandboxAllUnlocked: save.sandboxAllUnlocked,
+    unlockedAchievementIds: save.unlockedAchievementIds,
+  };
+  const unlocked = <T extends PartDef>(list: readonly T[]): T[] => {
+    const ok = list.filter((p) => isPartUnlockedByContext(p, ctx));
+    return ok.length > 0 ? ok : [list[0]!];
+  };
+
+  const hulls = unlocked(HULL_CATALOG);
+  const chassis = unlocked(CHASSIS_CATALOG);
+  const primaries = unlocked(PRIMARY_CATALOG);
+  const secondaries = unlocked(SECONDARY_CATALOG);
+  const unlockedPaints = unlocked(PAINT_CATALOG);
+  const brightPaints = unlockedPaints.filter((p) => BRIGHT_PAINT_IDS.has(p.id));
+  const paints = brightPaints.length > 0 ? brightPaints : unlockedPaints;
+  const pilots = unlocked(PILOT_CATALOG);
+
+  const upgrades = createZeroUpgrades();
+  let remaining = PVP_UPGRADE_POINT_BUDGET;
+  while (remaining > 0) {
+    const slot = pickRandom(UPGRADABLE_SLOTS);
+    if (upgrades[slot] < MAX_PART_UPGRADE_LEVEL) {
+      upgrades[slot] += 1;
+      remaining -= 1;
+    }
+  }
+
+  const baseEmblem = emblem ?? save.emblems[0]!;
+  return {
+    id: `random_party_${Math.random().toString(36).slice(2, 8)}`,
+    name: pickRandom(RANDOM_PARTY_NAMES),
+    hullId: pickRandom(hulls).id,
+    chassisId: pickRandom(chassis).id,
+    primaryId: pickRandom(primaries).id,
+    secondaryId: pickRandom(secondaries).id,
+    paintId: pickRandom(paints).id,
+    pilotId: pickRandom(pilots).id,
+    emblem: { ...baseEmblem, pixelGrid: [...baseEmblem.pixelGrid] },
+    upgrades: { ...upgrades },
+    pvpUpgrades: { ...upgrades },
+  };
+}
+
+function renderRuleSummaryBadges(ruleMode: PvpRuleMode): string {
+  if (ruleMode === 'party') {
+    return `
+      <span class="bm-badge bm-badge--amber">${UI_ICONS.gift()} 空投道具</span>
+      <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_PARTY_RULES.shieldCharges}</span>
+    `;
+  }
+  return `
+    <span class="bm-badge bm-badge--crimson">${UI_ICONS.ban()} 无道具</span>
+    <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
+  `;
 }
 
 function formatBestTime(sec?: number): string {
@@ -307,8 +410,11 @@ export class ModeSelectView {
   private selectedArenaId: PvpArenaId = PVP_ARENAS[0]!.id;
   private pveDifficulty: AiDifficulty = 'normal';
   private pvpBestOf: 1 | 3 = 1;
+  private pvpRuleMode: PvpRuleMode = 'party';
   private opponentType: PvpOpponentType = 'ai';
   private p2EmblemId: string;
+  private p1RandomBp: VehicleBlueprint | null = null;
+  private p2RandomBp: VehicleBlueprint | null = null;
   private elapsedSec = 0;
 
   private joinCodeDraft = '';
@@ -387,9 +493,14 @@ export class ModeSelectView {
     if (room) {
       this.opponentType = 'online';
       this.selectedArenaId = room.arenaId;
+      if (room.ruleMode) this.pvpRuleMode = room.ruleMode;
+      if (room.bestOf) this.pvpBestOf = room.bestOf;
     }
 
-    const topKey = this.opponentType === 'online' && room ? `room_${room.code}` : `mode_${this.opponentType}`;
+    const topKey =
+      this.opponentType === 'online' && room
+        ? `room_${room.code}_${room.hostSeat}_${this.onlineState.seat ?? 'none'}_${room.ruleMode ?? 'classic'}_${room.bestOf ?? 1}`
+        : `mode_${this.opponentType}`;
     const barKey = this.computeDeployBarKey();
 
     if (topKey === this.lastTopRowStructureKey) {
@@ -524,7 +635,8 @@ export class ModeSelectView {
 
     const room = this.onlineState.room;
     if (this.opponentType === 'online' && room) {
-      this.lastTopRowStructureKey = `room_${room.code}`;
+      const isHost = this.onlineState.seat === room.hostSeat;
+      this.lastTopRowStructureKey = `room_${room.code}_${room.hostSeat}_${this.onlineState.seat ?? 'none'}_${room.ruleMode ?? 'classic'}_${room.bestOf ?? 1}`;
       row.innerHTML = `
         <div class="online-room-controls">
           <button type="button" class="online-code-pill" data-code-copy title="点击复制邀请链接">
@@ -539,12 +651,19 @@ export class ModeSelectView {
             <span>离开房间</span>
           </button>
         </div>
+        <div style="display:flex;gap:0.28rem;" role="group" aria-label="规则">
+          <button type="button" class="bm-btn bm-btn--sm bm-btn--party" data-rule="party" aria-pressed="${this.pvpRuleMode === 'party'}" ${isHost ? '' : 'disabled'}>${UI_ICONS.gift()} 欢乐道具</button>
+          <button type="button" class="bm-btn bm-btn--sm" data-rule="classic" aria-pressed="${this.pvpRuleMode === 'classic'}" ${isHost ? '' : 'disabled'}>${UI_ICONS.swords()} 经典竞技</button>
+        </div>
+        <div style="display:flex;gap:0.28rem;" role="group" aria-label="赛制">
+          <button type="button" class="bm-btn bm-btn--sm" data-bo="1" aria-pressed="${this.pvpBestOf === 1}" ${isHost ? '' : 'disabled'}>BO1</button>
+          <button type="button" class="bm-btn bm-btn--sm" data-bo="3" aria-pressed="${this.pvpBestOf === 3}" ${isHost ? '' : 'disabled'}>BO3</button>
+        </div>
         <div class="top-bar__spacer"></div>
-        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;" aria-label="PVP 规则">
+        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" aria-label="PVP 规则">
           <span class="bm-badge bm-badge--cyan">${UI_ICONS.bolt()} ${PVP_UPGRADE_POINT_BUDGET}点DIY</span>
           <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
-          <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
-          <span class="bm-badge bm-badge--crimson">${UI_ICONS.ban()} 无道具</span>
+          ${renderRuleSummaryBadges(this.pvpRuleMode)}
         </div>
       `;
 
@@ -555,6 +674,28 @@ export class ModeSelectView {
         this.clearCopiedTimer();
         this.callbacks.onOnlineLeaveRoom?.();
       });
+      if (isHost) {
+        row.querySelectorAll<HTMLButtonElement>('[data-rule]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextRule = btn.dataset.rule === 'classic' ? 'classic' : 'party';
+            if (nextRule === this.pvpRuleMode) return;
+            this.pvpRuleMode = nextRule;
+            this.callbacks.onUiClick();
+            this.callbacks.onOnlineSetRuleMode?.(nextRule);
+            this.renderTopRow();
+          });
+        });
+        row.querySelectorAll<HTMLButtonElement>('[data-bo]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextBo: 1 | 3 = Number(btn.dataset.bo) === 3 ? 3 : 1;
+            if (nextBo === this.pvpBestOf) return;
+            this.pvpBestOf = nextBo;
+            this.callbacks.onUiClick();
+            this.callbacks.onOnlineSetBestOf?.(nextBo);
+            this.renderTopRow();
+          });
+        });
+      }
       return;
     }
 
@@ -570,6 +711,10 @@ export class ModeSelectView {
         <button type="button" class="bm-btn bm-btn--sm" data-opp="ai" aria-pressed="${this.opponentType === 'ai'}">1P vs AI</button>
         <button type="button" class="bm-btn bm-btn--sm" data-opp="local2p" aria-pressed="${this.opponentType === 'local2p'}">2P 同屏</button>
         <button type="button" class="bm-btn bm-btn--sm bm-btn--online-tab${this.opponentType === 'online' ? ' is-active' : ''}" data-opp="online" aria-pressed="${this.opponentType === 'online'}">联机对战</button>
+      </div>
+      <div style="display:flex;gap:0.28rem;" role="group" aria-label="规则">
+        <button type="button" class="bm-btn bm-btn--sm bm-btn--party" data-rule="party" aria-pressed="${this.pvpRuleMode === 'party'}">${UI_ICONS.gift()} 欢乐道具</button>
+        <button type="button" class="bm-btn bm-btn--sm" data-rule="classic" aria-pressed="${this.pvpRuleMode === 'classic'}">${UI_ICONS.swords()} 经典竞技</button>
       </div>
       ${
         this.opponentType === 'ai'
@@ -587,21 +732,17 @@ export class ModeSelectView {
             </div>`
           : ''
       }
-      ${
-        this.opponentType !== 'online'
-          ? `<div style="display:flex;gap:0.3rem;" role="group" aria-label="赛制">
-              <button type="button" class="bm-btn bm-btn--sm" data-bo="1" aria-pressed="${this.pvpBestOf === 1}">BO1</button>
-              <button type="button" class="bm-btn bm-btn--sm" data-bo="3" aria-pressed="${this.pvpBestOf === 3}">BO3</button>
-            </div>`
-          : ''
-      }
+      <div style="display:flex;gap:0.28rem;" role="group" aria-label="赛制">
+        <button type="button" class="bm-btn bm-btn--sm" data-bo="1" aria-pressed="${this.pvpBestOf === 1}">BO1</button>
+        <button type="button" class="bm-btn bm-btn--sm" data-bo="3" aria-pressed="${this.pvpBestOf === 3}">BO3</button>
+      </div>
       <div class="top-bar__spacer"></div>
       <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" aria-label="PVP 战绩与规则">
         <span class="bm-badge bm-badge--olive">${UI_ICONS.trophy()} ${rec.wins}-${rec.losses}</span>
         ${streakBadge}
         <span class="bm-badge bm-badge--cyan">${UI_ICONS.bolt()} ${PVP_UPGRADE_POINT_BUDGET}点DIY</span>
         <span class="bm-badge bm-badge--amber">${UI_ICONS.clock()} ${PVP_RULES.timeLimitSec}s</span>
-        <span class="bm-badge bm-badge--cyan">${UI_ICONS.shield()} ×${PVP_RULES.shieldCharges}</span>
+        ${renderRuleSummaryBadges(this.pvpRuleMode)}
       </div>
     `;
 
@@ -614,6 +755,16 @@ export class ModeSelectView {
         this.renderTopRow();
         this.renderCards();
         this.renderDeployBar();
+      });
+    });
+
+    row.querySelectorAll<HTMLButtonElement>('[data-rule]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextRule = btn.dataset.rule === 'classic' ? 'classic' : 'party';
+        if (nextRule === this.pvpRuleMode) return;
+        this.pvpRuleMode = nextRule;
+        this.callbacks.onUiClick();
+        this.renderTopRow();
       });
     });
 
@@ -789,8 +940,10 @@ export class ModeSelectView {
 
     const selfBp = bar.querySelector<HTMLSelectElement>('[data-self-bp]');
     const selfEm = bar.querySelector<HTMLSelectElement>('[data-self-em]');
+    const selfRnd = bar.querySelector<HTMLButtonElement>('[data-random-self]');
     if (selfBp) selfBp.disabled = myReady;
     if (selfEm) selfEm.disabled = myReady;
+    if (selfRnd) selfRnd.disabled = myReady;
 
     for (const seat of ['p1', 'p2'] as const) {
       const info = room.players[seat];
@@ -818,11 +971,14 @@ export class ModeSelectView {
     const bar = this.element.querySelector('[data-deploy-bar]')!;
     this.lastBarStructureKey = this.computeDeployBarKey();
 
-    const bpOptions = (selectedId: string) =>
+    const bpOptions = (selectedId: string, randomBp: VehicleBlueprint | null = null) =>
+      (randomBp
+        ? `<option value="__random__" selected>${escapeHtml(randomBp.name)}</option>`
+        : '') +
       this.save.blueprints
         .map(
           (bp) =>
-            `<option value="${escapeHtml(bp.id)}" ${bp.id === selectedId ? 'selected' : ''}>${escapeHtml(bp.name)}</option>`,
+            `<option value="${escapeHtml(bp.id)}" ${!randomBp && bp.id === selectedId ? 'selected' : ''}>${escapeHtml(bp.name)}</option>`,
         )
         .join('');
     const emblemOptions = (selectedId: string) =>
@@ -897,7 +1053,10 @@ export class ModeSelectView {
               <div class="fighter-picker__row">
                 <span class="bm-badge bm-badge--amber" style="min-block-size:28px;">我方</span>
                 <label for="online-bp" class="visually-hidden">选择出战战车</label>
-                <select id="online-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.activeBlueprintId)}</select>
+                <select id="online-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.activeBlueprintId, this.p1RandomBp)}</select>
+                <button type="button" class="bm-btn bm-btn--sm bm-btn--party random-bp-btn" data-random-p1 aria-label="随机战车">
+                  ${UI_ICONS.dice()}<span>随机</span>
+                </button>
               </div>
               <label for="online-em" class="visually-hidden">选择徽章</label>
               <select id="online-em" class="bm-select">${emblemOptions(this.save.activeEmblemId)}</select>
@@ -938,12 +1097,25 @@ export class ModeSelectView {
         this.p2Canvas = null;
 
         bar.querySelector<HTMLSelectElement>('#online-bp')!.addEventListener('change', (e) => {
-          this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
+          const val = (e.target as HTMLSelectElement).value;
+          if (val === '__random__') return;
+          this.p1RandomBp = null;
+          this.save = this.callbacks.onSelectBlueprint(val);
+          this.callbacks.onUiClick();
+          this.renderDeployBar();
+        });
+        bar.querySelector('[data-random-p1]')!.addEventListener('click', () => {
+          const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
+          this.p1RandomBp = buildRandomPartyBlueprint(this.save, em);
           this.callbacks.onUiClick();
           this.renderDeployBar();
         });
         bar.querySelector<HTMLSelectElement>('#online-em')!.addEventListener('change', (e) => {
           this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
+          const em = this.save.emblems.find((x) => x.id === this.save.activeEmblemId);
+          if (this.p1RandomBp && em) {
+            this.p1RandomBp = applyEmblem(this.p1RandomBp, em);
+          }
           this.callbacks.onUiClick();
         });
         const codeInput = bar.querySelector<HTMLInputElement>('[data-join-code]')!;
@@ -969,7 +1141,12 @@ export class ModeSelectView {
         });
         bar.querySelector('[data-create-room]')!.addEventListener('click', () => {
           this.callbacks.onUiClick();
-          this.callbacks.onOnlineCreateRoom?.(this.selectedArenaId, this.getP1Blueprint());
+          this.callbacks.onOnlineCreateRoom?.(
+            this.selectedArenaId,
+            this.getP1Blueprint(),
+            this.pvpRuleMode,
+            this.pvpBestOf,
+          );
         });
         bar.querySelector('[data-join-room]')!.addEventListener('click', () => {
           this.callbacks.onUiClick();
@@ -1033,7 +1210,12 @@ export class ModeSelectView {
                   ${readyBadge}
                   ${pingTag}
                 </div>
-                <select data-self-bp class="bm-select" aria-label="切换本方战车" ${myReady ? 'disabled' : ''}>${bpOptions(this.save.activeBlueprintId)}</select>
+                <div class="fighter-picker__row">
+                  <select data-self-bp class="bm-select" style="flex:1;min-inline-size:0;" aria-label="切换本方战车" ${myReady ? 'disabled' : ''}>${bpOptions(this.save.activeBlueprintId, this.p1RandomBp)}</select>
+                  <button type="button" class="bm-btn bm-btn--sm bm-btn--party random-bp-btn" data-random-self aria-label="随机战车" ${myReady ? 'disabled' : ''}>
+                    ${UI_ICONS.dice()}<span>随机</span>
+                  </button>
+                </div>
                 <select data-self-em class="bm-select" aria-label="切换本方徽章" ${myReady ? 'disabled' : ''}>${emblemOptions(this.save.activeEmblemId)}</select>
                 <span class="deploy-build-chip" data-self-build="${seat}">${escapeHtml(selfChip)}</span>
               </div>
@@ -1083,9 +1265,30 @@ export class ModeSelectView {
       const selfBpSelect = bar.querySelector<HTMLSelectElement>('[data-self-bp]');
       if (selfBpSelect) {
         selfBpSelect.addEventListener('change', (e) => {
-          this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
+          const val = (e.target as HTMLSelectElement).value;
+          if (val === '__random__') return;
+          this.p1RandomBp = null;
+          this.save = this.callbacks.onSelectBlueprint(val);
           this.callbacks.onUiClick();
           const resolved = this.getP1Blueprint();
+          const chipEl = bar.querySelector(`[data-self-build="${mySeat}"]`);
+          if (chipEl) {
+            chipEl.textContent = `⚡ ${sumUpgradePoints(resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(resolved.upgrades)}`;
+          }
+          this.callbacks.onOnlineUpdateBlueprint?.(resolved);
+        });
+      }
+      const selfRandomBtn = bar.querySelector<HTMLButtonElement>('[data-random-self]');
+      if (selfRandomBtn) {
+        selfRandomBtn.addEventListener('click', () => {
+          if (myReady) return;
+          const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
+          this.p1RandomBp = buildRandomPartyBlueprint(this.save, em);
+          this.callbacks.onUiClick();
+          const resolved = this.getP1Blueprint();
+          if (selfBpSelect) {
+            selfBpSelect.innerHTML = bpOptions(this.save.activeBlueprintId, this.p1RandomBp);
+          }
           const chipEl = bar.querySelector(`[data-self-build="${mySeat}"]`);
           if (chipEl) {
             chipEl.textContent = `⚡ ${sumUpgradePoints(resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(resolved.upgrades)}`;
@@ -1097,6 +1300,10 @@ export class ModeSelectView {
       if (selfEmSelect) {
         selfEmSelect.addEventListener('change', (e) => {
           this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
+          const em = this.save.emblems.find((x) => x.id === this.save.activeEmblemId);
+          if (this.p1RandomBp && em) {
+            this.p1RandomBp = applyEmblem(this.p1RandomBp, em);
+          }
           this.callbacks.onUiClick();
           this.callbacks.onOnlineUpdateBlueprint?.(this.getP1Blueprint());
         });
@@ -1128,7 +1335,10 @@ export class ModeSelectView {
             <div class="fighter-picker__row">
               <span class="bm-badge bm-badge--amber" style="min-block-size:28px;">P1</span>
               <label for="pvp-p1-bp" class="visually-hidden">P1 战车</label>
-              <select id="pvp-p1-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.activeBlueprintId)}</select>
+              <select id="pvp-p1-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.activeBlueprintId, this.p1RandomBp)}</select>
+              <button type="button" class="bm-btn bm-btn--sm bm-btn--party random-bp-btn" data-random-p1 aria-label="P1 随机战车">
+                ${UI_ICONS.dice()}<span>随机</span>
+              </button>
             </div>
             <label for="pvp-p1-em" class="visually-hidden">P1 徽章</label>
             <select id="pvp-p1-em" class="bm-select">${emblemOptions(this.save.activeEmblemId)}</select>
@@ -1142,7 +1352,10 @@ export class ModeSelectView {
             <div class="fighter-picker__row">
               <span class="bm-badge bm-badge--cyan" style="min-block-size:28px;">${this.opponentType === 'ai' ? 'AI' : 'P2'}</span>
               <label for="pvp-p2-bp" class="visually-hidden">P2 战车</label>
-              <select id="pvp-p2-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.p2BlueprintId)}</select>
+              <select id="pvp-p2-bp" class="bm-select" style="flex:1;min-inline-size:0;">${bpOptions(this.save.p2BlueprintId, this.p2RandomBp)}</select>
+              <button type="button" class="bm-btn bm-btn--sm bm-btn--party random-bp-btn" data-random-p2 aria-label="P2 随机战车">
+                ${UI_ICONS.dice()}<span>随机</span>
+              </button>
             </div>
             <label for="pvp-p2-em" class="visually-hidden">P2 徽章</label>
             <select id="pvp-p2-em" class="bm-select">${emblemOptions(this.p2EmblemId)}</select>
@@ -1161,7 +1374,10 @@ export class ModeSelectView {
     this.p2Canvas = bar.querySelector('[data-p2-mini]');
 
     bar.querySelector<HTMLSelectElement>('#pvp-p1-bp')!.addEventListener('change', (e) => {
-      this.save = this.callbacks.onSelectBlueprint((e.target as HTMLSelectElement).value);
+      const val = (e.target as HTMLSelectElement).value;
+      if (val === '__random__') return;
+      this.p1RandomBp = null;
+      this.save = this.callbacks.onSelectBlueprint(val);
       this.callbacks.onUiClick();
       const nextP1 = this.getP1Blueprint();
       const chip = bar.querySelector('[data-p1-build]');
@@ -1169,12 +1385,25 @@ export class ModeSelectView {
         chip.textContent = `⚡ ${sumUpgradePoints(nextP1.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(nextP1.upgrades)}`;
       }
     });
+    bar.querySelector('[data-random-p1]')!.addEventListener('click', () => {
+      const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
+      this.p1RandomBp = buildRandomPartyBlueprint(this.save, em);
+      this.callbacks.onUiClick();
+      this.renderDeployBar();
+    });
     bar.querySelector<HTMLSelectElement>('#pvp-p1-em')!.addEventListener('change', (e) => {
       this.save = this.callbacks.onSelectEmblem((e.target as HTMLSelectElement).value);
+      const em = this.save.emblems.find((x) => x.id === this.save.activeEmblemId);
+      if (this.p1RandomBp && em) {
+        this.p1RandomBp = applyEmblem(this.p1RandomBp, em);
+      }
       this.callbacks.onUiClick();
     });
     bar.querySelector<HTMLSelectElement>('#pvp-p2-bp')!.addEventListener('change', (e) => {
-      this.save = this.callbacks.onSelectP2Blueprint((e.target as HTMLSelectElement).value);
+      const val = (e.target as HTMLSelectElement).value;
+      if (val === '__random__') return;
+      this.p2RandomBp = null;
+      this.save = this.callbacks.onSelectP2Blueprint(val);
       this.callbacks.onUiClick();
       const nextP2 = this.getP2Blueprint();
       const chip = bar.querySelector('[data-p2-build]');
@@ -1182,8 +1411,19 @@ export class ModeSelectView {
         chip.textContent = `⚡ ${sumUpgradePoints(nextP2.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(nextP2.upgrades)}`;
       }
     });
+    bar.querySelector('[data-random-p2]')!.addEventListener('click', () => {
+      const validId = this.resolveValidP2EmblemId(this.save);
+      const em = this.save.emblems.find((e) => e.id === validId);
+      this.p2RandomBp = buildRandomPartyBlueprint(this.save, em);
+      this.callbacks.onUiClick();
+      this.renderDeployBar();
+    });
     bar.querySelector<HTMLSelectElement>('#pvp-p2-em')!.addEventListener('change', (e) => {
       this.p2EmblemId = (e.target as HTMLSelectElement).value;
+      const em = this.save.emblems.find((x) => x.id === this.p2EmblemId);
+      if (this.p2RandomBp && em) {
+        this.p2RandomBp = applyEmblem(this.p2RandomBp, em);
+      }
       this.callbacks.onUiClick();
     });
     bar.querySelector('[data-start]')!.addEventListener('click', () => {
@@ -1193,6 +1433,7 @@ export class ModeSelectView {
         opponentType: this.opponentType === 'local2p' ? 'local2p' : 'ai',
         aiDifficulty: this.save.aiDifficulty,
         bestOf: this.pvpBestOf,
+        ruleMode: this.pvpRuleMode,
         p1Blueprint: this.getP1Blueprint(),
         p2Blueprint: this.getP2Blueprint(),
       });
@@ -1200,10 +1441,13 @@ export class ModeSelectView {
   }
 
   private getP1Blueprint(): VehicleBlueprint {
+    const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
+    if (this.mode === 'pvp' && this.p1RandomBp) {
+      return resolvePvpBlueprint(applyEmblem(this.p1RandomBp, em));
+    }
     const bp =
       this.save.blueprints.find((b) => b.id === this.save.activeBlueprintId) ??
       this.save.blueprints[0]!;
-    const em = this.save.emblems.find((e) => e.id === this.save.activeEmblemId);
     const withEmblem = applyEmblem(bp, em);
     return this.mode === 'pve'
       ? resolvePveBlueprint(withEmblem, this.save.partUpgrades)
@@ -1211,12 +1455,15 @@ export class ModeSelectView {
   }
 
   private getP2Blueprint(): VehicleBlueprint {
+    const validId = this.resolveValidP2EmblemId(this.save);
+    const em = this.save.emblems.find((e) => e.id === validId);
+    if (this.mode === 'pvp' && this.p2RandomBp) {
+      return resolvePvpBlueprint(applyEmblem(this.p2RandomBp, em));
+    }
     const bp =
       this.save.blueprints.find((b) => b.id === this.save.p2BlueprintId) ??
       this.save.blueprints[1] ??
       this.save.blueprints[0]!;
-    const validId = this.resolveValidP2EmblemId(this.save);
-    const em = this.save.emblems.find((e) => e.id === validId);
     const withEmblem = applyEmblem(bp, em);
     return this.mode === 'pve'
       ? resolvePveBlueprint(withEmblem, this.save.partUpgrades)

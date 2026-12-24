@@ -8,8 +8,10 @@ import {
   enforcePvpBlueprintBudget,
   normalizeRoomCode,
   sanitizeArenaId,
+  sanitizeBestOf,
   sanitizeBlueprint,
   sanitizeInput,
+  sanitizePvpRuleMode,
   toWireFrame,
   type AudioEvent,
   type ClientMessage,
@@ -17,6 +19,7 @@ import {
   type InputState,
   type OnlineSeat,
   type PvpArenaId,
+  type PvpRuleMode,
   type RoomPlayerInfo,
   type RoomStatePayload,
   type RoomStatus,
@@ -93,6 +96,7 @@ interface RoomState {
   rematchReadySeats: Set<OnlineSeat>;
   opponentLeft: boolean;
   bestOf: 1 | 3;
+  ruleMode: PvpRuleMode;
   session: GameSessionLike | null;
   loopTimer: ReturnType<typeof setTimeout> | null;
   nextTickAtMs: number;
@@ -166,6 +170,7 @@ function toRoomPayload(room: RoomState): RoomStatePayload {
     seatPingMs,
     opponentLeft: room.opponentLeft,
     bestOf: room.bestOf,
+    ruleMode: room.ruleMode,
   };
 }
 
@@ -431,6 +436,12 @@ export class RoomManager {
       case 'set_arena':
         this.handleSetArena(socket, msg);
         return;
+      case 'set_rule_mode':
+        this.handleSetRuleMode(socket, msg);
+        return;
+      case 'set_best_of':
+        this.handleSetBestOf(socket, msg);
+        return;
       case 'set_ready':
         this.handleSetReady(socket, msg);
         return;
@@ -561,6 +572,8 @@ export class RoomManager {
 
     const blueprint = enforcePvpBlueprintBudget(sanitizeBlueprint(msg.blueprint));
     const arenaId = sanitizeArenaId(msg.arenaId);
+    const ruleMode = sanitizePvpRuleMode(msg.ruleMode, 'classic');
+    const bestOf = sanitizeBestOf(msg.bestOf);
     const pingMs = this.socketPings.get(socket) ?? null;
     const room: RoomState = {
       code,
@@ -574,7 +587,8 @@ export class RoomManager {
       },
       rematchReadySeats: new Set<OnlineSeat>(),
       opponentLeft: false,
-      bestOf: 1,
+      bestOf,
+      ruleMode,
       session: null,
       loopTimer: null,
       nextTickAtMs: 0,
@@ -710,6 +724,42 @@ export class RoomManager {
     if (nextArena === found.room.arenaId) return;
 
     found.room.arenaId = nextArena;
+    if (found.room.seats.p1) found.room.seats.p1.ready = false;
+    if (found.room.seats.p2) found.room.seats.p2.ready = false;
+    found.room.lastActivityAt = this.now();
+    this.broadcast(found.room, { type: 'room_state', room: toRoomPayload(found.room) });
+  }
+
+  private handleSetRuleMode(
+    socket: ClientSocketLike,
+    msg: Partial<Extract<ClientMessage, { type: 'set_rule_mode' }>>,
+  ): void {
+    const found = this.getBoundRoom(socket);
+    if (!found || found.room.status !== 'lobby') return;
+    if (found.seat !== found.room.hostSeat) return;
+
+    const nextRuleMode = sanitizePvpRuleMode(msg.ruleMode, found.room.ruleMode);
+    if (nextRuleMode === found.room.ruleMode) return;
+
+    found.room.ruleMode = nextRuleMode;
+    if (found.room.seats.p1) found.room.seats.p1.ready = false;
+    if (found.room.seats.p2) found.room.seats.p2.ready = false;
+    found.room.lastActivityAt = this.now();
+    this.broadcast(found.room, { type: 'room_state', room: toRoomPayload(found.room) });
+  }
+
+  private handleSetBestOf(
+    socket: ClientSocketLike,
+    msg: Partial<Extract<ClientMessage, { type: 'set_best_of' }>>,
+  ): void {
+    const found = this.getBoundRoom(socket);
+    if (!found || found.room.status !== 'lobby') return;
+    if (found.seat !== found.room.hostSeat) return;
+
+    const nextBestOf = sanitizeBestOf(msg.bestOf);
+    if (nextBestOf === found.room.bestOf) return;
+
+    found.room.bestOf = nextBestOf;
     if (found.room.seats.p1) found.room.seats.p1.ready = false;
     if (found.room.seats.p2) found.room.seats.p2.ready = false;
     found.room.lastActivityAt = this.now();
@@ -899,6 +949,7 @@ export class RoomManager {
               winner,
               endReason: 'disconnect',
               stats: endStats,
+              pvpRuleMode: room.ruleMode,
             },
       );
 
@@ -953,6 +1004,8 @@ export class RoomManager {
       mode: 'pvp',
       pvpArenaId: room.arenaId,
       pvpOpponentType: 'local2p',
+      pvpRuleMode: room.ruleMode,
+      pvpBestOf: room.bestOf,
       playerBlueprint: p1.blueprint,
       opponentBlueprint: p2.blueprint,
       skipCountdown: true,
@@ -980,6 +1033,8 @@ export class RoomManager {
         p1Blueprint: p1.blueprint,
         p2Blueprint: p2.blueprint,
         seed,
+        ruleMode: room.ruleMode,
+        bestOf: room.bestOf,
       },
     });
 

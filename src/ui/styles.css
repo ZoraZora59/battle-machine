@@ -2315,6 +2315,7 @@ dialog.bm-dialog[open]:where(:not([data-closing]))::backdrop {
 
 .result-compare__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
   font-weight: 900;
@@ -4050,6 +4051,109 @@ dialog.chip-draft-dialog {
   background: linear-gradient(180deg, #fff099, #ff8f29);
   color: #16100a;
   font-size: 1.45rem;
+}
+
+/* ==========================================================================
+   Party Mode Additions (Rule Toggle, Random Dice, Event Pill, Rainbow Buffs)
+   ========================================================================== */
+.bm-btn--party {
+  color: #ffe6a8;
+  border-color: var(--ink);
+}
+
+.bm-btn--party[aria-pressed='true'] {
+  background: linear-gradient(180deg, #ff9f3b 0%, #e03c78 100%);
+  color: #fffaf0;
+  border-color: #ffe37a;
+  box-shadow: var(--shadow-hard-sm), inset 0 2px 0 rgba(255, 248, 224, 0.42);
+}
+
+.random-bp-btn {
+  flex: none;
+  min-block-size: 36px;
+  padding: 0.25rem 0.52rem;
+  gap: 0.28rem;
+  font-size: 0.78rem;
+  background: linear-gradient(180deg, #ff8e42 0%, #c93b6b 100%);
+  color: #fff8ee;
+}
+
+.party-event-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding: 0.16rem 0.62rem;
+  background: rgba(20, 14, 18, 0.92);
+  border: 2px solid var(--party-evt-color, var(--amber-bright));
+  box-shadow: var(--shadow-hard-sm), 0 0 12px color-mix(in srgb, var(--party-evt-color, #ffd06b) 45%, transparent);
+  color: var(--party-evt-color, var(--amber-bright));
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  animation: party-pill-pulse 0.85s ease-in-out infinite alternate;
+}
+
+.party-event-pill__sec {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: #fff8ee;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes party-pill-pulse {
+  from {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  to {
+    transform: scale(1.045);
+    filter: brightness(1.18);
+  }
+}
+
+.buff-pill--rainbow {
+  background: linear-gradient(90deg, #ff5d73, #ffd93d, #6be7ff, #d56bff, #ff5d73);
+  background-size: 220% 100%;
+  color: #15100c;
+  border-color: var(--ink);
+  animation: rainbow-shift 1.6s linear infinite;
+}
+
+@keyframes rainbow-shift {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 220% 50%;
+  }
+}
+
+.buff-pill--violet {
+  background: #8f47d6;
+  color: #fff8ff;
+}
+
+.party-title-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-block-size: 26px;
+  padding: 0.1rem 0.5rem;
+  background: #1a131c;
+  border: 2px solid var(--pt-color, #ffd93d);
+  box-shadow: 2px 2px 0 var(--ink);
+  color: var(--pt-color, #ffd93d);
+  font-size: 0.76rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .party-event-pill,
+  .buff-pill--rainbow {
+    animation: none;
+  }
 }
 
 /* ==========================================================================

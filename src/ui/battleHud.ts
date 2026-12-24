@@ -87,6 +87,11 @@ function renderBuffPills(entity: EntitySnapshot): string {
   const pills: string[] = [];
   if (entity.flags.overdriving) pills.push('<span class="buff-pill buff-pill--gold">过载中</span>');
   if (entity.flags.shielding) pills.push('<span class="buff-pill buff-pill--cyan">护盾</span>');
+  if ((entity.flags.partyBubbleTimerMs ?? 0) > 0) pills.push('<span class="buff-pill buff-pill--rainbow">彩泡</span>');
+  if ((entity.flags.giantTimerMs ?? 0) > 0) pills.push('<span class="buff-pill buff-pill--gold">巨化</span>');
+  if ((entity.flags.shrunkTimerMs ?? 0) > 0) pills.push('<span class="buff-pill buff-pill--violet">迷你</span>');
+  if ((entity.flags.springBootsTimerMs ?? 0) > 0) pills.push('<span class="buff-pill buff-pill--amber">弹簧</span>');
+  if ((entity.flags.jackpotTimerMs ?? 0) > 0) pills.push('<span class="buff-pill buff-pill--rainbow">狂欢</span>');
   if (entity.flags.overchargeTimerMs > 0) pills.push('<span class="buff-pill buff-pill--gold">超载</span>');
   if (entity.flags.rapidFireTimerMs > 0) pills.push('<span class="buff-pill buff-pill--amber">疾射</span>');
   if (entity.flags.burningTimerMs > 0) pills.push('<span class="buff-pill buff-pill--burn">灼烧</span>');
@@ -94,6 +99,35 @@ function renderBuffPills(entity: EntitySnapshot): string {
   if (entity.flags.flipped) pills.push('<span class="buff-pill buff-pill--debuff">掀翻</span>');
   if (entity.flags.stunnedTimerMs > 0) pills.push('<span class="buff-pill buff-pill--debuff">眩晕</span>');
   return pills.join('');
+}
+
+function computePartyTitle(
+  stats: GameSnapshot['stats'],
+  ent: EntitySnapshot | undefined,
+  isP1: boolean,
+  opponentEnt: EntitySnapshot | undefined,
+): { label: string; color: string } {
+  const pickups = isP1 ? stats.pickupsCollected : (stats.p2PickupsCollected ?? 0);
+  const crates = isP1 ? stats.cratesBroken : (stats.p2CratesBroken ?? 0);
+  const flips = isP1 ? stats.flippedOpponents : (stats.p2FlippedOpponents ?? 0);
+  const myDmg = isP1
+    ? (stats.damageDealt ?? ent?.damageDealt ?? 0)
+    : (stats.p2DamageDealt ?? ent?.damageDealt ?? 0);
+  const oppDmg = isP1
+    ? (stats.p2DamageDealt ?? opponentEnt?.damageDealt ?? 0)
+    : (stats.damageDealt ?? opponentEnt?.damageDealt ?? 0);
+  const myHpRatio = ent && ent.maxHp > 0 ? Math.max(0, ent.hp) / ent.maxHp : 0;
+  const oppHpRatio =
+    opponentEnt && opponentEnt.maxHp > 0 ? Math.max(0, opponentEnt.hp) / opponentEnt.maxHp : 0;
+
+  if (pickups >= 4) return { label: '道具达人', color: '#ffd93d' };
+  if (crates >= 4) return { label: '拆箱狂魔', color: '#ff8a3d' };
+  if (flips >= 2) return { label: '整活大师', color: '#ff66d9' };
+  if (myDmg > oppDmg && myDmg > 0) return { label: '火力全开', color: '#ff5d73' };
+  if ((myHpRatio > oppHpRatio && myHpRatio >= 0.45) || (ent?.shieldCharges ?? 0) >= 3) {
+    return { label: '铜墙铁壁', color: '#58e0f7' };
+  }
+  return { label: '快乐参与', color: '#9ec068' };
 }
 
 function buildPauseKeybindsHtml(modeKey: string): string {
@@ -183,6 +217,8 @@ export class BattleHudView {
   private lastRoundBannerKey = '';
   private lastWaveBanner = 0;
   private lastSuddenDeath = false;
+  private lastPartyEventId: string | null = null;
+  private lastPartyEventRemainingMs = 0;
   private lastChipDraftKey = '';
   private activeChipDraft: ChipDraftSnapshot | null = null;
 
@@ -371,6 +407,8 @@ export class BattleHudView {
     this.lastRoundBannerKey = '';
     this.lastWaveBanner = 0;
     this.lastSuddenDeath = false;
+    this.lastPartyEventId = null;
+    this.lastPartyEventRemainingMs = 0;
     this.lastChipDraftKey = '';
     this.activeChipDraft = null;
     this.closeChipDraft();
@@ -625,10 +663,12 @@ export class BattleHudView {
     }
 
     const s = snapshot.stats;
+    const isParty = isPvp && snapshot.rules.pvpRuleMode === 'party';
     const p1Ent = snapshot.entities.find((e) => e.team === 'player');
     const p2Ent = snapshot.entities.find((e) => e.team === 'p2');
     const myEnt = online ? (online.seat === 'p1' ? p1Ent : p2Ent) : p1Ent;
     const foeEnt = online ? (online.seat === 'p1' ? p2Ent : p1Ent) : p2Ent;
+    const myIsP1 = !online || online.seat === 'p1';
 
     const badges: string[] = [];
     if (snapshot.endReason && END_REASON_LABELS[snapshot.endReason]) {
@@ -645,6 +685,12 @@ export class BattleHudView {
     if (s.bossDefeated && !isBossRush && !isTutorial) badges.push('<span class="bm-badge bm-badge--crimson">BOSS 击破</span>');
     if (typeof s.perfectParries === 'number' && s.perfectParries > 0) {
       badges.push(`<span class="bm-badge bm-badge--cyan">弹反×${s.perfectParries}</span>`);
+    }
+    if (isParty && !isLocal2P) {
+      const myTitle = computePartyTitle(s, myEnt, myIsP1, foeEnt);
+      badges.push(
+        `<span class="party-title-badge" style="--pt-color:${myTitle.color};">${UI_ICONS.party()} ${escapeHtml(myTitle.label)}</span>`,
+      );
     }
     if (progression) {
       if (progression.newlyUnlockedAchievementIds.length > 0) {
@@ -700,18 +746,30 @@ export class BattleHudView {
       const p2Flip = s.p2FlippedOpponents ?? 0;
       const p1Hp = Math.ceil(Math.max(0, p1Ent?.hp ?? 0));
       const p2Hp = Math.ceil(Math.max(0, p2Ent?.hp ?? 0));
+      const p1Title = isParty ? computePartyTitle(s, p1Ent, true, p2Ent) : null;
+      const p2Title = isParty ? computePartyTitle(s, p2Ent, false, p1Ent) : null;
       statsBlockHtml = `
         <div class="result-compare">
           <div class="result-compare__col ${snapshot.winner === 'player' ? 'result-compare__col--win' : ''}">
-            <div class="result-compare__head"><span class="bm-badge bm-badge--amber">P1</span><span>${escapeHtml(p1Ent?.name ?? 'P1')}</span></div>
+            <div class="result-compare__head">
+              <span class="bm-badge bm-badge--amber">P1</span>
+              <span>${escapeHtml(p1Ent?.name ?? 'P1')}</span>
+              ${p1Title ? `<span class="party-title-badge" style="--pt-color:${p1Title.color};">${escapeHtml(p1Title.label)}</span>` : ''}
+            </div>
             <div class="result-compare__row"><span>伤害</span><span>${p1Dmg}</span></div>
+            ${isParty ? `<div class="result-compare__row"><span>道具</span><span>${s.pickupsCollected}</span></div>` : ''}
             <div class="result-compare__row"><span>护盾</span><span>${p1Sh}</span></div>
             <div class="result-compare__row"><span>掀翻</span><span>${p1Flip}</span></div>
             <div class="result-compare__row"><span>剩血</span><span>${p1Hp}</span></div>
           </div>
           <div class="result-compare__col ${snapshot.winner === 'p2' ? 'result-compare__col--win' : ''}">
-            <div class="result-compare__head"><span class="bm-badge bm-badge--cyan">P2</span><span>${escapeHtml(p2Ent?.name ?? 'P2')}</span></div>
+            <div class="result-compare__head">
+              <span class="bm-badge bm-badge--cyan">P2</span>
+              <span>${escapeHtml(p2Ent?.name ?? 'P2')}</span>
+              ${p2Title ? `<span class="party-title-badge" style="--pt-color:${p2Title.color};">${escapeHtml(p2Title.label)}</span>` : ''}
+            </div>
             <div class="result-compare__row"><span>伤害</span><span>${p2Dmg}</span></div>
+            ${isParty ? `<div class="result-compare__row"><span>道具</span><span>${s.p2PickupsCollected ?? 0}</span></div>` : ''}
             <div class="result-compare__row"><span>护盾</span><span>${p2Sh}</span></div>
             <div class="result-compare__row"><span>掀翻</span><span>${p2Flip}</span></div>
             <div class="result-compare__row"><span>剩血</span><span>${p2Hp}</span></div>
@@ -722,6 +780,7 @@ export class BattleHudView {
       const bonusScrap = progression?.scrapBonus ?? 0;
       const scrapValText =
         scrapDisplay + bonusScrap > 0 ? `+${scrapDisplay + bonusScrap}` : '--';
+      const myPickups = myIsP1 ? s.pickupsCollected : (s.p2PickupsCollected ?? 0);
       const statItems = !isPvp
         ? [
             { label: '耗时', val: `${Math.round(s.durationSec)}s` },
@@ -739,22 +798,40 @@ export class BattleHudView {
             { label: '废料奖励', val: scrapValText },
           ]
         : online
-          ? [
-              { label: '耗时', val: `${Math.round(s.durationSec)}s` },
-              { label: '我方伤害', val: `${Math.round(myEnt?.damageDealt ?? 0)}` },
-              { label: '对手伤害', val: `${Math.round(foeEnt?.damageDealt ?? 0)}` },
-              { label: '剩护盾', val: `${myEnt?.shieldCharges ?? 0}/3` },
-              { label: '剩血量', val: `${Math.ceil(Math.max(0, myEnt?.hp ?? 0))}` },
-              { label: '废料奖励', val: scrapValText },
-            ]
-          : [
-              { label: '耗时', val: `${Math.round(s.durationSec)}s` },
-              { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
-              { label: '承受伤害', val: `${Math.round(s.damageTaken)}` },
-              { label: '护盾使用', val: `${s.shieldsUsed}` },
-              { label: '掀翻对手', val: `${s.flippedOpponents}` },
-              { label: '废料奖励', val: scrapValText },
-            ];
+          ? isParty
+            ? [
+                { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+                { label: '我方伤害', val: `${Math.round(myEnt?.damageDealt ?? 0)}` },
+                { label: '对手伤害', val: `${Math.round(foeEnt?.damageDealt ?? 0)}` },
+                { label: '道具', val: `${myPickups}` },
+                { label: '剩护盾', val: `${myEnt?.shieldCharges ?? 0}/${myEnt?.maxShieldCharges ?? 4}` },
+                { label: '废料奖励', val: scrapValText },
+              ]
+            : [
+                { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+                { label: '我方伤害', val: `${Math.round(myEnt?.damageDealt ?? 0)}` },
+                { label: '对手伤害', val: `${Math.round(foeEnt?.damageDealt ?? 0)}` },
+                { label: '剩护盾', val: `${myEnt?.shieldCharges ?? 0}/${myEnt?.maxShieldCharges ?? 3}` },
+                { label: '剩血量', val: `${Math.ceil(Math.max(0, myEnt?.hp ?? 0))}` },
+                { label: '废料奖励', val: scrapValText },
+              ]
+          : isParty
+            ? [
+                { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+                { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
+                { label: '道具', val: `${s.pickupsCollected}` },
+                { label: '护盾使用', val: `${s.shieldsUsed}` },
+                { label: '掀翻对手', val: `${s.flippedOpponents}` },
+                { label: '废料奖励', val: scrapValText },
+              ]
+            : [
+                { label: '耗时', val: `${Math.round(s.durationSec)}s` },
+                { label: '造成伤害', val: `${Math.round(s.damageDealt)}` },
+                { label: '承受伤害', val: `${Math.round(s.damageTaken)}` },
+                { label: '护盾使用', val: `${s.shieldsUsed}` },
+                { label: '掀翻对手', val: `${s.flippedOpponents}` },
+                { label: '废料奖励', val: scrapValText },
+              ];
       statsBlockHtml = `
         <div class="result-stats">
           ${statItems
@@ -1063,6 +1140,7 @@ export class BattleHudView {
             </div>
             <div class="round-score-row" data-round-row hidden></div>
             ${pingSlot}
+            <div class="party-event-pill" data-party-event hidden></div>
             <div class="sudden-death-tag" data-sd-tag hidden>SUDDEN DEATH</div>
           </div>
 
@@ -1168,6 +1246,7 @@ export class BattleHudView {
       dpsAcc: q('[data-dps-acc]'),
       timer: q('[data-timer]'),
       sdTag: q('[data-sd-tag]'),
+      partyEvent: q('[data-party-event]'),
       roundRow: q('[data-round-row]'),
       ping: q('[data-ping]'),
     };
@@ -1577,6 +1656,32 @@ export class BattleHudView {
     const sdEl = this.elCache.sdTag;
     if (sdEl && sdEl.hidden === snapshot.suddenDeath) {
       sdEl.hidden = !snapshot.suddenDeath;
+    }
+
+    const partyEventEl = this.elCache.partyEvent;
+    if (partyEventEl) {
+      const evt = snapshot.partyEvent;
+      if (evt && evt.remainingMs > 0) {
+        const secLeft = Math.max(1, Math.ceil(evt.remainingMs / 1000));
+        if (partyEventEl.hidden) partyEventEl.hidden = false;
+        partyEventEl.style.setProperty('--party-evt-color', evt.color);
+        this.setDirtyHtml(
+          'partyEvent',
+          partyEventEl,
+          `${resolveMetaIcon(evt.icon, 14)}<span>${escapeHtml(evt.name)}</span><strong class="party-event-pill__sec">${secLeft}s</strong>`,
+        );
+        const retriggered =
+          evt.id !== this.lastPartyEventId || evt.remainingMs > this.lastPartyEventRemainingMs + 1500;
+        if (retriggered) {
+          this.lastPartyEventId = evt.id;
+          this.showBanner(evt.name, 'amber');
+        }
+        this.lastPartyEventRemainingMs = evt.remainingMs;
+      } else {
+        if (!partyEventEl.hidden) partyEventEl.hidden = true;
+        this.lastPartyEventId = null;
+        this.lastPartyEventRemainingMs = 0;
+      }
     }
 
     const roundRow = this.elCache.roundRow;

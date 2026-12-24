@@ -35,6 +35,7 @@ import {
   type ProgressionRewardResult,
   type PveStageId,
   type PvpArenaId,
+  type PvpRuleMode,
   type RoomStatePayload,
   type SaveData,
   type ScreenRoute,
@@ -1039,6 +1040,7 @@ function bootstrap(): void {
       opponentType: 'ai' | 'local2p';
       aiDifficulty: AiDifficulty;
       bestOf: 1 | 3;
+      ruleMode: PvpRuleMode;
       p1Blueprint: VehicleBlueprint;
       p2Blueprint: VehicleBlueprint;
     }) => {
@@ -1054,13 +1056,14 @@ function bootstrap(): void {
         pvpOpponentType: opts.opponentType,
         aiDifficulty: opts.aiDifficulty,
         pvpBestOf: opts.bestOf,
+        pvpRuleMode: opts.ruleMode,
         playerBlueprint: p1Bp,
         opponentBlueprint: p2Bp,
         sandboxMode: save.sandboxAllUnlocked,
       });
     },
-    onOnlineCreateRoom: (arenaId: PvpArenaId, bp: VehicleBlueprint) => {
-      void onlineClient.createRoom(arenaId, bp).catch(() => {});
+    onOnlineCreateRoom: (arenaId: PvpArenaId, bp: VehicleBlueprint, ruleMode: PvpRuleMode, bestOf: 1 | 3) => {
+      void onlineClient.createRoom(arenaId, bp, ruleMode, bestOf).catch(() => {});
     },
     onOnlineJoinRoom: (code: string, bp: VehicleBlueprint) => {
       void onlineClient.joinRoom(code, bp).catch(() => {});
@@ -1072,6 +1075,12 @@ function bootstrap(): void {
     },
     onOnlineSetArena: (arenaId: PvpArenaId) => {
       onlineClient.setArena(arenaId);
+    },
+    onOnlineSetRuleMode: (ruleMode: PvpRuleMode) => {
+      onlineClient.setRuleMode(ruleMode);
+    },
+    onOnlineSetBestOf: (bestOf: 1 | 3) => {
+      onlineClient.setBestOf(bestOf);
     },
     onOnlineSetReady: (ready: boolean) => {
       onlineClient.setReady(ready);
@@ -1295,7 +1304,13 @@ function bootstrap(): void {
     const outcome = winner === 'draw' ? 'draw' : winner === myTeam ? 'win' : 'loss';
     const isShortDisconnect = endReason === 'disconnect' && snapshot.stats.durationSec < 10;
     const isValidMatch = snapshot.stats.durationSec >= 1 && !isShortDisconnect;
-    const scrapEarned = !isValidMatch ? 0 : outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25;
+    const myPickups =
+      mySeat === 'p1' ? snapshot.stats.pickupsCollected : (snapshot.stats.p2PickupsCollected ?? 0);
+    const partyBonus =
+      isValidMatch && snapshot.rules.pvpRuleMode === 'party' && myPickups >= 3 ? 15 : 0;
+    const scrapEarned = !isValidMatch
+      ? 0
+      : (outcome === 'win' ? 90 : outcome === 'draw' ? 40 : 25) + partyBonus;
 
     let newlyUnlockedNames: string[] = [];
     let progression: ProgressionRewardResult | null = null;
@@ -1434,9 +1449,15 @@ function bootstrap(): void {
     } else {
       const outcome =
         snapshot.winner === 'player' ? 'win' : snapshot.winner === 'draw' ? 'draw' : 'loss';
-      save = defaultStorage.recordPvpResult(outcome, snapshot.stats.scrapEarned);
+      const partyBonus =
+        snapshot.rules.pvpRuleMode === 'party' && snapshot.stats.pickupsCollected >= 3 ? 15 : 0;
+      const totalScrap = snapshot.stats.scrapEarned + partyBonus;
+      if (partyBonus > 0) {
+        scrapOverride = totalScrap;
+      }
+      save = defaultStorage.recordPvpResult(outcome, totalScrap);
       progression = defaultStorage.applyMatchProgression(
-        buildProgressionReport(snapshot, outcome === 'win', snapshot.stats.scrapEarned),
+        buildProgressionReport(snapshot, outcome === 'win', totalScrap),
       );
       save = progression.save;
       announceProgression(progression);
