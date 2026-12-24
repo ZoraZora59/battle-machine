@@ -116,15 +116,14 @@ function computePartyTitle(
   const oppDmg = isP1
     ? (stats.p2DamageDealt ?? opponentEnt?.damageDealt ?? 0)
     : (stats.damageDealt ?? opponentEnt?.damageDealt ?? 0);
+  const shieldsUsed = isP1 ? stats.shieldsUsed : (stats.p2ShieldsUsed ?? 0);
   const myHpRatio = ent && ent.maxHp > 0 ? Math.max(0, ent.hp) / ent.maxHp : 0;
-  const oppHpRatio =
-    opponentEnt && opponentEnt.maxHp > 0 ? Math.max(0, opponentEnt.hp) / opponentEnt.maxHp : 0;
 
   if (pickups >= 4) return { label: '道具达人', color: '#ffd93d' };
   if (crates >= 4) return { label: '拆箱狂魔', color: '#ff8a3d' };
   if (flips >= 2) return { label: '整活大师', color: '#ff66d9' };
   if (myDmg > oppDmg && myDmg > 0) return { label: '火力全开', color: '#ff5d73' };
-  if ((myHpRatio > oppHpRatio && myHpRatio >= 0.45) || (ent?.shieldCharges ?? 0) >= 3) {
+  if (ent?.alive && ((ent.maxShieldCharges > 0 && myHpRatio >= 0.45) || shieldsUsed >= 2)) {
     return { label: '铜墙铁壁', color: '#58e0f7' };
   }
   return { label: '快乐参与', color: '#9ec068' };

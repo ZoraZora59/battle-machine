@@ -1350,7 +1350,7 @@ export function applyDamageToEntity(
     damage *= 1.6;
   }
   if (ctx.mode === 'pvp' && ctx.suddenDeath) {
-    damage *= PVP_RULES.suddenDeathDamageMult;
+    damage *= (ctx.partyMode ? PVP_PARTY_RULES : PVP_RULES).suddenDeathDamageMult;
   }
 
   const finalDamage = Math.max(1, Math.round(damage));
@@ -1411,6 +1411,7 @@ export function applyDamageToEntity(
   }
 
   if (options?.knockX || options?.knockY || options?.stunMs || options?.flip) {
+    const wasFlipped = target.flags.flipped;
     const shrunkKnockMult = target.shrunkTimerMs > 0 ? 1.35 : 1;
     const isGiant = target.giantTimerMs > 0;
     applyKnockback(
@@ -1420,6 +1421,18 @@ export function applyDamageToEntity(
       isGiant ? 0 : guarded ? Math.round((options.stunMs ?? 0) * 0.4) : (options.stunMs ?? 0),
       isGiant ? false : guarded ? false : (options.flip ?? false),
     );
+    if (
+      !wasFlipped &&
+      target.flags.flipped &&
+      source &&
+      isHostileTeam(source.team, target.team)
+    ) {
+      if (source.isPlayer) {
+        ctx.stats.flippedOpponents += 1;
+      } else if (source.team === 'p2') {
+        ctx.stats.p2FlippedOpponents = (ctx.stats.p2FlippedOpponents ?? 0) + 1;
+      }
+    }
   }
 
   // Stats & combo bookkeeping (supports burn attribution via source / sourceTeam).
@@ -2992,11 +3005,6 @@ function executeSingleMeleeArc(
       });
       ctx.events.emitAudio('flip', { volume: 0.72 });
       ctx.requestHitstop?.(48);
-      if (ent.isPlayer) {
-        ctx.stats.flippedOpponents += 1;
-      } else if (ent.team === 'p2') {
-        ctx.stats.p2FlippedOpponents = (ctx.stats.p2FlippedOpponents ?? 0) + 1;
-      }
     }
   }
 
@@ -3721,9 +3729,10 @@ export function stepShield(
   if (ent.shieldCooldownMs > 0) {
     ent.shieldCooldownMs = Math.max(0, ent.shieldCooldownMs - dtMs);
   }
+  const shieldCooldownBase = (ctx.partyMode ? PVP_PARTY_RULES : PVP_RULES).shieldCooldownMs;
   ent.shieldCooldownProgress =
-    PVP_RULES.shieldCooldownMs > 0
-      ? clamp(1 - ent.shieldCooldownMs / PVP_RULES.shieldCooldownMs, 0, 1)
+    shieldCooldownBase > 0
+      ? clamp(1 - ent.shieldCooldownMs / shieldCooldownBase, 0, 1)
       : 1;
 
   if (ent.flags.shielding) {
@@ -3758,13 +3767,14 @@ export function stepShield(
   ) {
     ent.shieldCharges -= 1;
     ent.flags.shielding = true;
-    ent.shieldActiveTimerMs = SHIELD_DURATION_MS;
+    const shieldDurationMs = ctx.partyMode ? PVP_PARTY_RULES.shieldDurationMs : SHIELD_DURATION_MS;
+    ent.shieldActiveTimerMs = shieldDurationMs;
     ent.shieldElapsedMs = 0;
-    ent.flags.shieldTimerMs = SHIELD_DURATION_MS;
+    ent.flags.shieldTimerMs = shieldDurationMs;
     // Dome Lv.6: -22% shield cooldown in PVP.
     const domeCore =
       ent.blueprint.hullId === 'hull_dome' && hasPartMilestone(ent.blueprint, 'hull', 2);
-    ent.shieldCooldownMs = Math.round(PVP_RULES.shieldCooldownMs * (domeCore ? 0.78 : 1));
+    ent.shieldCooldownMs = Math.round(shieldCooldownBase * (domeCore ? 0.78 : 1));
     ent.shieldCooldownProgress = 0;
 
     // Opening shield immediately cancels any ongoing melee/dash.
@@ -4676,7 +4686,8 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           proj.prevX = proj.x;
           proj.prevY = proj.y;
 
-          target.shieldCooldownMs = Math.max(0, target.shieldCooldownMs - PVP_RULES.shieldCooldownMs * 0.25);
+          const shieldCooldownBase = (ctx.partyMode ? PVP_PARTY_RULES : PVP_RULES).shieldCooldownMs;
+          target.shieldCooldownMs = Math.max(0, target.shieldCooldownMs - shieldCooldownBase * 0.25);
           target.shieldParryFlash = 1;
           // Dome Lv.6: perfect parry refills +2 primary magazine rounds (reserveAmmo untouched).
           if (target.blueprint.hullId === 'hull_dome' && hasPartMilestone(target.blueprint, 'hull', 2)) {

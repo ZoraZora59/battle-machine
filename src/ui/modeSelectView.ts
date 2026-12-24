@@ -1267,13 +1267,18 @@ export class ModeSelectView {
         selfBpSelect.addEventListener('change', (e) => {
           const val = (e.target as HTMLSelectElement).value;
           if (val === '__random__') return;
+          const hadRandom = this.p1RandomBp !== null;
           this.p1RandomBp = null;
           this.save = this.callbacks.onSelectBlueprint(val);
           this.callbacks.onUiClick();
           const resolved = this.getP1Blueprint();
-          const chipEl = bar.querySelector(`[data-self-build="${mySeat}"]`);
-          if (chipEl) {
-            chipEl.textContent = `⚡ ${sumUpgradePoints(resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(resolved.upgrades)}`;
+          if (hadRandom) {
+            this.renderDeployBar();
+          } else {
+            const chipEl = bar.querySelector(`[data-self-build="${mySeat}"]`);
+            if (chipEl) {
+              chipEl.textContent = `⚡ ${sumUpgradePoints(resolved.upgrades)}/${PVP_UPGRADE_POINT_BUDGET} · ${formatUpgradeSummary(resolved.upgrades)}`;
+            }
           }
           this.callbacks.onOnlineUpdateBlueprint?.(resolved);
         });
@@ -1376,9 +1381,14 @@ export class ModeSelectView {
     bar.querySelector<HTMLSelectElement>('#pvp-p1-bp')!.addEventListener('change', (e) => {
       const val = (e.target as HTMLSelectElement).value;
       if (val === '__random__') return;
+      const hadRandom = this.p1RandomBp !== null;
       this.p1RandomBp = null;
       this.save = this.callbacks.onSelectBlueprint(val);
       this.callbacks.onUiClick();
+      if (hadRandom) {
+        this.renderDeployBar();
+        return;
+      }
       const nextP1 = this.getP1Blueprint();
       const chip = bar.querySelector('[data-p1-build]');
       if (chip) {
@@ -1402,9 +1412,14 @@ export class ModeSelectView {
     bar.querySelector<HTMLSelectElement>('#pvp-p2-bp')!.addEventListener('change', (e) => {
       const val = (e.target as HTMLSelectElement).value;
       if (val === '__random__') return;
+      const hadRandom = this.p2RandomBp !== null;
       this.p2RandomBp = null;
       this.save = this.callbacks.onSelectP2Blueprint(val);
       this.callbacks.onUiClick();
+      if (hadRandom) {
+        this.renderDeployBar();
+        return;
+      }
       const nextP2 = this.getP2Blueprint();
       const chip = bar.querySelector('[data-p2-build]');
       if (chip && this.opponentType !== 'ai') {

@@ -29,7 +29,12 @@ import {
   stepPartyEntityTimers,
   stepPartyProps,
 } from '@engine/partyItems';
-import { applyHorizontalMovement, resolveEntityCollisions, tryJump } from '@engine/physics';
+import {
+  applyHorizontalMovement,
+  resolveEntityCollisions,
+  stepJumpPads,
+  tryJump,
+} from '@engine/physics';
 import {
   EventQueue,
   createEmptyMatchStats,
@@ -170,6 +175,7 @@ describe('PVP party rules & classic preservation', () => {
     expect(PVP_PARTY_RULES.allowPickups).toBe(true);
     expect(PVP_PARTY_RULES.allowCrates).toBe(true);
     expect(PVP_PARTY_RULES.shieldCharges).toBe(4);
+    expect(PVP_PARTY_RULES.suddenDeathDamageMult).toBe(1.5);
     expect(PVP_PARTY_RULES.ammoRegenMultiplier).toBeLessThan(PVP_RULES.ammoRegenMultiplier);
 
     const { p1 } = makePair();
@@ -405,8 +411,9 @@ describe('all 14 party pickup effects', () => {
     expect(giantRes.dealt / baseRes.dealt).toBeCloseTo(0.72, 1);
     expect(p1.flags.flipped).toBe(false);
     expect(p1.flags.stunnedTimerMs).toBe(0);
+    expect(ctx.stats.p2FlippedOpponents).toBe(0);
 
-    // Ramming opponent while giant flips them.
+    // Ramming opponent while giant flips them and counts toward flippedOpponents.
     p1.x = 500;
     p2.x = 532;
     p1.vx = 240;
@@ -418,6 +425,7 @@ describe('all 14 party pickup effects', () => {
       },
     });
     expect(p2.flags.flipped).toBe(true);
+    expect(ctx.stats.flippedOpponents).toBe(1);
     expect(events.drain().vfx.some((v) => v.type === 'hit_text' && v.text === 'GIANT!')).toBe(true);
   });
 
@@ -459,6 +467,30 @@ describe('all 14 party pickup effects', () => {
     tryJump(p1, true, false, true, [], events, FIXED_DT_MS / 1000);
     expect(p1.airJumpsLeft).toBe(baseAirJumps);
 
+    // Jump pad preserves the spring boots bonus air jump.
+    p1.airJumpsLeft = 0;
+    p1.vy = 0;
+    p1.y = ctx.bounds.groundY - p1.height;
+    stepJumpPads(
+      [
+        {
+          id: 'pad_spring',
+          x: p1.x - 30,
+          y: ctx.bounds.groundY - 4,
+          width: 60,
+          launchVy: -620,
+          compression: 0,
+          cooldownRatio: 0,
+          cooldownTimerMs: 0,
+        },
+      ],
+      [p1],
+      FIXED_DT_MS,
+      events,
+    );
+    expect(p1.vy).toBeLessThan(-500);
+    expect(p1.airJumpsLeft).toBe(baseAirJumps + 1);
+
     // Hard landing shockwave damages nearby enemy and emits BOING!
     p2.x = p1.x + 80;
     p2.y = ctx.bounds.groundY - p2.height;
@@ -495,6 +527,7 @@ describe('all 14 party pickup effects', () => {
     events.beginStep();
     stepDeployables(ctx, FIXED_DT_MS);
     expect(p2.flags.flipped).toBe(true);
+    expect(ctx.stats.flippedOpponents).toBe(1);
     expect(deployables.filter((d) => d.kind === 'banana_trap').length).toBe(1);
     expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === 'SLIP!')).toBe(true);
   });
@@ -571,6 +604,7 @@ describe('all 14 party pickup effects', () => {
     expect(sawImpactText).toBe(true);
     expect(sawAnvilSfx).toBe(true);
     expect(p2.hp).toBeLessThan(p2HpBefore);
+    expect(ctx.stats.flippedOpponents).toBeGreaterThanOrEqual(1);
   });
 
   it('swap_blink winds up then safely swaps positions with invulnTimerMs', () => {

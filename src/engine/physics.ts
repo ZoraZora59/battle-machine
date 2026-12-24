@@ -352,7 +352,7 @@ export function stepUpdraftVents(
       ent.vy = Math.max(-520, ent.vy - (GRAVITY + 820) * dtSec);
       ent.flags.grounded = false;
       ent.standingPlatformIdx = -1;
-      ent.airJumpsLeft = ent.stats.airJumps;
+      ent.airJumpsLeft = ent.stats.airJumps + (ent.springBootsTimerMs > 0 ? 1 : 0);
       if (wasGrounded) {
         events.emitVfx('boost', ent.x, ent.y + ent.height, {
           radius: 32,
@@ -866,7 +866,7 @@ export function stepEntityPhysics(
   }
 
   if (ent.flags.grounded) {
-    ent.airJumpsLeft = ent.stats.airJumps;
+    ent.airJumpsLeft = ent.stats.airJumps + (ent.springBootsTimerMs > 0 ? 1 : 0);
     ent.coyoteTimerMs = COYOTE_TIME_MS;
     if (!wasGrounded && prevVy > 160) {
       ent.lastAirborneVy = prevVy;
@@ -1254,7 +1254,7 @@ export function stepJumpPads(
       }
       ent.flags.grounded = false;
       ent.standingPlatformIdx = -1;
-      ent.airJumpsLeft = ent.stats.airJumps;
+      ent.airJumpsLeft = ent.stats.airJumps + (ent.springBootsTimerMs > 0 ? 1 : 0);
 
       pad.compression = 1;
       pad.cooldownTimerMs = pad.cooldownMs ?? DEFAULT_JUMP_PAD_COOLDOWN_MS;
