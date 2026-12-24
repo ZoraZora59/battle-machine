@@ -107,6 +107,7 @@ function isMeleePreferred(ent: RuntimeEntity): boolean {
     sec === 'secondary_chainsaw' ||
     sec === 'secondary_drill' ||
     sec === 'secondary_flipper' ||
+    sec === 'secondary_flamer' ||
     ch === 'chassis_saw_wheel' ||
     pri === 'primary_shotgun'
   );
@@ -279,6 +280,31 @@ export function computeAiInput(
     idealMax = 210;
   }
 
+  // Actively tighten range to land close-quarters secondaries when ready.
+  const isCloseSecondary =
+    secondary.id === 'secondary_chainsaw' ||
+    secondary.id === 'secondary_flipper' ||
+    secondary.id === 'secondary_drill' ||
+    secondary.id === 'secondary_flamer';
+  const isRangedPrimary =
+    primary.id === 'primary_mortar' ||
+    primary.id === 'primary_railgun' ||
+    primary.id === 'primary_missile' ||
+    primary.id === 'primary_howitzer' ||
+    primary.id === 'primary_plasma';
+  if (
+    isCloseSecondary &&
+    self.meleeCooldownMs <= 0 &&
+    !(secondary.id === 'secondary_chainsaw' && isRangedPrimary
+      ? absDx > 175 && self.ammo > 1
+      : primary.id === 'primary_mortar' || primary.id === 'primary_railgun'
+        ? self.ammo > 1 && absDx > 230
+        : false)
+  ) {
+    idealMin = 0;
+    idealMax = Math.max(52, Math.round(self.stats.meleeRange * 0.85));
+  }
+
   // Conserve distance if totally out of ammo and not strictly a melee brawler.
   if (self.ammo === 0 && !selfIsMelee) {
     idealMin = 290;
@@ -378,7 +404,10 @@ export function computeAiInput(
   // Predictive aiming (with mortar ballistic lead & gravity compensation).
   const originY = self.y + self.height * 0.42;
   const speed = Math.max(300, primary.profile.projectileSpeed);
-  const travelTime = clamp(absDx / speed, 0.08, 1.35);
+  const travelTime =
+    primary.id === 'primary_mortar'
+      ? clamp(0.38 + absDx / 1750, 0.42, 0.78)
+      : clamp(absDx / speed, 0.08, 1.35);
   const leadX = opponent.x + opponent.vx * travelTime * profile.leadFactor;
   const leadY = opponent.y + opponent.height * 0.45 + opponent.vy * travelTime * profile.leadFactor * 0.4;
   const aimError = (rng() - 0.5) * 2 * profile.aimErrorRad;
@@ -417,6 +446,15 @@ export function computeAiInput(
     Math.abs(incomingThreat.predictedY - selfCy) <= self.height * 0.65 &&
     (!canShieldNow || incomingThreat.timeToHit > profile.shieldLookaheadSec);
 
+  const hasAirChassisMilestone =
+    (self.blueprint.chassisId === 'chassis_hover_jet' ||
+      self.blueprint.chassisId === 'chassis_quad_leg' ||
+      self.blueprint.chassisId === 'chassis_omni_wheel') &&
+    hasPartMilestone(self.blueprint, 'chassis', 1);
+  const effectiveJumpChance = hasAirChassisMilestone
+    ? Math.max(profile.jumpChance * 2.2, 0.085)
+    : profile.jumpChance;
+
   if (onOneWay && dy > 85 && absDx < 240 && !hazardAhead && !dodgeJumpThreat && rng() < 0.08) {
     input.down = true;
     input.jump = true;
@@ -426,7 +464,7 @@ export function computeAiInput(
     hazardAhead ||
     dodgeJumpThreat ||
     (dy < -85 && self.flags.grounded) ||
-    (rng() < profile.jumpChance && self.flags.grounded)
+    (rng() < effectiveJumpChance && self.flags.grounded)
   ) {
     if (dodgeJumpThreat && !self.flags.grounded && self.airJumpsLeft > 0 && self.vy > -40) {
       // Edge-triggered mid-air dodge jump pulse.
@@ -436,13 +474,29 @@ export function computeAiInput(
       mem.jumpHoldMs = 240;
     }
     mem.wantJump = false;
+  } else if (
+    hasAirChassisMilestone &&
+    !self.flags.grounded &&
+    self.airJumpsLeft > 0 &&
+    self.vy > 40 &&
+    !hazardAhead &&
+    rng() < 0.055
+  ) {
+    input.jump = !self.jumpInputPrev;
+    mem.jumpHoldMs = input.jump ? 110 : 0;
   }
   if (!input.down && mem.jumpHoldMs > 0) {
     input.jump = true;
   }
 
   // Secondary / melee decision (respect aim direction so AI never whiffs behind itself).
-  const secondaryRange = secondary.profile.range;
+  const secondaryRange = self.stats.meleeRange;
+  const chainsawWaveReady =
+    secondary.id === 'secondary_chainsaw' &&
+    hasPartMilestone(self.blueprint, 'secondary', 2) &&
+    self.meleeCooldownMs <= 0 &&
+    absDx <= 320 &&
+    Math.abs(dy) < 95;
   const nightmareFlipperDeflect =
     isNightmare &&
     secondary.id === 'secondary_flipper' &&
@@ -453,7 +507,7 @@ export function computeAiInput(
     Math.abs(incomingThreat.predictedY - selfCy) <= self.height * 0.72 &&
     Math.sign(incomingThreat.proj.x - self.x) === Math.sign(dx || self.facing);
 
-  if (nightmareFlipperDeflect) {
+  if (nightmareFlipperDeflect || chainsawWaveReady) {
     input.fireSecondary = true;
   } else if (
     secondary.id === 'secondary_emp' &&
@@ -466,11 +520,11 @@ export function computeAiInput(
   } else if (
     secondary.id === 'secondary_turret' &&
     self.meleeCooldownMs <= 0 &&
-    absDx <= 460 &&
-    absDx >= 110
+    absDx <= 540 &&
+    absDx >= 80
   ) {
     // Deploy pocket turret proactively when mid-range.
-    input.fireSecondary = rng() < profile.fireAggression * 0.45;
+    input.fireSecondary = rng() < profile.fireAggression * 0.75;
   } else if (isNightmare && oppVulnerable && absDx <= Math.max(profile.meleeReactionPx, secondaryRange + 16) && Math.abs(dy) < 100 && self.meleeCooldownMs <= 0) {
     input.fireSecondary = true;
   } else if (

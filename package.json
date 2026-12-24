@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "balance:eval": "node scripts/run-balance-eval.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

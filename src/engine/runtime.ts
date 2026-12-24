@@ -313,6 +313,15 @@ export interface RuntimeEntity extends EntitySnapshot {
   reviveAvailable: boolean;
   lastStandAvailable: boolean;
   lowHpKillPity: number;
+  dodgeCounterTimerMs: number;
+  viperStrikeCooldownMs: number;
+  omniDriftCooldownMs: number;
+  lastComboVolleyId: number;
+  chainProcCooldownMs: number;
+  critHealCooldownMs: number;
+  knoxShockwaveTimerMs: number;
+  comboGainCooldownMs: number;
+  comboDmgAccum: number;
   enemyMeta?: EnemyAiMemory;
   aiMemory?: {
     reactionTimerMs: number;
@@ -357,6 +366,9 @@ export interface RuntimeProjectile extends ProjectileSnapshot {
   sourceTurretId?: string;
   originX?: number;
   originY?: number;
+  volleyId?: number;
+  pelletScale?: number;
+  chipChainLightningDamage?: number;
 }
 
 export interface RuntimeDeployable extends DeployableSnapshot {
@@ -688,6 +700,15 @@ export function createRuntimeEntity(options: {
     reviveAvailable: false,
     lastStandAvailable: options.lastStandAvailable ?? options.maxShieldCharges === 0,
     lowHpKillPity: 0,
+    dodgeCounterTimerMs: 0,
+    viperStrikeCooldownMs: 0,
+    omniDriftCooldownMs: 0,
+    lastComboVolleyId: -1,
+    chainProcCooldownMs: 0,
+    critHealCooldownMs: 0,
+    knoxShockwaveTimerMs: 0,
+    comboGainCooldownMs: 0,
+    comboDmgAccum: 0,
     enemyMeta: options.enemyMeta,
   };
 }

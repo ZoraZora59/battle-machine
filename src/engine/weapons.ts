@@ -43,6 +43,7 @@ export const DEFAULT_BARREL_DAMAGE = 95;
 
 export const OVERCHARGE_MULT = 1.45;
 export const RAPID_FIRE_MULT = 1.55;
+export const MAYA_OVERDRIVE_RATE_MULT = 1.38;
 export const WEAK_POINT_MULT = 1.35;
 export const SHIELD_DURATION_MS = 1150;
 export const PARRY_WINDOW_MS = 180;
@@ -50,20 +51,21 @@ export const SHIELD_SHOCKWAVE_RADIUS = 138;
 export const HOOK_PROJECTILE_SPEED = 980;
 export const BURN_TICK_MS = 300;
 export const BURN_DURATION_MS = 2400;
-export const FLAMER_HIT_COOLDOWN_MS = 130;
-export const FLAMER_MAX_HITS_PER_CAST = 3;
+export const FLAMER_HIT_COOLDOWN_MS = 105;
+export const FLAMER_MAX_HITS_PER_CAST = 4;
 export const AMMO_REGEN_DELAY_MS = 260;
 export const SAW_TICK_MS = 80;
-export const COMBO_WINDOW_MS = 2800;
+export const COMBO_WINDOW_MS = 5000;
 export const MAX_OBLIQUE_AIM_RAD = (35 * Math.PI) / 180;
 export const CRYO_SLOW_DURATION_MS = 2200;
-export const TURRET_LIFE_PVE_MS = 14000;
-export const TURRET_LIFE_PVP_MS = 9000;
+export const TURRET_LIFE_PVE_MS = 10500;
+export const TURRET_LIFE_PVP_MS = 8000;
 export const TURRET_WIDTH = 34;
 export const TURRET_HEIGHT = 44;
 
 const COMBO_RANK_ORDER: readonly ComboRank[] = ['D', 'C', 'B', 'A', 'S', 'SS'];
 let fallbackDeployableSeq = 1;
+let nextVolleySeq = 1;
 
 function countChipStacks(ent: RuntimeEntity | null | undefined, chipId: string): number {
   if (!ent || ent.chipIds.length === 0) return 0;
@@ -349,8 +351,10 @@ export function tryActivateOverdrive(
     ent.hp = Math.min(ent.maxHp, ent.hp + Math.round(ent.maxHp * 0.18));
     ent.flags.flipped = false;
     ent.flags.stunnedTimerMs = 0;
+    ent.knoxShockwaveTimerMs = 1200;
   } else if (meta.effectKey === 'cryo_nova') {
     const freezeRadius = 310;
+    ent.hp = Math.min(ent.maxHp, ent.hp + Math.round(ent.maxHp * 0.18));
     ctx.events.emitVfx('cryo_burst', ent.x, ent.y + ent.height * 0.5, {
       radius: freezeRadius,
       color: '#6be7ff',
@@ -362,6 +366,9 @@ export function tryActivateOverdrive(
     for (const target of ctx.entities) {
       if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
       if (Math.hypot(target.x - ent.x, target.y - ent.y) <= freezeRadius) {
+        if (target.flags.shielding) {
+          drainShieldTimer(ctx, target, 650, 'CRYO!');
+        }
         target.cryoSlowTimerMs = Math.max(target.cryoSlowTimerMs, 4200);
         target.flags.chilled = true;
         applyDamageToEntity(ctx, target, 42, ent, { armorBypass: 0.35, stunMs: 480, textLabel: '冰封 42' });
@@ -376,6 +383,8 @@ export function tryActivateOverdrive(
   } else if (meta.effectKey === 'phantom_blade') {
     ent.meleeCooldownMs = 0;
     ent.dashCooldownMs = 0;
+  } else if (meta.effectKey === 'orbital_barrage' && ctx.mode !== 'pvp') {
+    ent.hp = Math.min(ent.maxHp, ent.hp + Math.round(ent.maxHp * 0.1));
   }
 
   ctx.onOverdriveUsed?.(ent);
@@ -419,7 +428,7 @@ export function stepCryoAndOverdrive(
       for (const target of ctx.entities) {
         if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
         if (Math.hypot(target.x - ent.x, target.y - ent.y) <= ent.width * 0.95 + 24) {
-          applyDamageToEntity(ctx, target, 14, ent, { armorBypass: 0.3, textLabel: '磁电 14' });
+          applyDamageToEntity(ctx, target, 7, ent, { armorBypass: 0.3, textLabel: '磁电 7' });
         }
       }
     }
@@ -440,10 +449,43 @@ export function stepCryoAndOverdrive(
         ent.hp = Math.min(ent.maxHp, ent.hp + heal);
         ctx.events.emitVfx('hit_text', ent.x, ent.y - 18, { text: `+${heal}`, color: '#6ef58f', intensity: 0.72 });
       }
+      ent.knoxShockwaveTimerMs -= dtMs;
+      if (ent.knoxShockwaveTimerMs <= 0 && ent.alive) {
+        ent.knoxShockwaveTimerMs = 1200;
+        const waveRadius = 155;
+        const knoxWaveDmg = ctx.mode === 'pvp' ? 28 : 34;
+        ctx.events.emitVfx('shockwave', ent.x, ent.y + ent.height * 0.5, {
+          radius: waveRadius,
+          color: '#ffb84d',
+          intensity: 1.15,
+          durationMs: 280,
+        });
+        ctx.events.emitAudio('explosion_sm', { volume: 0.58, pitch: 0.85 });
+        for (const target of ctx.entities) {
+          if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
+          const dx = target.x - ent.x;
+          const dy = target.y + target.height * 0.5 - (ent.y + ent.height * 0.5);
+          if (Math.hypot(dx, dy) <= waveRadius + target.width * 0.35) {
+            applyDamageToEntity(ctx, target, knoxWaveDmg, ent, {
+              armorBypass: 0.25,
+              knockX: (dx >= 0 ? 1 : -1) * 260,
+              knockY: -150,
+              stunMs: 180,
+              textLabel: `震波 ${knoxWaveDmg}`,
+            });
+          }
+        }
+        if (ctx.boss && ctx.boss.alive && isHostileTeam(ent.team, 'boss')) {
+          const bDist = Math.hypot(ctx.boss.x - ent.x, ctx.boss.y + ctx.boss.height * 0.5 - (ent.y + ent.height * 0.5));
+          if (bDist <= waveRadius + ctx.boss.width * 0.45) {
+            applyDamageToBoss(ctx, ctx.boss, 20, ent, ctx.boss.x, ctx.boss.y + ctx.boss.height * 0.5, 0.25);
+          }
+        }
+      }
     } else if (meta.effectKey === 'orbital_barrage' && ent.alive) {
       ent.overdriveOrbitalTimerMs -= dtMs;
       if (ent.overdriveOrbitalTimerMs <= 0) {
-        ent.overdriveOrbitalTimerMs = 900;
+        ent.overdriveOrbitalTimerMs = 960;
         const hostiles = ctx.entities.filter((e) => e.alive && isHostileTeam(ent.team, e.team));
         let tx = ent.x + ent.facing * 260;
         let ty = ctx.bounds.groundY;
@@ -455,7 +497,7 @@ export function stepCryoAndOverdrive(
           tx = ctx.boss.x;
           ty = ctx.boss.y + ctx.boss.height;
         }
-        spawnOrbitalStrike(ctx, ent, ent.team, tx, ty, 68, 92);
+        spawnOrbitalStrike(ctx, ent, ent.team, tx, ty, 58, 92);
       }
     }
   } else {
@@ -591,7 +633,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
 
       if (d.fireCooldownMs <= 0) {
         const isTwin = d.levelTier >= 1;
-        d.fireCooldownMs = isTwin ? 300 : 420;
+        d.fireCooldownMs = isTwin ? 480 : 560;
         d.muzzleFlash = 1;
         const shotCount = isTwin ? 2 : 1;
         for (let b = 0; b < shotCount; b++) {
@@ -615,7 +657,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
             vy: Math.sin(d.aimAngle) * speed,
             radius: isTwin ? 4.5 : 4,
             angle: d.aimAngle,
-            damage: d.damage * (isTwin ? 0.85 : 0.72),
+            damage: d.damage * (isTwin ? 0.58 : 0.72),
             blastRadius: 0,
             color: isTwin ? '#7efaff' : '#ffe066',
             ageMs: 0,
@@ -624,7 +666,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
             gravityScale: 0,
             trail: [{ x: mx, y: my }],
             hitIds: new Set<string>(),
-            armorBypass: isTwin ? 0.35 : 0.12,
+            armorBypass: isTwin ? 0.18 : 0.08,
             knockback: 45,
             pullForce: 0,
           });
@@ -633,7 +675,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
       }
 
       if (d.levelTier >= 2 && d.missileCooldownMs <= 0) {
-        d.missileCooldownMs = 2600;
+        d.missileCooldownMs = 2900;
         const mx = originX;
         const my = originY - 6;
         const launchAngle = d.aimAngle - 0.35 * (bestTarget.x >= d.x ? 1 : -1);
@@ -653,7 +695,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
           vy: Math.sin(launchAngle) * 520,
           radius: 6,
           angle: launchAngle,
-          damage: d.damage * 1.45,
+          damage: d.damage * 1.35,
           blastRadius: 56,
           color: '#ff9d2e',
           ageMs: 0,
@@ -678,7 +720,7 @@ function detonateDeployableIfTier2(ctx: CombatContext, d: RuntimeDeployable): vo
   d.detonated = true;
   const owner = ctx.entities.find((e) => e.id === d.ownerId) ?? null;
   const radius = 128;
-  const dmg = 68;
+  const dmg = 48;
   ctx.events.emitVfx('explosion', d.x, d.y + d.height * 0.5, {
     radius,
     color: '#66f0ff',
@@ -841,6 +883,8 @@ export function applyDamageToEntity(
     sourceTeam?: TeamSide;
     isBurn?: boolean;
     isThorns?: boolean;
+    volleyId?: number;
+    pelletScale?: number;
   },
 ): DamageResult {
   if (!target.alive) {
@@ -908,21 +952,44 @@ export function applyDamageToEntity(
   if (heavyTier >= 2) damage *= 0.9;
   else if (heavyTier === 1) damage *= 0.94;
 
-  // Drill Lv.3: 60% damage reduction while dashing.
+  // Drill Lv.3: damage reduction while dashing (PVE 60%, PVP 32%).
   if (
     target.flags.dashing &&
     target.blueprint.secondaryId === 'secondary_drill' &&
     hasPartMilestone(target.blueprint, 'secondary', 1)
   ) {
-    damage *= 0.4;
+    damage *= ctx.mode === 'pvp' ? 0.68 : 0.4;
   }
-  // Titan Lv.3 reaction shield: 35% dmg reduction while active after heavy hit.
+  // Chainsaw active forward-push mitigation: 30% damage reduction while sawing.
+  if (
+    target.flags.meleeActive &&
+    target.blueprint.secondaryId === 'secondary_chainsaw'
+  ) {
+    damage *= 0.7;
+  }
+  // Hover Jet Lv.3: 6% damage reduction while airborne.
+  if (
+    !target.flags.grounded &&
+    target.blueprint.chassisId === 'chassis_hover_jet' &&
+    hasPartMilestone(target.blueprint, 'chassis', 1)
+  ) {
+    damage *= 0.94;
+  }
+  // Saw Wheel Lv.3: 6% damage reduction while moving (>=100px/s).
+  if (
+    Math.abs(target.vx) >= 100 &&
+    target.blueprint.chassisId === 'chassis_saw_wheel' &&
+    hasPartMilestone(target.blueprint, 'chassis', 1)
+  ) {
+    damage *= 0.94;
+  }
+  // Titan Lv.3 reaction shield: 16% dmg reduction while active after heavy hit.
   if (
     target.titanShieldMs > 0 &&
     target.blueprint.hullId === 'hull_titan' &&
     hasPartMilestone(target.blueprint, 'hull', 1)
   ) {
-    damage *= 0.65;
+    damage *= 0.84;
   }
   // Titan Lv.6 fortress core: 20% dmg reduction when low HP (<=45%).
   if (
@@ -932,19 +999,44 @@ export function applyDamageToEntity(
   ) {
     damage *= 0.8;
   }
-  // Knox overdrive Iron Aegis: 65% dmg reduction.
-  if (
-    target.overdriveActiveMs > 0 &&
-    getPilotOverdrive(target.blueprint.pilotId).effectKey === 'iron_aegis'
-  ) {
-    damage *= 0.35;
+  // Pilot overdrive damage reductions (Knox 65%, Rin 34%, Vance 25%, Nova 20%).
+  if (target.overdriveActiveMs > 0) {
+    const odKey = getPilotOverdrive(target.blueprint.pilotId).effectKey;
+    if (odKey === 'iron_aegis') {
+      damage *= 0.35;
+    } else if (odKey === 'phantom_blade') {
+      damage *= 0.66;
+    } else if (odKey === 'cryo_nova') {
+      damage *= 0.75;
+    } else if (odKey === 'orbital_barrage') {
+      damage *= ctx.mode === 'pvp' ? 0.8 : 0.72;
+    }
   }
 
   let offenseMult = 1;
   if (source && source.flags.overchargeTimerMs > 0) {
     offenseMult *= OVERCHARGE_MULT;
   }
-  // Dome Lv.3: tactical fire control boosts combo damage by 15%.
+  // Knox overdrive Iron Aegis: +28% PVP / +32% PVE primary/melee damage while active.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.overdriveActiveMs > 0 &&
+    getPilotOverdrive(source.blueprint.pilotId).effectKey === 'iron_aegis'
+  ) {
+    offenseMult *= ctx.mode === 'pvp' ? 1.28 : 1.32;
+  }
+  // Scout Lv.3 dodge counter: +8% damage for 1.4s after jump evade.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.dodgeCounterTimerMs > 0
+  ) {
+    offenseMult *= 1.08;
+  }
+  // Dome Lv.3: tactical fire control boosts combo damage by 16%.
   if (
     !options?.isBurn &&
     !options?.isThorns &&
@@ -953,7 +1045,29 @@ export function applyDamageToEntity(
     hasPartMilestone(source.blueprint, 'hull', 1) &&
     source.comboCount >= (ctx.mode === 'pvp' ? 2 : 4)
   ) {
-    offenseMult *= 1.15;
+    offenseMult *= 1.16;
+  }
+  // Dome Lv.6: permanent +12% primary weapon damage.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    options?.volleyId !== undefined &&
+    source &&
+    source.blueprint.hullId === 'hull_dome' &&
+    hasPartMilestone(source.blueprint, 'hull', 2)
+  ) {
+    offenseMult *= 1.12;
+  }
+  // Saw Wheel Lv.3: +5% primary/melee damage while moving (>=100px/s).
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    Math.abs(source.vx) >= 100 &&
+    source.blueprint.chassisId === 'chassis_saw_wheel' &&
+    hasPartMilestone(source.blueprint, 'chassis', 1)
+  ) {
+    offenseMult *= 1.05;
   }
   // Viper Lv.3: first-strike / backstab +25% crit damage.
   let bonusCrit = Boolean(options?.crit);
@@ -968,7 +1082,7 @@ export function applyDamageToEntity(
     offenseMult *= 1.25;
     bonusCrit = true;
   }
-  // Viper Lv.6: post-dash first strike +40% crit damage.
+  // Viper Lv.6: post-dash / PVP jump-reversal first strike (+18% PVP, +40% PVE).
   if (
     !options?.isBurn &&
     !options?.isThorns &&
@@ -978,16 +1092,43 @@ export function applyDamageToEntity(
     hasPartMilestone(source.blueprint, 'hull', 2)
   ) {
     source.viperFirstStrikeReady = false;
-    offenseMult *= 1.4;
+    offenseMult *= ctx.mode === 'pvp' ? 1.18 : 1.4;
     bonusCrit = true;
+  }
+  // Scout Lv.6: permanent 8% crit chance (1.35x).
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    source.blueprint.hullId === 'hull_scout' &&
+    hasPartMilestone(source.blueprint, 'hull', 2) &&
+    ctx.rng() < 0.08
+  ) {
+    offenseMult *= 1.35;
+    bonusCrit = true;
+  }
+  // Quad Leg Lv.6: airborne attack +14% damage.
+  if (
+    !options?.isBurn &&
+    !options?.isThorns &&
+    source &&
+    !source.flags.grounded &&
+    source.blueprint.chassisId === 'chassis_quad_leg' &&
+    hasPartMilestone(source.blueprint, 'chassis', 2)
+  ) {
+    offenseMult *= 1.14;
   }
   // Aerial synergy tier 1: airborne +15% damage.
   if (source && !source.flags.grounded && getSynergyTier(source, 'aerial') >= 1) {
     offenseMult *= 1.15;
   }
-  // Cryo vulnerable (+15% damage taken when chilled).
+  // Cryo vulnerable (+35% when Vance overdrive is active, else +15% baseline).
   if (target.cryoSlowTimerMs > 0) {
-    offenseMult *= 1.15;
+    const vanceCryoBoost =
+      source &&
+      source.overdriveActiveMs > 0 &&
+      getPilotOverdrive(source.blueprint.pilotId).effectKey === 'cryo_nova';
+    offenseMult *= vanceCryoBoost ? 1.35 : 1.15;
   }
   // Chip: Executioner AI (crit chance +22% / +35% dmg vs target <40% HP).
   if (!options?.isBurn && !options?.isThorns && source && countChipStacks(source, 'chip_crit_executioner') > 0) {
@@ -1041,8 +1182,8 @@ export function applyDamageToEntity(
     hasPartMilestone(target.blueprint, 'hull', 1) &&
     target.titanReactionCooldownMs <= 0
   ) {
-    target.titanShieldMs = 2000;
-    target.titanReactionCooldownMs = 6000;
+    target.titanShieldMs = 1150;
+    target.titanReactionCooldownMs = 9000;
     ctx.events.emitVfx('shield_hit', target.x, target.y + target.height * 0.45, {
       radius: 48,
       color: '#ffe066',
@@ -1066,9 +1207,9 @@ export function applyDamageToEntity(
     source.alive &&
     source.id !== target.id &&
     (hasTitanThorns || hasBastionThorns) &&
-    Math.hypot(source.x - target.x, source.y - target.y) <= (hasTitanThorns ? 185 : 155)
+    Math.hypot(source.x - target.x, source.y - target.y) <= (hasTitanThorns ? 145 : 155)
   ) {
-    const reflectPct = hasTitanThorns ? 0.2 : 0.18;
+    const reflectPct = hasTitanThorns ? 0.1 : 0.18;
     const thornsDmg = Math.max(2, Math.round(rawDamage * reflectPct));
     applyDamageToEntity(ctx, source, thornsDmg, target, {
       armorBypass: 0.25,
@@ -1092,13 +1233,62 @@ export function applyDamageToEntity(
   const creditedTeam = source?.team ?? options?.sourceTeam;
   if (source) {
     source.damageDealt += finalDamage;
+    if (
+      !options?.isThorns &&
+      source.alive &&
+      source.overdriveActiveMs > 0 &&
+      getPilotOverdrive(source.blueprint.pilotId).effectKey === 'phantom_blade' &&
+      finalDamage > 0 &&
+      source.hp < source.maxHp
+    ) {
+      source.hp = Math.min(
+        source.maxHp,
+        source.hp + Math.max(1, Math.round(finalDamage * (ctx.mode === 'pvp' ? 0.14 : 0.18))),
+      );
+    }
     if (source.isPlayer) {
       ctx.stats.damageDealt += finalDamage;
-      source.comboCount += 1;
       source.comboTimerMs = COMBO_WINDOW_MS;
-      ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
-      updateComboRank(source, ctx.events);
-      addOverdriveGauge(ctx, source, clamp(finalDamage * 0.14, 1.5, 9));
+      const isDuplicateVolley =
+        options?.volleyId !== undefined && source.lastComboVolleyId === options.volleyId;
+      if (ctx.mode === 'pvp') {
+        if (!isDuplicateVolley && source.comboGainCooldownMs <= 0) {
+          if (options?.volleyId !== undefined) {
+            source.lastComboVolleyId = options.volleyId;
+          }
+          source.comboCount += 1;
+          source.comboGainCooldownMs = 500;
+          ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+          updateComboRank(source, ctx.events);
+        } else if (!isDuplicateVolley && options?.volleyId !== undefined) {
+          source.lastComboVolleyId = options.volleyId;
+        }
+      } else if (isDuplicateVolley) {
+        // Extra pellets in the same volley never increment comboCount directly.
+        source.comboDmgAccum = Math.min(240, source.comboDmgAccum + finalDamage);
+      } else {
+        if (options?.volleyId !== undefined) {
+          source.lastComboVolleyId = options.volleyId;
+        }
+        if (source.comboCount === 0) {
+          source.comboCount = 1;
+          source.comboDmgAccum = 0;
+          ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+          updateComboRank(source, ctx.events);
+        } else {
+          source.comboDmgAccum += finalDamage;
+          const stepCost =
+            source.comboCount >= 60 ? 150 : source.comboCount >= 35 ? 100 : 60;
+          if (source.comboDmgAccum >= stepCost) {
+            const steps = Math.min(5, Math.floor(source.comboDmgAccum / stepCost));
+            source.comboCount += steps;
+            source.comboDmgAccum -= steps * stepCost;
+            ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+            updateComboRank(source, ctx.events);
+          }
+        }
+      }
+      addOverdriveGauge(ctx, source, clamp(finalDamage * 0.13, 0.25, 8));
     }
   }
   if (target.isPlayer && finalDamage > 0) {
@@ -1112,8 +1302,16 @@ export function applyDamageToEntity(
   }
 
   const isCrit = Boolean(!guarded && (bonusCrit || finalDamage >= 45));
-  // Siphon Core chip heals slightly on crits.
-  if (isCrit && source && source.alive && countChipStacks(source, 'chip_vamp_core') > 0 && source.hp < source.maxHp) {
+  // Siphon Core chip heals slightly on crits (250ms ICD to normalize multi-pellet weapons).
+  if (
+    isCrit &&
+    source &&
+    source.alive &&
+    countChipStacks(source, 'chip_vamp_core') > 0 &&
+    source.hp < source.maxHp &&
+    source.critHealCooldownMs <= 0
+  ) {
+    source.critHealCooldownMs = 250;
     source.hp = Math.min(source.maxHp, source.hp + 4);
   }
   ctx.events.emitVfx('hit_text', target.x + (ctx.rng() - 0.5) * 18, target.y - 6, {
@@ -1282,6 +1480,9 @@ export function applyDamageToEntity(
 
     if (source) {
       source.kills += 1;
+      if (source.isPlayer && target.team === 'enemy') {
+        source.comboTimerMs = COMBO_WINDOW_MS;
+      }
       const comboBonus = source.isPlayer ? Math.min(200, source.comboCount * 15) : 0;
       source.score += (target.team === 'enemy' ? (target.eliteKind ? 280 : 150) : 500) + comboBonus;
       if (source.isPlayer) {
@@ -1311,6 +1512,7 @@ export function applyDamageToBoss(
   hitY: number,
   armorBypass = 0,
   isBurn = false,
+  volleyId?: number,
 ): DamageResult {
   if (!boss.alive || boss.invulnTimerMs > 0) {
     return { dealt: 0, blocked: false, killed: false };
@@ -1325,17 +1527,68 @@ export function applyDamageToBoss(
   if (
     !isBurn &&
     source &&
+    source.overdriveActiveMs > 0 &&
+    getPilotOverdrive(source.blueprint.pilotId).effectKey === 'iron_aegis'
+  ) {
+    offenseMult *= 1.08;
+  }
+  if (!isBurn && source && source.dodgeCounterTimerMs > 0) {
+    offenseMult *= 1.08;
+  }
+  if (
+    !isBurn &&
+    source &&
     source.blueprint.hullId === 'hull_dome' &&
     hasPartMilestone(source.blueprint, 'hull', 1) &&
     source.comboCount >= 4
   ) {
-    offenseMult *= 1.15;
+    offenseMult *= 1.06;
+  }
+  if (
+    !isBurn &&
+    volleyId !== undefined &&
+    source &&
+    source.blueprint.hullId === 'hull_dome' &&
+    hasPartMilestone(source.blueprint, 'hull', 2)
+  ) {
+    offenseMult *= 1.12;
+  }
+  if (
+    !isBurn &&
+    source &&
+    Math.abs(source.vx) >= 100 &&
+    source.blueprint.chassisId === 'chassis_saw_wheel' &&
+    hasPartMilestone(source.blueprint, 'chassis', 1)
+  ) {
+    offenseMult *= 1.05;
+  }
+  if (
+    !isBurn &&
+    source &&
+    source.blueprint.hullId === 'hull_scout' &&
+    hasPartMilestone(source.blueprint, 'hull', 2) &&
+    ctx.rng() < 0.08
+  ) {
+    offenseMult *= 1.35;
+  }
+  if (
+    !isBurn &&
+    source &&
+    !source.flags.grounded &&
+    source.blueprint.chassisId === 'chassis_quad_leg' &&
+    hasPartMilestone(source.blueprint, 'chassis', 2)
+  ) {
+    offenseMult *= 1.14;
   }
   if (source && getSynergyTier(source, 'siege') >= 2) {
     offenseMult *= 1.18;
   }
   if (boss.cryoSlowTimerMs && boss.cryoSlowTimerMs > 0) {
-    offenseMult *= 1.15;
+    const vanceCryoBoost =
+      source &&
+      source.overdriveActiveMs > 0 &&
+      getPilotOverdrive(source.blueprint.pilotId).effectKey === 'cryo_nova';
+    offenseMult *= vanceCryoBoost ? 1.35 : 1.15;
   }
   if (!isBurn && source && countChipStacks(source, 'chip_crit_executioner') > 0 && boss.hp < boss.maxHp * 0.4) {
     offenseMult *= 1.35;
@@ -1365,13 +1618,57 @@ export function applyDamageToBoss(
 
   if (source) {
     source.damageDealt += actualDealt;
+    if (
+      source.alive &&
+      source.overdriveActiveMs > 0 &&
+      getPilotOverdrive(source.blueprint.pilotId).effectKey === 'phantom_blade' &&
+      actualDealt > 0 &&
+      source.hp < source.maxHp
+    ) {
+      source.hp = Math.min(source.maxHp, source.hp + Math.max(1, Math.round(actualDealt * 0.18)));
+    }
     if (source.isPlayer) {
       ctx.stats.damageDealt += actualDealt;
-      source.comboCount += 1;
       source.comboTimerMs = COMBO_WINDOW_MS;
-      ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
-      updateComboRank(source, ctx.events);
-      addOverdriveGauge(ctx, source, clamp(actualDealt * 0.1, 1.2, 6));
+      const isDuplicateVolley =
+        volleyId !== undefined && source.lastComboVolleyId === volleyId;
+      if (ctx.mode === 'pvp') {
+        if (!isDuplicateVolley && source.comboGainCooldownMs <= 0) {
+          if (volleyId !== undefined) {
+            source.lastComboVolleyId = volleyId;
+          }
+          source.comboCount += 1;
+          source.comboGainCooldownMs = 500;
+          ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+          updateComboRank(source, ctx.events);
+        } else if (!isDuplicateVolley && volleyId !== undefined) {
+          source.lastComboVolleyId = volleyId;
+        }
+      } else if (isDuplicateVolley) {
+        source.comboDmgAccum = Math.min(240, source.comboDmgAccum + actualDealt);
+      } else {
+        if (volleyId !== undefined) {
+          source.lastComboVolleyId = volleyId;
+        }
+        if (source.comboCount === 0) {
+          source.comboCount = 1;
+          source.comboDmgAccum = 0;
+          ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+          updateComboRank(source, ctx.events);
+        } else {
+          source.comboDmgAccum += actualDealt;
+          const stepCost =
+            source.comboCount >= 60 ? 150 : source.comboCount >= 35 ? 100 : 60;
+          if (source.comboDmgAccum >= stepCost) {
+            const steps = Math.min(5, Math.floor(source.comboDmgAccum / stepCost));
+            source.comboCount += steps;
+            source.comboDmgAccum -= steps * stepCost;
+            ctx.stats.maxCombo = Math.max(ctx.stats.maxCombo, source.comboCount);
+            updateComboRank(source, ctx.events);
+          }
+        }
+      }
+      addOverdriveGauge(ctx, source, clamp(actualDealt * 0.095, 0.2, 5.5));
       source.score += Math.round(actualDealt * (hitWeakPoint ? 1.5 : 0.6));
       ctx.stats.score = Math.round(source.score);
     }
@@ -1461,16 +1758,20 @@ export function stepAmmoRegen(ent: RuntimeEntity, dtMs: number, mode: GameMode):
 
   const refillStep = getAmmoRefillStep(ent);
   const regenMs = getEffectiveAmmoRegenMs(ent, mode);
-  // Scout Lv.6: +35% faster ammo regeneration while moving fast.
+  // Scout Lv.6: +35% faster ammo regeneration while moving (>=140px/s).
   const speedloadBoost =
     ent.blueprint.hullId === 'hull_scout' &&
     hasPartMilestone(ent.blueprint, 'hull', 2) &&
-    Math.abs(ent.vx) >= 210
+    Math.abs(ent.vx) >= 140
       ? 1.35
       : 1;
   const voltRegenBoost = getSynergyTier(ent, 'volt') >= 1 ? 1.18 : 1;
+  const domeRegenBoost =
+    ent.blueprint.hullId === 'hull_dome' && hasPartMilestone(ent.blueprint, 'hull', 2)
+      ? 1.1
+      : 1;
   const quickLoaderBoost = 1 + countChipStacks(ent, 'chip_quick_loader') * 0.22;
-  const effDtMs = dtMs * speedloadBoost * voltRegenBoost * quickLoaderBoost;
+  const effDtMs = dtMs * speedloadBoost * voltRegenBoost * domeRegenBoost * quickLoaderBoost;
 
   if (mode === 'pvp') {
     // PVP: strictly zero reserve ammo, slow natural recharge only.
@@ -1547,12 +1848,22 @@ export function tryFirePrimary(
     ent.postMeleeDamageReady = false;
   }
 
-  const mayaOverdrive =
-    ent.overdriveActiveMs > 0 &&
-    getPilotOverdrive(ent.blueprint.pilotId).effectKey === 'rapid_barrage';
+  const odEffectKey =
+    ent.overdriveActiveMs > 0 ? getPilotOverdrive(ent.blueprint.pilotId).effectKey : null;
+  const mayaOverdrive = odEffectKey === 'rapid_barrage';
+  const rinOverdrive = odEffectKey === 'phantom_blade';
+  const vanceOverdrive = odEffectKey === 'cryo_nova';
+  const rapidFactor =
+    ent.flags.rapidFireTimerMs > 0
+      ? RAPID_FIRE_MULT
+      : mayaOverdrive
+        ? MAYA_OVERDRIVE_RATE_MULT
+        : 1;
   const rateMult =
-    (ent.flags.rapidFireTimerMs > 0 || mayaOverdrive ? RAPID_FIRE_MULT : 1) *
-    (siegeMode ? 1.18 : 1) *
+    rapidFactor *
+    (rinOverdrive ? 1.18 : 1) *
+    (vanceOverdrive ? 1.25 : 1) *
+    (siegeMode ? 1.12 : 1) *
     (ent.eliteKind === 'berserk' ? 1.35 : 1) *
     (hasMutator(ctx, 'turbo_reload') ? 1.3 : 1);
   ent.fireCooldownMs = 1000 / Math.max(0.25, ent.stats.fireRate * rateMult);
@@ -1584,12 +1895,12 @@ export function tryFirePrimary(
       muzzleY = turretY + Math.sin(approxAngle) * profile.muzzleLength;
       const dx = dir * clamp(Math.abs(input.aimX - ent.x), 95, 740);
       const targetY = clamp(input.aimY ?? ent.y + ent.height, 140, ctx.bounds.groundY);
-      const flightTime = clamp(0.46 + Math.abs(dx) / 1550, 0.5, 0.92);
+      const flightTime = clamp(0.38 + Math.abs(dx) / 1750, 0.42, 0.78);
       const vx = dx / flightTime;
       const vy = clamp(
         (targetY - muzzleY - 0.5 * g * flightTime * flightTime) / flightTime,
         -1220,
-        -480,
+        -455,
       );
       angle = Math.atan2(vy, vx);
       computedMortarSpeed = Math.hypot(vx, vy);
@@ -1613,7 +1924,19 @@ export function tryFirePrimary(
 
   // Read upgraded burstCount & spreadDeg from stats (not static profile!).
   const bonusSalvo = countChipStacks(ent, 'chip_twin_salvo');
-  const burstCount = ent.stats.burstCount + bonusSalvo;
+  const baseBurst = ent.stats.burstCount;
+  const totalShots =
+    bonusSalvo > 0
+      ? baseBurst + Math.max(1, Math.round(baseBurst * 0.45)) * bonusSalvo
+      : baseBurst;
+  const salvoPerShotMult =
+    bonusSalvo > 0
+      ? baseBurst <= 1
+        ? 0.78
+        : baseBurst === 2
+          ? 0.95
+          : 1.0
+      : 1.0;
   const spreadRad = ((ent.stats.spreadDeg * (siegeMode ? 0.5 : 1)) * Math.PI) / 180;
   const siegeTier = getSynergyTier(ent, 'siege');
   const siegeDmgMult = siegeTier >= 2 ? 1.22 : siegeTier === 1 ? 1.12 : 1;
@@ -1623,15 +1946,15 @@ export function tryFirePrimary(
   const siegeBlastMult = siegeTier >= 1 ? 1.18 : 1;
   const dmgScale =
     (ent.enemyMeta?.damageScale ?? 1) *
-    (hoverAirAim ? 1.15 : 1) *
-    (spikeFrenzyShot ? 1.25 : 1) *
+    (hoverAirAim ? 1.13 : 1) *
+    (spikeFrenzyShot ? 1.28 : 1) *
     siegeDmgMult *
     apChipMult *
     (1 + countChipStacks(ent, 'chip_blast_charge') * 0.12);
 
   const primaryM1 = hasPartMilestone(ent.blueprint, 'primary', 1);
   const primaryM2 = hasPartMilestone(ent.blueprint, 'primary', 2);
-  const overheatedShot = primary.id === 'primary_twin_mg' && primaryM2 && prevHeat >= 0.45;
+  const overheatedShot = primary.id === 'primary_twin_mg' && primaryM2 && prevHeat >= 0.25;
   const railSuperEmp = primary.id === 'primary_railgun' && primaryM2;
   const howitzerThermo = primary.id === 'primary_howitzer' && primaryM2;
   const mortarConcuss = primary.id === 'primary_mortar' && primaryM2;
@@ -1651,11 +1974,12 @@ export function tryFirePrimary(
 
   const isShotgun = primary.id === 'primary_shotgun';
   const isMissile = primary.id === 'primary_missile';
-  const totalShots = burstCount;
+  const volleyId = nextVolleySeq++;
+  const pelletScale = 1 / Math.max(1, totalShots);
 
   for (let i = 0; i < totalShots; i++) {
     const fanSpread = isShotgun
-      ? ((i - (burstCount - 1) / 2) / Math.max(1, burstCount - 1)) * spreadRad * 1.85 +
+      ? ((i - (totalShots - 1) / 2) / Math.max(1, totalShots - 1)) * spreadRad * 1.85 +
         (ctx.rng() - 0.5) * spreadRad * 0.25
       : isMissile
         ? ((i - (totalShots - 1) / 2) * 0.19) + (ctx.rng() - 0.5) * 0.05
@@ -1670,9 +1994,12 @@ export function tryFirePrimary(
     const burnFromMods =
       (napalmStacks * 14 + (pyroTier1 ? 10 : 0) + (shotgunDragon || missileThermo ? 16 : 0)) *
       (pyroTier1 ? 1.35 : 1);
-    const chainDmg =
-      (primary.id === 'primary_railgun' && primaryM1 ? ent.stats.primaryDamage * dmgScale * 0.45 : 0) +
-      chainVoltStacks * 18 +
+    const railChainDmg =
+      primary.id === 'primary_railgun' && primaryM1
+        ? ent.stats.primaryDamage * dmgScale * salvoPerShotMult * 0.36
+        : 0;
+    const chipChainDmg =
+      chainVoltStacks * Math.round(11 + ent.stats.primaryDamage * ent.stats.burstCount * 0.18) +
       (voltTier2 ? 16 : 0);
 
     const proj: RuntimeProjectile = {
@@ -1692,6 +2019,8 @@ export function tryFirePrimary(
       ...(profile.projectileKind === 'pellet' && ent.archetype !== 'cryo_bomber'
         ? { originX: px, originY: py }
         : {}),
+      volleyId,
+      pelletScale,
       vx: Math.cos(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
       vy: Math.sin(shotAngle) * (ent.archetype === 'sniper_mech' ? Math.max(speed, 1480) : speed),
       radius:
@@ -1699,7 +2028,7 @@ export function tryFirePrimary(
           ? 9
           : profile.projectileRadius + (howitzerThermo || plasmaSingularity || missileThermo ? 1.5 : 0),
       angle: shotAngle,
-      damage: ent.stats.primaryDamage * dmgScale * (overheatedShot ? 1.18 : 1),
+      damage: ent.stats.primaryDamage * dmgScale * salvoPerShotMult * (overheatedShot ? 1.36 : 1),
       blastRadius:
         ent.archetype === 'cryo_bomber'
           ? 76
@@ -1741,18 +2070,22 @@ export function tryFirePrimary(
           : railSuperEmp
             ? 0.75
             : overheatedShot
-              ? 0.3
+              ? 0.46
               : missileThermo
                 ? 0.25
                 : profile.projectileKind === 'rail'
                   ? 0.55
                   : mortarConcuss
                     ? 0.4
-                    : primary.id === 'primary_howitzer'
-                      ? 0.12
-                      : profile.projectileKind === 'plasma'
-                        ? 0.2
-                        : 0,
+                    : primary.id === 'primary_mortar'
+                      ? 0.24
+                      : primary.id === 'primary_twin_mg'
+                      ? (primaryM2 ? 0.28 : 0.14)
+                      : primary.id === 'primary_howitzer'
+                        ? 0.12
+                        : profile.projectileKind === 'plasma'
+                          ? 0.2
+                          : 0,
       knockback:
         isShotgun
           ? shotgunDragon ? 140 : shotgunMagnum ? 105 : 75
@@ -1777,7 +2110,9 @@ export function tryFirePrimary(
                     ? 380
                     : profile.projectileKind === 'plasma'
                       ? 260
-                      : 0) * voltShieldMult,
+                      : primary.id === 'primary_twin_mg' && primaryM2
+                        ? 90
+                        : 0) * voltShieldMult,
       ),
       ...(overheatedShot || shotgunDragon || napalmStacks > 0 || pyroTier1
         ? { burnDps: Math.max(12, burnFromMods), igniteOnBlast: true, blastBurnDps: Math.max(12, burnFromMods) }
@@ -1786,7 +2121,8 @@ export function tryFirePrimary(
       ...(primary.id === 'primary_mortar' && primaryM1 ? { splitKind: 'mortar_cluster' as const } : {}),
       ...(howitzerThermo || missileThermo ? { igniteOnBlast: true, blastBurnDps: Math.max(18, burnFromMods) } : {}),
       ...(mortarConcuss ? { concussionStunMs: 420 } : railSuperEmp ? { concussionStunMs: 220 } : {}),
-      ...(chainDmg > 0 ? { chainLightningDamage: chainDmg } : {}),
+      ...(railChainDmg > 0 ? { chainLightningDamage: railChainDmg } : {}),
+      ...(chipChainDmg > 0 ? { chipChainLightningDamage: chipChainDmg } : {}),
       ...(plasmaBounce ? { bouncesLeft: 1 } : {}),
       ...(plasmaSingularity ? { singularityRadius: 150 } : {}),
       ...(overheatedShot ? { overheatedShot: true } : {}),
@@ -1868,6 +2204,10 @@ export function tryTriggerSecondary(
   const meleeCdScale =
     (rinOverdrive ? 0.5 : 1) *
     (shredTier >= 1 ? 0.85 : 1) *
+    (ent.blueprint.chassisId === 'chassis_omni_wheel' &&
+    hasPartMilestone(ent.blueprint, 'chassis', 2)
+      ? 0.88
+      : 1) *
     Math.max(0.45, 1 - serratedStacks * 0.15);
   const meleeDmgScale =
     (ent.enemyMeta?.damageScale ?? 1) *
@@ -1887,9 +2227,9 @@ export function tryTriggerSecondary(
   ent.meleeTickAccumMs = 0;
   ent.meleeAngle = resolvedAim.angle;
 
-  // Spike Hull Lv.6: triggering melee grants speed frenzy + next primary shot +25%.
+  // Spike Hull Lv.6: triggering melee grants speed frenzy + next primary shot +28%.
   if (ent.blueprint.hullId === 'hull_spike' && hasPartMilestone(ent.blueprint, 'hull', 2)) {
-    ent.postMeleeBuffTimerMs = 2200;
+    ent.postMeleeBuffTimerMs = 2800;
     ent.postMeleeDamageReady = true;
     ctx.events.emitVfx('boost', ent.x, ent.y + ent.height * 0.5, {
       radius: 36,
@@ -1915,10 +2255,19 @@ export function tryTriggerSecondary(
       if (profile.lungeSpeed > 0) {
         ent.vx += ent.facing * profile.lungeSpeed * 0.5;
       }
+      // Immediate first bite with slight stagger and shield pressure.
+      executeSingleMeleeArc(ctx, ent, secRange, ent.stats.meleeDamage * 0.64 * dmgScale, {
+        knockX: ent.facing * 45,
+        knockY: -40,
+        stunMs: ctx.mode === 'pvp' ? 180 : 280,
+        flip: false,
+        armorBypass: 0.3,
+        shieldDrainMs: secM2 ? 320 : 180,
+      });
       // Chainsaw Lv.6: launch a piercing ranged saw_wave crescent!
       if (secM2) {
-        const waveSpeed = 540;
-        const wx = originX + ent.facing * 24;
+        const waveSpeed = 760;
+        const wx = originX;
         const wy = originY;
         const wAngle = ent.facing === 1 ? 0 : Math.PI;
         ctx.projectiles.push({
@@ -1934,20 +2283,21 @@ export function tryTriggerSecondary(
           prevY: wy,
           vx: ent.facing * waveSpeed,
           vy: 0,
-          radius: 18,
+          radius: 20,
           angle: wAngle,
-          damage: ent.stats.meleeDamage * 1.35 * dmgScale,
+          damage: ent.stats.meleeDamage * 1.12 * dmgScale,
           blastRadius: 0,
           color: '#ffd452',
           ageMs: 0,
-          maxLifeMs: 460,
+          maxLifeMs: 600,
           piercing: true,
           gravityScale: 0,
           trail: [{ x: wx, y: wy }],
           hitIds: new Set<string>(),
-          armorBypass: 0.3,
+          armorBypass: 0.35,
           knockback: 150,
           pullForce: 0,
+          empShieldDrainMs: 260,
         });
       }
       break;
@@ -1963,13 +2313,15 @@ export function tryTriggerSecondary(
       ent.vx += ent.facing * profile.lungeSpeed * 0.6;
       // Flipper Lv.6: deflect hostile projectiles in front arc!
       if (secM2) {
+        let deflectedAny = false;
         for (const proj of ctx.projectiles) {
           if (!isHostileTeam(ent.team, proj.team)) continue;
           if (proj.kind === 'flame' || proj.kind === 'hook' || proj.kind === 'saw_wave' || proj.parried) continue;
           const dx = proj.x - ent.x;
           const dy = Math.abs(proj.y - originY);
-          const inFront = ent.facing === 1 ? dx >= -16 && dx <= 130 : dx <= 16 && dx >= -130;
-          if (!inFront || dy > 64) continue;
+          const inFront = ent.facing === 1 ? dx >= -16 && dx <= 145 : dx <= 16 && dx >= -145;
+          if (!inFront || dy > 78) continue;
+          deflectedAny = true;
           const origOwner = ctx.entities.find((e) => e.id === proj.ownerId);
           const speed = Math.max(420, Math.hypot(proj.vx, proj.vy) * 1.2);
           if (origOwner && origOwner.alive) {
@@ -1982,6 +2334,7 @@ export function tryTriggerSecondary(
             proj.vx = -proj.vx * 1.2;
             proj.vy = -proj.vy * 1.2;
           }
+          proj.damage *= 1.25;
           proj.angle = Math.atan2(proj.vy, proj.vx);
           proj.ownerId = ent.id;
           proj.team = ent.team;
@@ -2002,6 +2355,9 @@ export function tryTriggerSecondary(
           });
           ctx.events.emitAudio('shield_hit', { volume: 0.85, pitch: 1.45 });
         }
+        if (deflectedAny) {
+          ent.meleeCooldownMs = Math.round(ent.meleeCooldownMs * 0.5);
+        }
       }
       // Immediate hydraulic arc hit check.
       executeSingleMeleeArc(ctx, ent, secRange, ent.stats.meleeDamage * dmgScale, {
@@ -2009,11 +2365,12 @@ export function tryTriggerSecondary(
         knockY: -ent.stats.flipForce,
         stunMs: 560,
         flip: true,
-        armorBypass: 0.15,
+        armorBypass: 0.25,
+        shieldDrainMs: secM2 ? 550 : 320,
       });
       // Flipper Lv.3: forward ground shockwave launches enemies not hit by primary arc.
       if (secM1) {
-        const waveRange = Math.max(165, secRange + 60);
+        const waveRange = Math.max(195, secRange + 85);
         const wLeft = ent.facing === 1 ? ent.x : ent.x - waveRange;
         const wRight = ent.facing === 1 ? ent.x + waveRange : ent.x;
         ctx.events.emitVfx('shockwave', originX + ent.facing * 52, ent.y + ent.height - 6, {
@@ -2027,11 +2384,11 @@ export function tryTriggerSecondary(
           if (ent.meleeHitIds.has(target.id)) continue;
           if (target.x >= wLeft && target.x <= wRight && Math.abs(target.y + target.height - (ent.y + ent.height)) <= 72) {
             ent.meleeHitIds.add(target.id);
-            applyDamageToEntity(ctx, target, ent.stats.meleeDamage * 0.65 * dmgScale, ent, {
+            applyDamageToEntity(ctx, target, ent.stats.meleeDamage * 0.85 * dmgScale, ent, {
               knockX: ent.facing * 180,
               knockY: -360,
-              stunMs: 360,
-              armorBypass: 0.2,
+              stunMs: 420,
+              armorBypass: 0.25,
             });
           }
         }
@@ -2101,11 +2458,11 @@ export function tryTriggerSecondary(
     }
 
     case 'emp': {
-      const empRadius = secRange * (secM2 ? 1.45 : 1);
-      const cx = ent.x;
-      const cy = ent.y + ent.height * 0.5;
+      const empRadius = secRange * (secM2 ? 1.15 : 1);
+      const empStunMs =
+        ctx.mode === 'pvp' ? (secM1 ? 460 : 280) : (secM1 ? 920 : 520);
       ctx.events.emitAudio('melee_emp', { volume: 0.85, pitch: secM2 ? 0.88 : 1 });
-      ctx.events.emitVfx('emp_ring', cx, cy, {
+      ctx.events.emitVfx('emp_ring', ent.x, ent.y + ent.height * 0.5, {
         radius: empRadius,
         color: secM2 ? '#a8f8ff' : profile.effectColor,
         secondaryColor: '#ffffff',
@@ -2113,6 +2470,9 @@ export function tryTriggerSecondary(
         durationMs: 320,
       });
       ctx.requestCameraShake(secM2 ? 8 : 5.5);
+
+      const cx = ent.x;
+      const cy = ent.y + ent.height * 0.5;
 
       // Lv.3+: erase hostile projectiles inside the EMP blast ring!
       if (secM1) {
@@ -2135,16 +2495,16 @@ export function tryTriggerSecondary(
 
         let brokeShield = false;
         if (target.flags.shielding) {
-          brokeShield = drainShieldTimer(ctx, target, secM2 ? 1800 : 800, 'EMP BREAK!');
+          brokeShield = drainShieldTimer(ctx, target, secM2 ? 1200 : 560, 'EMP BREAK!');
           if (brokeShield && secM2) {
             addOverdriveGauge(ctx, ent, 22);
           }
         }
         const res = applyDamageToEntity(ctx, target, ent.stats.meleeDamage * dmgScale, ent, {
-          armorBypass: secM2 ? 0.55 : 0.35,
+          armorBypass: secM2 ? 0.35 : 0.22,
           knockX: (target.x >= cx ? 1 : -1) * ent.stats.knockback * 0.85,
           knockY: -130,
-          stunMs: secM1 ? 950 : 520,
+          stunMs: empStunMs,
           textLabel: brokeShield ? '破盾!' : undefined,
         });
         if (!res.blocked && target.alive) {
@@ -2155,7 +2515,7 @@ export function tryTriggerSecondary(
       // Lv.6 blackout: chain lightning across EMP targets.
       if (secM2 && hitIdsForChain.length > 0) {
         for (const t of hitIdsForChain) {
-          triggerChainLightning(ctx, ent, ent.team, t.x, t.y + t.height * 0.45, t.id, 18 * dmgScale);
+          triggerChainLightning(ctx, ent, ent.team, t.x, t.y + t.height * 0.45, t.id, 12 * dmgScale);
         }
       }
 
@@ -2189,7 +2549,7 @@ export function tryTriggerSecondary(
       if (!ctx.deployables) {
         ctx.deployables = [];
       }
-      const maxTurrets = secM1 ? 2 : 1;
+      const maxTurrets = ctx.mode === 'pvp' ? 1 : (secM1 ? 2 : 1);
       const owned = ctx.deployables.filter((d) => d.ownerId === ent.id && d.alive);
       if (owned.length >= maxTurrets) {
         const oldest = owned[0]!;
@@ -2205,7 +2565,10 @@ export function tryTriggerSecondary(
         ctx.bounds.worldWidth - ctx.bounds.wallInset - 22,
       );
       const deployY = clamp(ent.y + ent.height - TURRET_HEIGHT, 60, ctx.bounds.groundY - TURRET_HEIGHT);
-      const maxHp = Math.round(110 * (secM1 ? 1.4 : 1));
+      const maxHp =
+        ctx.mode === 'pvp'
+          ? Math.round(98 * (secM1 ? 1.25 : 1))
+          : Math.round(92 * (secM1 ? 1.3 : 1));
       const newTurret: RuntimeDeployable = {
         id: ctx.nextDeployableId ? ctx.nextDeployableId() : `turret_${fallbackDeployableSeq++}`,
         ownerId: ent.id,
@@ -2224,8 +2587,8 @@ export function tryTriggerSecondary(
         levelTier: secM2 ? 2 : secM1 ? 1 : 0,
         ageMs: 0,
         maxLifeMs: ctx.mode === 'pvp' ? TURRET_LIFE_PVP_MS : TURRET_LIFE_PVE_MS,
-        fireCooldownMs: 220,
-        missileCooldownMs: 1400,
+        fireCooldownMs: 240,
+        missileCooldownMs: 1450,
         vy: -120,
         grounded: false,
         hitFlash: 0,
@@ -2290,7 +2653,7 @@ function spawnFlameCone(
   for (let i = 0; i < puffCount; i++) {
     const spread = ((i - half) * (wideFlamer ? 9.5 : 12) + (ctx.rng() - 0.5) * 8) * (Math.PI / 180);
     const angle = baseAngle + spread;
-    const speed = 410 + ctx.rng() * 80;
+    const speed = 500 + ctx.rng() * 90;
     const maxLifeMs = Math.round((range / speed) * 1000);
     ctx.projectiles.push({
       id: ctx.nextProjectileId(),
@@ -2417,7 +2780,7 @@ function executeSingleMeleeArc(
       ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(res.dealt * 0.08)));
     }
     if (opts.drillBlast && !res.blocked) {
-      triggerDrillShatterBlast(ctx, ent, target.x, target.y + target.height * 0.5, damage * 0.7);
+      triggerDrillShatterBlast(ctx, ent, target.x, target.y + target.height * 0.5, damage * 0.42);
     }
     if (opts.flip && !res.blocked) {
       ctx.events.emitVfx('flip', target.x, target.y + target.height * 0.5, {
@@ -2459,7 +2822,7 @@ function executeSingleMeleeArc(
           ent,
           clamp(ent.x + ent.facing * 52, bossRect.left, bossRect.right),
           ent.y + ent.height * 0.45,
-          damage * 0.7,
+          damage * 0.42,
         );
       }
     }
@@ -2793,9 +3156,13 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
 
   if (profile.meleeKind === 'saw') {
     ent.meleeTickAccumMs += dtMs;
-    const sawKnock = Math.max(40, ent.stats.knockback * 0.35);
+    const sawKnock = Math.min(30, ent.stats.knockback * 0.15);
     while (ent.meleeTickAccumMs >= SAW_TICK_MS) {
       ent.meleeTickAccumMs -= SAW_TICK_MS;
+      // Keep gentle forward pressure so the chainsaw stays locked onto its target.
+      if (ent.facing * ent.vx < 160) {
+        ent.vx += ent.facing * 45;
+      }
       const tickDmg = (ent.stats.sawDps * (SAW_TICK_MS / 1000) + ent.stats.meleeDamage * 0.14) * dmgScale;
       const tempSet = new Set<string>();
       const reachLeft = ent.facing === 1 ? ent.x - 6 : ent.x - secRange;
@@ -2811,18 +3178,21 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
         if (!target.alive || !isHostileTeam(ent.team, target.team)) continue;
         const tRect = getCenteredRect(target.x, target.y, target.width, target.height);
         if (hitbox.left < tRect.right && hitbox.right > tRect.left && hitbox.top < tRect.bottom && hitbox.bottom > tRect.top) {
+          if (target.flags.shielding) {
+            drainShieldTimer(ctx, target, 110, 'SAW!');
+          }
           const hitRes = applyDamageToEntity(ctx, target, tickDmg, ent, {
             knockX: ent.facing * sawKnock,
             knockY: -25,
-            armorBypass: 0.1,
+            armorBypass: 0.25,
           });
           // Shred synergy tier 2: 8% melee lifesteal.
           if (hitRes.dealt > 0 && getSynergyTier(ent, 'shred') >= 2 && ent.alive && ent.hp < ent.maxHp) {
             ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(hitRes.dealt * 0.08)));
           }
-          // Chainsaw Lv.3: lifesteal up to 6 HP per tick (capped per cast to stay balanced).
-          if (secM1 && hitRes.dealt > 0 && ent.sawVampHealedThisCast < 18 && ent.hp < ent.maxHp) {
-            const heal = Math.min(6, Math.max(1, Math.round(hitRes.dealt * 0.14)), 18 - ent.sawVampHealedThisCast);
+          // Chainsaw Lv.3: lifesteal up to 9 HP per tick (capped at 26 per cast).
+          if (secM1 && hitRes.dealt > 0 && ent.sawVampHealedThisCast < 26 && ent.hp < ent.maxHp) {
+            const heal = Math.min(9, Math.max(1, Math.round(hitRes.dealt * 0.22)), 26 - ent.sawVampHealedThisCast);
             ent.hp = Math.min(ent.maxHp, ent.hp + heal);
             ent.sawVampHealedThisCast += heal;
             ctx.events.emitVfx('spark', ent.x, ent.y + ent.height * 0.35, {
@@ -2849,10 +3219,10 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
             ent,
             clamp(ent.x + ent.facing * 48, bRect.left, bRect.right),
             ent.y + ent.height * 0.45,
-            0.12,
+            0.25,
           );
-          if (secM1 && bossHit.dealt > 0 && ent.sawVampHealedThisCast < 18 && ent.hp < ent.maxHp) {
-            const heal = Math.min(6, Math.max(1, Math.round(bossHit.dealt * 0.14)), 18 - ent.sawVampHealedThisCast);
+          if (secM1 && bossHit.dealt > 0 && ent.sawVampHealedThisCast < 26 && ent.hp < ent.maxHp) {
+            const heal = Math.min(9, Math.max(1, Math.round(bossHit.dealt * 0.22)), 26 - ent.sawVampHealedThisCast);
             ent.hp = Math.min(ent.maxHp, ent.hp + heal);
             ent.sawVampHealedThisCast += heal;
           }
@@ -2870,9 +3240,9 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
     executeSingleMeleeArc(ctx, ent, secRange, ent.stats.meleeDamage * dmgScale, {
       knockX: ent.facing * ent.stats.knockback,
       knockY: -180,
-      stunMs: 360,
+      stunMs: ctx.mode === 'pvp' ? 220 : 360,
       flip: false,
-      armorBypass: secM2 ? 0.75 : 0.5,
+      armorBypass: secM2 ? 0.55 : 0.38,
       shieldDrainMs: secM2 ? 1400 : 700,
       drillBlast: secM2,
     });
@@ -2901,7 +3271,7 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
           const drillRes = applyDamageToEntity(ctx, target, drillTickDmg, ent, {
             knockX: ent.facing * 70,
             knockY: -35,
-            armorBypass: secM2 ? 0.75 : 0.45,
+            armorBypass: secM2 ? 0.55 : 0.38,
           });
           if (drillRes.dealt > 0 && getSynergyTier(ent, 'shred') >= 2 && ent.alive && ent.hp < ent.maxHp) {
             ent.hp = Math.min(ent.maxHp, ent.hp + Math.max(1, Math.round(drillRes.dealt * 0.08)));
@@ -2923,7 +3293,7 @@ export function stepActiveMelee(ctx: CombatContext, ent: RuntimeEntity, dtMs: nu
             ent,
             clamp(ent.x + ent.facing * 52, bRect.left, bRect.right),
             ent.y + ent.height * 0.45,
-            secM2 ? 0.75 : 0.45,
+            secM2 ? 0.55 : 0.38,
           );
         }
       }
@@ -3092,7 +3462,7 @@ function tryFlamerDetonate(
     return;
   }
   if ((source.flamerDetonateCooldowns.get(targetId) ?? 0) > 0) return;
-  source.flamerDetonateCooldowns.set(targetId, 600);
+  source.flamerDetonateCooldowns.set(targetId, 450);
   const radius = 90;
   ctx.events.emitVfx('explosion', x, y, {
     radius,
@@ -3111,7 +3481,10 @@ function tryFlamerDetonate(
     if (!target.alive || !isHostileTeam(sourceTeam, target.team)) continue;
     const d = Math.hypot(target.x - x, target.y + target.height * 0.5 - y);
     if (d <= radius + Math.max(target.width, target.height) * 0.35) {
-      applyDamageToEntity(ctx, target, 34, source, {
+      if (target.flags.shielding) {
+        drainShieldTimer(ctx, target, 160, 'MELT!');
+      }
+      applyDamageToEntity(ctx, target, 44, source, {
         armorBypass: 0.35,
         knockY: -120,
       });
@@ -3120,7 +3493,7 @@ function tryFlamerDetonate(
   if (ctx.boss && ctx.boss.alive && isHostileTeam(sourceTeam, 'boss')) {
     const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
     if (circleIntersectsRect(x, y, radius, bRect)) {
-      applyDamageToBoss(ctx, ctx.boss, 34, source, x, y, 0.35);
+      applyDamageToBoss(ctx, ctx.boss, 44, source, x, y, 0.35);
     }
   }
 }
@@ -3256,6 +3629,12 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
   }
 
   if (ent.dodgeCooldownMs > 0) ent.dodgeCooldownMs = Math.max(0, ent.dodgeCooldownMs - dtMs);
+  if (ent.dodgeCounterTimerMs > 0) ent.dodgeCounterTimerMs = Math.max(0, ent.dodgeCounterTimerMs - dtMs);
+  if (ent.viperStrikeCooldownMs > 0) ent.viperStrikeCooldownMs = Math.max(0, ent.viperStrikeCooldownMs - dtMs);
+  if (ent.omniDriftCooldownMs > 0) ent.omniDriftCooldownMs = Math.max(0, ent.omniDriftCooldownMs - dtMs);
+  if (ent.chainProcCooldownMs > 0) ent.chainProcCooldownMs = Math.max(0, ent.chainProcCooldownMs - dtMs);
+  if (ent.critHealCooldownMs > 0) ent.critHealCooldownMs = Math.max(0, ent.critHealCooldownMs - dtMs);
+  if (ent.comboGainCooldownMs > 0) ent.comboGainCooldownMs = Math.max(0, ent.comboGainCooldownMs - dtMs);
   if (ent.sawSlamCooldownMs > 0) ent.sawSlamCooldownMs = Math.max(0, ent.sawSlamCooldownMs - dtMs);
   if (ent.postMeleeBuffTimerMs > 0) {
     ent.postMeleeBuffTimerMs = Math.max(0, ent.postMeleeBuffTimerMs - dtMs);
@@ -3308,6 +3687,7 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
     if (ent.comboTimerMs <= 0) {
       ent.comboCount = 0;
       ent.comboTimerMs = 0;
+      ent.comboDmgAccum = 0;
     }
   }
 
@@ -3321,7 +3701,7 @@ export function stepEntityTimers(ctx: CombatContext, ent: RuntimeEntity, dtMs: n
         ? (ctx.entities.find((e) => e.id === ent.burnSourceId) ?? null)
         : null;
       applyDamageToEntity(ctx, ent, dmg, burnSource, {
-        armorBypass: 0.4,
+        armorBypass: 0.5,
         ignoreInvuln: false,
         isBurn: true,
         sourceTeam: ent.burnSourceTeam ?? undefined,
@@ -3429,6 +3809,7 @@ function spawnSubmunitions(
         knockback: 80,
         pullForce: 0,
         isSubmunition: true,
+        volleyId: proj.volleyId,
         igniteOnBlast: proj.igniteOnBlast,
         blastBurnDps: proj.blastBurnDps,
       });
@@ -3459,7 +3840,7 @@ function spawnSubmunitions(
         vy: baseVy,
         radius: 6.5,
         angle: Math.atan2(baseVy, vx),
-        damage: proj.damage * 0.68,
+        damage: proj.damage * 0.56,
         blastRadius: 86,
         color: '#ff7034',
         ageMs: 0,
@@ -3472,6 +3853,7 @@ function spawnSubmunitions(
         knockback: 130,
         pullForce: 0,
         isSubmunition: true,
+        volleyId: proj.volleyId,
         concussionStunMs: proj.concussionStunMs,
       });
     }
@@ -3517,7 +3899,7 @@ function triggerBlast(
     if (dist <= radius + Math.max(target.width, target.height) * 0.35) {
       const falloff = clamp(
         1 - (dist / (radius + 45)) * 0.55,
-        proj.kind === 'mortar' ? 0.58 : 0.38,
+        proj.kind === 'mortar' ? 0.64 : 0.38,
         1,
       );
       const dir = target.x >= x ? 1 : -1;
@@ -3531,6 +3913,8 @@ function triggerBlast(
               ? -220 * falloff
               : -120 * falloff,
         stunMs: proj.concussionStunMs,
+        volleyId: proj.volleyId,
+        pelletScale: proj.pelletScale,
       });
       if (proj.cryoSlowMs && proj.cryoSlowMs > 0 && !target.flags.shielding) {
         target.cryoSlowTimerMs = Math.max(target.cryoSlowTimerMs, proj.cryoSlowMs);
@@ -3570,7 +3954,7 @@ function triggerBlast(
   if (ctx.boss && ctx.boss.alive && isHostileTeam(proj.team, 'boss') && !proj.hitIds.has(ctx.boss.id)) {
     const bRect = getCenteredRect(ctx.boss.x, ctx.boss.y, ctx.boss.width, ctx.boss.height);
     if (circleIntersectsRect(x, y, radius, bRect)) {
-      applyDamageToBoss(ctx, ctx.boss, proj.damage * 0.9, source, x, y, proj.armorBypass);
+      applyDamageToBoss(ctx, ctx.boss, proj.damage * 0.9, source, x, y, proj.armorBypass, false, proj.volleyId);
       if (proj.igniteOnBlast) {
         ctx.boss.burnTimerMs = Math.max(ctx.boss.burnTimerMs, 2200);
         ctx.boss.burnDpsActive = Math.max(ctx.boss.burnDpsActive, proj.blastBurnDps ?? 18);
@@ -4047,7 +4431,7 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             hasPartMilestone(puller.blueprint, 'secondary', 2);
           applyDamageToEntity(ctx, target, proj.damage, puller, {
             armorBypass: proj.armorBypass,
-            stunMs: hookM1 ? 620 : 280,
+            stunMs: hookM1 ? (ctx.mode === 'pvp' ? 420 : 620) : 280,
           });
           if (puller && puller.alive && !target.flags.shielding) {
             const dx = puller.x - target.x;
@@ -4077,13 +4461,23 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
         const dir = proj.vx >= 0 ? 1 : -1;
         const closeShotgunBonus =
           proj.kind === 'pellet' && proj.empShieldBreak && proj.ageMs <= 250;
+        const closePelletAp =
+          proj.kind === 'pellet' &&
+          proj.originX !== undefined &&
+          proj.originY !== undefined &&
+          Math.hypot(hitX - proj.originX, hitY - proj.originY) <= 200;
+        const effectiveArmorBypass = closePelletAp
+          ? Math.max(proj.armorBypass, 0.18)
+          : proj.armorBypass;
         const directDmgMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
         const pelletFalloff = getPelletFalloff(proj, hitX, hitY);
         applyDamageToEntity(ctx, target, proj.damage * directDmgMult * pelletFalloff, source, {
-          armorBypass: proj.armorBypass,
+          armorBypass: effectiveArmorBypass,
           knockX: dir * proj.knockback * (closeShotgunBonus ? 1.45 : 1),
           knockY: proj.kind === 'mortar' ? -220 : proj.kind === 'shell' ? -110 : -45,
           stunMs: proj.concussionStunMs,
+          volleyId: proj.volleyId,
+          pelletScale: proj.pelletScale,
         });
 
         // Cryo orb / cryo chip slow application.
@@ -4114,9 +4508,16 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           target.burnSourceTeam = proj.team;
         }
 
-        // Railgun Lv.3 chain lightning jumps to another hostile target within 220px.
-        if (proj.chainLightningDamage && proj.chainLightningDamage > 0) {
-          triggerChainLightning(ctx, source, proj.team, hitX, hitY, target.id, proj.chainLightningDamage);
+        // Railgun Lv.3 innate rail arc (no ICD) + chip_chain_volt / volt synergy arc (450ms ICD).
+        const railArcDmg = proj.chainLightningDamage ?? 0;
+        let chipArcDmg = proj.chipChainLightningDamage ?? 0;
+        if (chipArcDmg > 0 && source && source.chainProcCooldownMs > 0) {
+          chipArcDmg = 0;
+        } else if (chipArcDmg > 0 && source) {
+          source.chainProcCooldownMs = 450;
+        }
+        if (railArcDmg + chipArcDmg > 0) {
+          triggerChainLightning(ctx, source, proj.team, hitX, hitY, target.id, railArcDmg + chipArcDmg);
         }
 
         if (proj.kind === 'plasma') {
@@ -4231,7 +4632,15 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
           proj.hitIds.add(ctx.boss.id);
           const bossDirectMult = proj.kind === 'shell' && !proj.isSubmunition ? 1.18 : 1;
           const pelletFalloff = getPelletFalloff(proj, hitX, hitY);
-          applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult * pelletFalloff, source, hitX, hitY, proj.armorBypass);
+          const bossClosePelletAp =
+            proj.kind === 'pellet' &&
+            proj.originX !== undefined &&
+            proj.originY !== undefined &&
+            Math.hypot(hitX - proj.originX, hitY - proj.originY) <= 200;
+          const bossArmorBypass = bossClosePelletAp
+            ? Math.max(proj.armorBypass, 0.18)
+            : proj.armorBypass;
+          applyDamageToBoss(ctx, ctx.boss, proj.damage * bossDirectMult * pelletFalloff, source, hitX, hitY, bossArmorBypass, false, proj.volleyId);
           if ((proj.cryoSlowMs && proj.cryoSlowMs > 0) || proj.kind === 'cryo_orb') {
             ctx.boss.cryoSlowTimerMs = Math.max(ctx.boss.cryoSlowTimerMs ?? 0, proj.cryoSlowMs ?? CRYO_SLOW_DURATION_MS);
           }
@@ -4246,8 +4655,15 @@ export function stepProjectiles(ctx: CombatContext, dtSec: number): boolean {
             ctx.boss.burnSourceId = proj.ownerId;
             ctx.boss.burnSourceTeam = proj.team;
           }
-          if (proj.chainLightningDamage && proj.chainLightningDamage > 0) {
-            triggerChainLightning(ctx, source, proj.team, hitX, hitY, ctx.boss.id, proj.chainLightningDamage);
+          const railArcDmg = proj.chainLightningDamage ?? 0;
+          let chipArcDmg = proj.chipChainLightningDamage ?? 0;
+          if (chipArcDmg > 0 && source && source.chainProcCooldownMs > 0) {
+            chipArcDmg = 0;
+          } else if (chipArcDmg > 0 && source) {
+            source.chainProcCooldownMs = 450;
+          }
+          if (railArcDmg + chipArcDmg > 0) {
+            triggerChainLightning(ctx, source, proj.team, hitX, hitY, ctx.boss.id, railArcDmg + chipArcDmg);
           }
           if (proj.kind === 'plasma') {
             ctx.events.emitVfx('lightning', hitX, hitY, {
@@ -4396,11 +4812,11 @@ export function triggerHardLandingShock(
 
   ent.sawSlamCooldownMs = 1500;
   ent.omniSlamCooldownMs = 1500;
-  const radius = isOmniSlam ? 175 : isQuadSlam ? 145 : 130;
-  const dmg = isOmniSlam ? 28 : isQuadSlam ? 22 : 24;
+  const radius = isOmniSlam ? 175 : isQuadSlam ? 165 : 165;
+  const dmg = isOmniSlam ? 34 : isQuadSlam ? 32 : 28;
   const bypass = isQuadSlam ? 0.25 : 0.35;
-  const knockY = isOmniSlam ? -360 : isQuadSlam ? -340 : -220;
-  const stunMs = isOmniSlam ? 340 : isQuadSlam ? 280 : 0;
+  const knockY = isOmniSlam ? -360 : isQuadSlam ? -340 : -300;
+  const stunMs = isOmniSlam ? 340 : isQuadSlam ? 280 : 180;
   const color = isOmniSlam ? '#66f0ff' : isQuadSlam ? '#ffe066' : '#ffd452';
   const groundY = ent.y + ent.height;
 

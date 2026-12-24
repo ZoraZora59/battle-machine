@@ -222,7 +222,7 @@ export const TACTICAL_CHIPS: readonly TacticalChipDef[] = [
     nameEn: 'Salvo Matrix',
     rarity: 'epic',
     tag: '史诗',
-    chip: '主炮额外齐射+1发',
+    chip: '齐射扩容+45%',
     color: '#ffd952',
     icon: 'crosshair',
     stackable: false,

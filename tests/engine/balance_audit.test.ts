@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHASSIS_CATALOG,
   HULL_CATALOG,
   PRESET_BLUEPRINTS,
   PRIMARY_CATALOG,
   PVE_STAGES,
+  SECONDARY_CATALOG,
   cloneBlueprint,
   computeCombatStats,
   createNeutralInput,
   getDamageMitigationFactor,
+  normalizeCombatStats,
   type PickupKind,
   type PrimaryWeaponId,
   type VehicleBlueprint,
@@ -15,6 +18,7 @@ import {
 } from '@shared/index';
 import { FIXED_DT_MS, createGameSession } from '@engine/gameLoop';
 import { createRuntimeBoss, stepBoss } from '@engine/enemies';
+import { tryJump } from '@engine/physics';
 import { getComboScrapMult, rollSmartPickupKind } from '@engine/pveMode';
 import {
   EventQueue,
@@ -28,12 +32,18 @@ import {
 } from '@engine/runtime';
 import {
   addOverdriveGauge,
+  applyChipImmediateEffect,
   applyDamageToBoss,
   applyDamageToEntity,
   getEffectiveAmmoRegenMs,
   softCapOffenseMult,
   stepAmmoRegen,
+  stepCryoAndOverdrive,
+  stepEntityTimers,
   stepProjectiles,
+  tryActivateOverdrive,
+  tryFirePrimary,
+  tryTriggerSecondary,
 } from '@engine/weapons';
 
 function makeBp(
@@ -868,5 +878,584 @@ describe('Battle Machine 1.1 balance audit guardrails', () => {
     if (scrapAtW12 > 0) {
       expect(scrapAtW12).toBeLessThan(1000);
     }
+  });
+});
+
+function averageRanks(values: readonly number[]): number[] {
+  const indexed = values.map((v, idx) => ({ v, idx })).sort((a, b) => a.v - b.v);
+  const ranks = new Array<number>(values.length).fill(0);
+  let i = 0;
+  while (i < indexed.length) {
+    let j = i;
+    while (j + 1 < indexed.length && Math.abs(indexed[j + 1]!.v - indexed[i]!.v) < 1e-9) {
+      j += 1;
+    }
+    const avgRank = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) {
+      ranks[indexed[k]!.idx] = avgRank;
+    }
+    i = j + 1;
+  }
+  return ranks;
+}
+
+function spearmanRho(xs: readonly number[], ys: readonly number[]): number {
+  const rx = averageRanks(xs);
+  const ry = averageRanks(ys);
+  const mx = rx.reduce((s, v) => s + v, 0) / rx.length;
+  const my = ry.reduce((s, v) => s + v, 0) / ry.length;
+  let num = 0;
+  let dx2 = 0;
+  let dy2 = 0;
+  for (let i = 0; i < rx.length; i++) {
+    const a = rx[i]! - mx;
+    const b = ry[i]! - my;
+    num += a * b;
+    dx2 += a * a;
+    dy2 += b * b;
+  }
+  return dx2 > 1e-12 && dy2 > 1e-12 ? num / Math.sqrt(dx2 * dy2) : 0;
+}
+
+describe('Battle Machine 1.2 balance audit guardrails', () => {
+  it('keeps garage normalizeCombatStats firepower honest across all 7 primary weapons (shotgun Lv.0 >= 30, Spearman rho >= 0.75)', () => {
+    for (const lv of [0, 6] as const) {
+      const firepowers: number[] = [];
+      const compositeDpsList: number[] = [];
+      let shotgunFp = 0;
+
+      for (const part of PRIMARY_CATALOG) {
+        const bp = makeBp(part.id, {
+          hullId: 'hull_dome',
+          chassisId: 'chassis_quad_leg',
+          secondaryId: 'secondary_flipper',
+          pilotId: 'pilot_knox',
+          upgrades: { hull: 0, chassis: 0, primary: lv, secondary: 0 },
+        });
+        const stats = computeCombatStats(bp);
+        const norm = normalizeCombatStats(stats);
+        const ent = createRuntimeEntity({
+          id: `hon_${part.id}_${lv}`,
+          team: 'player',
+          isPlayer: true,
+          blueprint: bp,
+          x: 200,
+          groundY: 604,
+          facing: 1,
+          reserveAmmo: 0,
+          maxShieldCharges: 3,
+        });
+        ent.ammo = 0;
+        ent.ammoRegenDelayMs = 0;
+        ent.ammoRegenTimerMs = 0;
+        const pvpRegenMs = getEffectiveAmmoRegenMs(ent, 'pvp');
+        const pveRegenMs = getEffectiveAmmoRegenMs(ent, 'pve');
+        stepAmmoRegen(ent, pvpRegenMs + 1, 'pvp');
+        const refillStep = Math.max(1, ent.ammo);
+
+        const perShot = stats.primaryDamage * stats.burstCount;
+        const burstDps = perShot * stats.fireRate;
+        const pvpSust = (perShot * refillStep) / (pvpRegenMs / 1000);
+        const pveSust = (perShot * refillStep) / (pveRegenMs / 1000);
+        const compositeDps = 0.4 * burstDps + 0.35 * pvpSust + 0.25 * pveSust;
+
+        firepowers.push(norm.firepower);
+        compositeDpsList.push(compositeDps);
+        if (part.id === 'primary_shotgun') {
+          shotgunFp = norm.firepower;
+        }
+      }
+
+      if (lv === 0) {
+        expect(shotgunFp, 'primary_shotgun Lv.0 firepower').toBeGreaterThanOrEqual(30);
+      }
+      const rho = spearmanRho(firepowers, compositeDpsList);
+      expect(rho, `Lv.${lv} Spearman rho`).toBeGreaterThanOrEqual(0.75);
+    }
+  });
+
+  it('enforces PVP slot guardrails for 6 hulls, 6 chassis, and 7 secondaries (turret cap 1, EMP stun <= 550ms, viper PVP jump phase/execute)', () => {
+    // Catalog completeness & valid combat stat envelopes for all 6 hulls, 6 chassis, and 7 secondaries.
+    expect(HULL_CATALOG).toHaveLength(6);
+    expect(CHASSIS_CATALOG).toHaveLength(6);
+    expect(SECONDARY_CATALOG).toHaveLength(7);
+    for (const hull of HULL_CATALOG) {
+      for (const chassis of CHASSIS_CATALOG) {
+        const st = computeCombatStats(
+          makeBp('primary_howitzer', {
+            hullId: hull.id,
+            chassisId: chassis.id,
+            secondaryId: 'secondary_drill',
+            upgrades: { hull: 6, chassis: 6, primary: 0, secondary: 0 },
+          }),
+        );
+        expect(st.jumpPower, `${hull.id}+${chassis.id} jumpPower`).toBeGreaterThanOrEqual(590);
+        expect(st.hp).toBeGreaterThan(200);
+      }
+    }
+
+    // 1. PVP secondary_turret strictly caps at 1 active turret even at Lv.6.
+    const engineer = createRuntimeEntity({
+      id: 'eng',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', {
+        hullId: 'hull_dome',
+        chassisId: 'chassis_quad_leg',
+        secondaryId: 'secondary_turret',
+        upgrades: { hull: 1, chassis: 0, primary: 3, secondary: 6 },
+      }),
+      x: 240,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const pvpTurretCtx = makeCtx('pvp', [engineer]);
+    expect(
+      tryTriggerSecondary(pvpTurretCtx.ctx, engineer, {
+        ...createNeutralInput(),
+        fireSecondary: true,
+        aimAngle: 0,
+      }),
+    ).toBe(true);
+    expect(pvpTurretCtx.deployables).toHaveLength(1);
+    engineer.meleeCooldownMs = 0;
+    engineer.flags.meleeActive = false;
+    expect(
+      tryTriggerSecondary(pvpTurretCtx.ctx, engineer, {
+        ...createNeutralInput(),
+        fireSecondary: true,
+        aimAngle: 0,
+      }),
+    ).toBe(true);
+    expect(pvpTurretCtx.deployables).toHaveLength(1);
+
+    // 2. PVP secondary_emp Lv.6 stun stays <= 550ms.
+    const empUser = createRuntimeEntity({
+      id: 'emp_u',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', {
+        hullId: 'hull_dome',
+        chassisId: 'chassis_quad_leg',
+        secondaryId: 'secondary_emp',
+        upgrades: { hull: 1, chassis: 0, primary: 3, secondary: 6 },
+      }),
+      x: 300,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const empVictim = createRuntimeEntity({
+      id: 'emp_v',
+      team: 'p2',
+      isPlayer: false,
+      blueprint: makeBp('primary_howitzer', {
+        hullId: 'hull_scout',
+        chassisId: 'chassis_quad_leg',
+        secondaryId: 'secondary_flipper',
+      }),
+      x: 410,
+      groundY: 604,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const pvpEmpCtx = makeCtx('pvp', [empUser, empVictim]);
+    expect(
+      tryTriggerSecondary(pvpEmpCtx.ctx, empUser, {
+        ...createNeutralInput(),
+        fireSecondary: true,
+        aimAngle: 0,
+      }),
+    ).toBe(true);
+    expect(empVictim.flags.stunnedTimerMs).toBeGreaterThan(0);
+    expect(empVictim.flags.stunnedTimerMs).toBeLessThanOrEqual(550);
+
+    // 3. hull_viper in PVP (no Dash, maxShieldCharges > 0) triggers viper_phase & viper_execute via jump.
+    const viper = createRuntimeEntity({
+      id: 'vp_pvp',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_howitzer', {
+        hullId: 'hull_viper',
+        chassisId: 'chassis_quad_leg',
+        secondaryId: 'secondary_flipper',
+        upgrades: { hull: 6, chassis: 0, primary: 3, secondary: 1 },
+      }),
+      x: 240,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const target = createRuntimeEntity({
+      id: 'vp_tgt',
+      team: 'p2',
+      isPlayer: false,
+      blueprint: makeBp('primary_howitzer', { hullId: 'hull_bastion' }),
+      x: 420,
+      groundY: 604,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 3,
+    });
+    const pvpViperCtx = makeCtx('pvp', [viper, target]);
+    viper.viperFirstStrikeReady = false;
+    viper.viperStrikeCooldownMs = 0;
+    viper.dodgeCooldownMs = 0;
+    viper.flags.invulnTimerMs = 0;
+
+    const baseHit = applyDamageToEntity(pvpViperCtx.ctx, target, 40, viper);
+    expect(tryJump(viper, true, false, true, [], pvpViperCtx.events, FIXED_DT_MS / 1000)).toBe(true);
+    expect(viper.flags.invulnTimerMs).toBeGreaterThanOrEqual(150);
+    expect(viper.viperFirstStrikeReady).toBe(true);
+    const execHit = applyDamageToEntity(pvpViperCtx.ctx, target, 40, viper);
+    expect(viper.viperFirstStrikeReady).toBe(false);
+    expect(execHit.dealt).toBeGreaterThan(baseHit.dealt);
+  });
+
+  it('normalizes multi-pellet combo (+1 per 5-pellet shotgun volley) and overdrive charge (<= 25% diff for equal total damage)', () => {
+    // 1. Single 5-pellet Lv.0 shotgun volley hits close target and increments combo strictly by 1.
+    const shotgunner = createRuntimeEntity({
+      id: 'sg1',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_shotgun', { hullId: 'hull_scout', chassisId: 'chassis_twin_tread' }),
+      x: 200,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 12,
+      maxShieldCharges: 0,
+    });
+    const dummy = createRuntimeEntity({
+      id: 'dm1',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', { hullId: 'hull_bastion' }),
+      x: 295,
+      groundY: 604,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    dummy.maxHp = 2000;
+    dummy.hp = 2000;
+    const { ctx, projectiles } = makeCtx('pve', [shotgunner, dummy]);
+    expect(
+      tryFirePrimary(ctx, shotgunner, {
+        ...createNeutralInput(),
+        firePrimary: true,
+        aimAngle: 0,
+      }),
+    ).toBe(true);
+    expect(projectiles).toHaveLength(5);
+
+    const hpBefore = dummy.hp;
+    for (let t = 0; t < 20 && projectiles.length > 0; t++) {
+      stepProjectiles(ctx, FIXED_DT_MS / 1000);
+    }
+    expect(hpBefore - dummy.hp).toBeGreaterThanOrEqual(25);
+    expect(shotgunner.comboCount).toBe(1);
+
+    // 2. Equal total damage (5 pellets x 10 raw vs 1 shell x 50 raw) yields Overdrive charge within <= 25%.
+    const multiAttacker = createRuntimeEntity({
+      id: 'od_m',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_shotgun', { hullId: 'hull_scout' }),
+      x: 200,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 10,
+      maxShieldCharges: 0,
+    });
+    const singleAttacker = createRuntimeEntity({
+      id: 'od_s',
+      team: 'player',
+      isPlayer: true,
+      blueprint: makeBp('primary_railgun', { hullId: 'hull_scout' }),
+      x: 200,
+      groundY: 604,
+      facing: 1,
+      reserveAmmo: 10,
+      maxShieldCharges: 0,
+    });
+    const targetM = createRuntimeEntity({
+      id: 'tm',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', { hullId: 'hull_scout' }),
+      x: 340,
+      groundY: 604,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    const targetS = createRuntimeEntity({
+      id: 'ts',
+      team: 'enemy',
+      isPlayer: false,
+      blueprint: makeBp('primary_twin_mg', { hullId: 'hull_scout' }),
+      x: 340,
+      groundY: 604,
+      facing: -1,
+      reserveAmmo: 0,
+      maxShieldCharges: 0,
+    });
+    targetM.armor = 0;
+    targetS.armor = 0;
+    targetM.maxHp = 2000;
+    targetM.hp = 2000;
+    targetS.maxHp = 2000;
+    targetS.hp = 2000;
+
+    const ctxM = makeCtx('pve', [multiAttacker, targetM]);
+    const ctxS = makeCtx('pve', [singleAttacker, targetS]);
+    multiAttacker.overdriveGauge = 0;
+    singleAttacker.overdriveGauge = 0;
+    for (let i = 0; i < 5; i++) {
+      applyDamageToEntity(ctxM.ctx, targetM, 10, multiAttacker, { volleyId: 999 });
+    }
+    applyDamageToEntity(ctxS.ctx, targetS, 50, singleAttacker, { volleyId: 1000 });
+    expect(multiAttacker.comboCount).toBe(1);
+    expect(singleAttacker.comboCount).toBe(1);
+    const diffRatio =
+      Math.abs(multiAttacker.overdriveGauge - singleAttacker.overdriveGauge) /
+      Math.max(1e-6, Math.max(multiAttacker.overdriveGauge, singleAttacker.overdriveGauge));
+    expect(diffRatio).toBeLessThanOrEqual(0.25);
+  });
+
+  it('keeps chip_twin_salvo and chip_chain_volt fair between single-shot and multi-pellet weapons (<= 1.60x)', () => {
+    const measureChip = (weaponId: PrimaryWeaponId, chipIds: string[]): { totalDmg: number; chainDmg: number } => {
+      const shooter = createRuntimeEntity({
+        id: `sh_${weaponId}`,
+        team: 'player',
+        isPlayer: true,
+        blueprint: makeBp(weaponId, {
+          hullId: 'hull_dome',
+          chassisId: 'chassis_quad_leg',
+          secondaryId: 'secondary_flipper',
+          pilotId: 'pilot_knox',
+        }),
+        x: 200,
+        groundY: 604,
+        facing: 1,
+        reserveAmmo: 999,
+        maxShieldCharges: 0,
+      });
+      shooter.activeSynergies = [];
+      for (const cid of chipIds) applyChipImmediateEffect(shooter, cid);
+
+      const dummyA = createRuntimeEntity({
+        id: 'da',
+        team: 'enemy',
+        isPlayer: false,
+        blueprint: makeBp('primary_twin_mg', { hullId: 'hull_scout' }),
+        x: 340,
+        groundY: 604,
+        facing: -1,
+        reserveAmmo: 0,
+        maxShieldCharges: 0,
+      });
+      dummyA.maxHp = 50000;
+      dummyA.hp = 50000;
+      dummyA.armor = 10;
+
+      const dummyB = createRuntimeEntity({
+        id: 'db',
+        team: 'enemy',
+        isPlayer: false,
+        blueprint: makeBp('primary_twin_mg', { hullId: 'hull_scout' }),
+        x: 420,
+        groundY: 604,
+        facing: -1,
+        reserveAmmo: 0,
+        maxShieldCharges: 0,
+      });
+      dummyB.y = 460;
+      dummyB.maxHp = 50000;
+      dummyB.hp = 50000;
+      dummyB.armor = 10;
+
+      const { ctx } = makeCtx('pve', [shooter, dummyA, dummyB], null, 37);
+      for (let t = 0; t < 300; t++) {
+        shooter.x = 200;
+        shooter.vx = 0;
+        shooter.vy = 0;
+        shooter.reserveAmmo = 999;
+        dummyA.x = 340;
+        dummyA.vx = 0;
+        dummyA.vy = 0;
+        dummyB.x = 420;
+        dummyB.y = 460;
+        dummyB.vx = 0;
+        dummyB.vy = 0;
+
+        stepEntityTimers(ctx, shooter, FIXED_DT_MS);
+        stepEntityTimers(ctx, dummyA, FIXED_DT_MS);
+        stepEntityTimers(ctx, dummyB, FIXED_DT_MS);
+
+        const aimY = dummyA.y + dummyA.height * 0.45;
+        tryFirePrimary(ctx, shooter, {
+          ...createNeutralInput(),
+          aimX: dummyA.x,
+          aimY,
+          aimAngle: Math.atan2(aimY - (shooter.y + shooter.height * 0.42), dummyA.x - shooter.x),
+          firePrimary: true,
+        });
+        stepProjectiles(ctx, FIXED_DT_MS / 1000);
+        if ((t & 63) === 63) ctx.events.drain();
+      }
+      ctx.events.drain();
+      const dmgA = 50000 - dummyA.hp;
+      const dmgB = 50000 - dummyB.hp;
+      return { totalDmg: dmgA + dmgB, chainDmg: dmgB };
+    };
+
+    const singles: PrimaryWeaponId[] = ['primary_railgun', 'primary_howitzer'];
+    const multis: PrimaryWeaponId[] = ['primary_shotgun', 'primary_twin_mg'];
+
+    for (const chipId of ['chip_twin_salvo', 'chip_chain_volt'] as const) {
+      const calcGainPct = (w: PrimaryWeaponId) => {
+        const base = measureChip(w, []);
+        const modded = measureChip(w, [chipId]);
+        if (chipId === 'chip_chain_volt') {
+          expect(modded.chainDmg, `${w} chainDmg`).toBeGreaterThan(0);
+        }
+        return ((modded.totalDmg - base.totalDmg) / Math.max(1, base.totalDmg)) * 100;
+      };
+      const singleAvg = (calcGainPct(singles[0]!) + calcGainPct(singles[1]!)) / 2;
+      const multiAvg = (calcGainPct(multis[0]!) + calcGainPct(multis[1]!)) / 2;
+      const ratio = Math.max(singleAvg, multiAvg) / Math.max(1e-6, Math.min(singleAvg, multiAvg));
+      expect(singleAvg, `${chipId} singleAvg`).toBeGreaterThan(15);
+      expect(multiAvg, `${chipId} multiAvg`).toBeGreaterThan(15);
+      expect(ratio, `${chipId} fairness ratio`).toBeLessThanOrEqual(1.6);
+    }
+  });
+
+  it('activates distinct Overdrive combat mechanics for all 5 pilots (Knox, Rin, Vance, Maya, Nova)', () => {
+    const makePilotEnt = (pilotId: VehicleBlueprint['pilotId'], x = 220) => {
+      const ent = createRuntimeEntity({
+        id: `p_${pilotId}`,
+        team: 'player',
+        isPlayer: true,
+        blueprint: makeBp('primary_howitzer', {
+          hullId: 'hull_dome',
+          chassisId: 'chassis_quad_leg',
+          secondaryId: 'secondary_flipper',
+          pilotId,
+        }),
+        x,
+        groundY: 604,
+        facing: 1,
+        reserveAmmo: 20,
+        maxShieldCharges: 0,
+      });
+      ent.activeSynergies = [];
+      ent.overdriveGauge = 100;
+      return ent;
+    };
+
+    const makeFoe = (id: string, x = 350) => {
+      const foe = createRuntimeEntity({
+        id,
+        team: 'enemy',
+        isPlayer: false,
+        blueprint: makeBp('primary_twin_mg', { hullId: 'hull_bastion' }),
+        x,
+        groundY: 604,
+        facing: -1,
+        reserveAmmo: 0,
+        maxShieldCharges: 0,
+      });
+      foe.maxHp = 2000;
+      foe.hp = 2000;
+      return foe;
+    };
+
+    const odInput = { ...createNeutralInput(), overdrive: true };
+
+    // 1. Knox (iron_aegis): +damage boost, heavy damage reduction, and periodic proximity shockwave.
+    const knox = makePilotEnt('pilot_knox', 220);
+    const knoxFoe = makeFoe('kf', 340);
+    const kCtx = makeCtx('pve', [knox, knoxFoe]);
+    const kBaseDealt = applyDamageToEntity(kCtx.ctx, knoxFoe, 40, knox).dealt;
+    const kBaseTaken = applyDamageToEntity(kCtx.ctx, knox, 50, knoxFoe).dealt;
+    expect(tryActivateOverdrive(kCtx.ctx, knox, odInput)).toBe(true);
+    const kOdDealt = applyDamageToEntity(kCtx.ctx, knoxFoe, 40, knox).dealt;
+    const kOdTaken = applyDamageToEntity(kCtx.ctx, knox, 50, knoxFoe).dealt;
+    expect(kOdDealt).toBeGreaterThan(kBaseDealt);
+    expect(kOdTaken).toBeLessThan(kBaseTaken * 0.5);
+    knoxFoe.x = 320;
+    const foeHpBeforeWave = knoxFoe.hp;
+    for (let i = 0; i < 80; i++) {
+      stepCryoAndOverdrive(kCtx.ctx, knox, FIXED_DT_MS);
+    }
+    expect(knoxFoe.hp).toBeLessThan(foeHpBeforeWave);
+
+    // 2. Rin (phantom_blade): damage reduction, lifesteal on hit, and faster fire rate.
+    const rin = makePilotEnt('pilot_rin', 220);
+    const rinFoe = makeFoe('rf', 420);
+    const rCtx = makeCtx('pve', [rin, rinFoe]);
+    const rBaseTaken = applyDamageToEntity(rCtx.ctx, rin, 50, rinFoe).dealt;
+    tryFirePrimary(rCtx.ctx, rin, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    const rBaseFireCd = rin.fireCooldownMs;
+    rin.fireCooldownMs = 0;
+    rin.hp = Math.floor(rin.maxHp * 0.5);
+    expect(tryActivateOverdrive(rCtx.ctx, rin, odInput)).toBe(true);
+    const rOdTaken = applyDamageToEntity(rCtx.ctx, rin, 50, rinFoe).dealt;
+    expect(rOdTaken).toBeLessThan(rBaseTaken * 0.8);
+    const rHpBeforeLifesteal = rin.hp;
+    applyDamageToEntity(rCtx.ctx, rinFoe, 80, rin);
+    expect(rin.hp).toBeGreaterThan(rHpBeforeLifesteal);
+    tryFirePrimary(rCtx.ctx, rin, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(rin.fireCooldownMs).toBeLessThan(rBaseFireCd);
+
+    // 3. Vance (cryo_nova): instant HP heal, cryo chill + damage amplification, and faster fire rate.
+    const vance = makePilotEnt('pilot_vance', 220);
+    const vanceFoe = makeFoe('vf', 360);
+    const vCtx = makeCtx('pve', [vance, vanceFoe]);
+    tryFirePrimary(vCtx.ctx, vance, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    const vBaseFireCd = vance.fireCooldownMs;
+    vance.fireCooldownMs = 0;
+    const vBaseDealt = applyDamageToEntity(vCtx.ctx, vanceFoe, 40, vance).dealt;
+    vance.hp = Math.floor(vance.maxHp * 0.5);
+    const vHpBeforeOd = vance.hp;
+    expect(tryActivateOverdrive(vCtx.ctx, vance, odInput)).toBe(true);
+    expect(vance.hp).toBeGreaterThan(vHpBeforeOd);
+    expect(vanceFoe.cryoSlowTimerMs).toBeGreaterThan(0);
+    const vOdDealt = applyDamageToEntity(vCtx.ctx, vanceFoe, 40, vance).dealt;
+    expect(vOdDealt).toBeGreaterThan(vBaseDealt);
+    tryFirePrimary(vCtx.ctx, vance, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(vance.fireCooldownMs).toBeLessThan(vBaseFireCd);
+
+    // 4. Maya (rapid_barrage): faster fire rate & ammo preservation during overdrive.
+    const maya = makePilotEnt('pilot_maya', 220);
+    const mCtx = makeCtx('pve', [maya]);
+    tryFirePrimary(mCtx.ctx, maya, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    const mBaseFireCd = maya.fireCooldownMs;
+    maya.fireCooldownMs = 0;
+    expect(tryActivateOverdrive(mCtx.ctx, maya, odInput)).toBe(true);
+    const ammoAfterOd = maya.ammo;
+    tryFirePrimary(mCtx.ctx, maya, { ...createNeutralInput(), firePrimary: true, aimAngle: 0 });
+    expect(maya.fireCooldownMs).toBeLessThan(mBaseFireCd);
+    expect(maya.ammo).toBe(ammoAfterOd);
+
+    // 5. Nova (orbital_barrage): spawns periodic orbital beam strikes & grants overdrive damage reduction.
+    const nova = makePilotEnt('pilot_nova', 220);
+    const novaFoe = makeFoe('nf', 440);
+    const nCtx = makeCtx('pve', [nova, novaFoe]);
+    const nBaseTaken = applyDamageToEntity(nCtx.ctx, nova, 50, novaFoe).dealt;
+    expect(tryActivateOverdrive(nCtx.ctx, nova, odInput)).toBe(true);
+    const nOdTaken = applyDamageToEntity(nCtx.ctx, nova, 50, novaFoe).dealt;
+    expect(nOdTaken).toBeLessThan(nBaseTaken);
+    const nFoeHpBefore = novaFoe.hp;
+    for (let i = 0; i < 65; i++) {
+      stepCryoAndOverdrive(nCtx.ctx, nova, FIXED_DT_MS);
+    }
+    expect(novaFoe.hp).toBeLessThan(nFoeHpBefore);
   });
 });

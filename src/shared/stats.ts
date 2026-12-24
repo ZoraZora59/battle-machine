@@ -121,7 +121,15 @@ export function computeCombatStats(
     clamp(primary.profile.damage + upg.primaryDamage, 8, hasUpgrades ? 180 : 120),
   );
   const fireRate = round1(
-    clamp(primary.profile.fireRate + upg.fireRate, 0.4, hasUpgrades ? 14 : 12),
+    clamp(
+      primary.profile.fireRate +
+        (hull.statMods.fireRate ?? 0) +
+        (chassis.statMods.fireRate ?? 0) +
+        (pilot.statMods.fireRate ?? 0) +
+        upg.fireRate,
+      0.4,
+      hasUpgrades ? 14 : 12,
+    ),
   );
   const projectileSpeed = round1(
     clamp(primary.profile.projectileSpeed + upg.projectileSpeed, 300, hasUpgrades ? 1900 : 1600),
@@ -235,14 +243,15 @@ export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
   const effectiveToughness = stats.hp * 0.72 + stats.armor * 4.8;
   const effectiveMobility = stats.moveSpeed * 0.8 + stats.jumpPower * 0.25 + stats.airJumps * 45;
   const regenRate = 1000 / Math.max(240, stats.ammoRegenMs);
-  const effectiveBurstDps = stats.primaryDamage * stats.burstCount * stats.fireRate;
-  const sustainedDps = stats.primaryDamage * stats.burstCount * regenRate;
+  const perShotDamage = stats.primaryDamage * stats.burstCount;
+  const effectiveBurstDps = perShotDamage * stats.fireRate;
+  const sustainedDps = perShotDamage * regenRate;
   const effectiveFirepower =
-    effectiveBurstDps * 0.35 +
-    sustainedDps * 0.65 +
-    stats.primaryDamage * 1.15 +
-    stats.blastRadius * 0.55 +
-    stats.magSize * 1.8;
+    effectiveBurstDps * 0.52 +
+    sustainedDps * 0.48 +
+    perShotDamage * 0.12 +
+    stats.blastRadius * 0.16 +
+    stats.magSize * 1.3;
   const effectiveFireRate =
     stats.fireRate * Math.max(1, stats.burstCount * 0.65) +
     regenRate * 4.5 +
@@ -259,7 +268,7 @@ export function normalizeCombatStats(stats: CombatStats): NormalizedStats {
   return {
     armor: norm(effectiveToughness, 160, 620),
     mobility: norm(effectiveMobility, 285, 620),
-    firepower: norm(effectiveFirepower, 60, 320),
+    firepower: norm(effectiveFirepower, 15, 228),
     fireRate: norm(effectiveFireRate, 3.5, 25.0),
     melee: norm(effectiveMeleePower, 25, 310),
     weight: norm(stats.weight, 45, 105),

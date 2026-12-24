@@ -1,4 +1,6 @@
 import {
+  PVE_RULES,
+  PVP_RULES,
   getChassisById,
   getHullById,
   getPilotOverdrive,
@@ -156,6 +158,26 @@ export function applyHorizontalMovement(
     hasPartMilestone(ent.blueprint, 'chassis', 1) &&
     effectiveDir !== 0 &&
     ent.vx * effectiveDir < 0;
+
+  if (omniDrift && ent.omniDriftCooldownMs <= 0) {
+    ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 140);
+    ent.omniDriftCooldownMs = 1800;
+  }
+
+  // Viper Lv.6 PVP compatibility (no Dash): mid-air direction reversal loads first-strike execute.
+  if (
+    !ent.flags.grounded &&
+    ent.maxShieldCharges > 0 &&
+    ent.blueprint.hullId === 'hull_viper' &&
+    hasPartMilestone(ent.blueprint, 'hull', 2) &&
+    effectiveDir !== 0 &&
+    ent.vx * effectiveDir < -20 &&
+    ent.viperStrikeCooldownMs <= 0
+  ) {
+    ent.viperFirstStrikeReady = true;
+    ent.viperStrikeCooldownMs = 5500;
+    ent.postMeleeBuffTimerMs = Math.max(ent.postMeleeBuffTimerMs, 2000);
+  }
 
   if (effectiveDir !== 0 && !ent.flags.flipped && ent.flags.stunnedTimerMs <= 0) {
     const accel = (ent.flags.grounded ? GROUND_ACCEL : AIR_ACCEL) * grip * (omniDrift ? 2.4 : 1);
@@ -413,14 +435,16 @@ export function tryJump(
     ent.airJumpsLeft = ent.stats.airJumps;
     events.emitAudio('jump', { volume: 0.42, pitch: 0.96 + Math.min(0.2, ent.stats.airJumps * 0.1) });
     events.emitVfx('smoke', ent.x, ent.y + ent.height, { radius: 16, intensity: 0.5 });
-    // Scout Lv.3: brief evasion invulnerability on jump takeoff.
+    // Scout Lv.3: brief evasion invulnerability, +1 mag ammo & counter damage buff on jump takeoff.
     if (
       ent.blueprint.hullId === 'hull_scout' &&
       hasPartMilestone(ent.blueprint, 'hull', 1) &&
       ent.dodgeCooldownMs <= 0
     ) {
-      ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 180);
-      ent.dodgeCooldownMs = 2400;
+      ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 190);
+      ent.dodgeCooldownMs = 2100;
+      ent.ammo = Math.min(ent.maxAmmo, ent.ammo + 1);
+      ent.dodgeCounterTimerMs = 1400;
       events.emitVfx('boost', ent.x, ent.y + ent.height * 0.6, {
         radius: 34,
         color: '#ffe066',
@@ -428,6 +452,25 @@ export function tryJump(
         intensity: 0.85,
         durationMs: 220,
       });
+    }
+    // Viper PVP compatibility (no Dash): jump triggers phase afterimage (Lv.3) & loads execute (Lv.6).
+    if (ent.maxShieldCharges > 0 && ent.blueprint.hullId === 'hull_viper') {
+      if (hasPartMilestone(ent.blueprint, 'hull', 1) && ent.dodgeCooldownMs <= 0) {
+        ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 160);
+        ent.dodgeCooldownMs = 2200;
+        events.emitVfx('afterimage', ent.x, ent.y + ent.height * 0.5, {
+          dx: -ent.facing * 32,
+          radius: Math.max(ent.width, ent.height) * 0.58,
+          color: '#c57aff',
+          intensity: 0.95,
+          durationMs: 240,
+        });
+      }
+      if (hasPartMilestone(ent.blueprint, 'hull', 2) && ent.viperStrikeCooldownMs <= 0) {
+        ent.viperFirstStrikeReady = true;
+        ent.viperStrikeCooldownMs = 5500;
+        ent.postMeleeBuffTimerMs = Math.max(ent.postMeleeBuffTimerMs, 2000);
+      }
     }
     jumped = true;
   } else if (jumpPressed && ent.airJumpsLeft > 0) {
@@ -442,13 +485,22 @@ export function tryJump(
       intensity: 0.45,
       durationMs: 220,
     });
-    // Hover Jet Lv.6: air jump grants a horizontal thruster burst!
+    // Hover Jet Lv.6: air jump grants a horizontal thruster burst, brief evade & +12% reload progress!
     if (
       ent.blueprint.chassisId === 'chassis_hover_jet' &&
       hasPartMilestone(ent.blueprint, 'chassis', 2)
     ) {
       const dashDir = Math.abs(ent.vx) > 20 ? Math.sign(ent.vx) : ent.facing;
       ent.vx = dashDir * Math.max(Math.abs(ent.vx) + 140, ent.stats.moveSpeed * 1.32);
+      ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 90);
+      if (ent.ammo < ent.maxAmmo) {
+        const regenMult =
+          ent.maxShieldCharges > 0
+            ? PVP_RULES.ammoRegenMultiplier
+            : PVE_RULES.ammoRegenMultiplier;
+        ent.ammoRegenTimerMs +=
+          Math.max(120, Math.round(ent.stats.ammoRegenMs * regenMult)) * 0.12;
+      }
       events.emitVfx('boost', ent.x, ent.y + ent.height * 0.65, {
         radius: 40,
         color: '#5ee3ff',
@@ -463,8 +515,10 @@ export function tryJump(
       hasPartMilestone(ent.blueprint, 'hull', 1) &&
       ent.dodgeCooldownMs <= 0
     ) {
-      ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 180);
-      ent.dodgeCooldownMs = 2400;
+      ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 190);
+      ent.dodgeCooldownMs = 2100;
+      ent.ammo = Math.min(ent.maxAmmo, ent.ammo + 1);
+      ent.dodgeCounterTimerMs = 1400;
       events.emitVfx('boost', ent.x, ent.y + ent.height * 0.6, {
         radius: 34,
         color: '#ffe066',
@@ -472,6 +526,25 @@ export function tryJump(
         intensity: 0.85,
         durationMs: 220,
       });
+    }
+    // Viper PVP compatibility on air jump.
+    if (ent.maxShieldCharges > 0 && ent.blueprint.hullId === 'hull_viper') {
+      if (hasPartMilestone(ent.blueprint, 'hull', 1) && ent.dodgeCooldownMs <= 0) {
+        ent.flags.invulnTimerMs = Math.max(ent.flags.invulnTimerMs, 160);
+        ent.dodgeCooldownMs = 2200;
+        events.emitVfx('afterimage', ent.x, ent.y + ent.height * 0.5, {
+          dx: -ent.facing * 32,
+          radius: Math.max(ent.width, ent.height) * 0.58,
+          color: '#c57aff',
+          intensity: 0.95,
+          durationMs: 240,
+        });
+      }
+      if (hasPartMilestone(ent.blueprint, 'hull', 2) && ent.viperStrikeCooldownMs <= 0) {
+        ent.viperFirstStrikeReady = true;
+        ent.viperStrikeCooldownMs = 5500;
+        ent.postMeleeBuffTimerMs = Math.max(ent.postMeleeBuffTimerMs, 2000);
+      }
     }
     jumped = true;
   }
@@ -524,14 +597,19 @@ export function applyKnockback(
     getPilotOverdrive(target.blueprint.pilotId).effectKey === 'iron_aegis';
   const heavyTier2 = getSynergyTier(target, 'heavy') >= 2;
   const dashSuperArmor = target.dashTimerMs > 0;
+  const sawPushArmor =
+    target.flags.meleeActive &&
+    target.blueprint.secondaryId === 'secondary_chainsaw';
 
   let resist = 1;
   if (drillSuperArmor || ironAegisActive) resist *= 0.22;
-  else if (titanFortress) resist *= 0.45;
+  else if (titanFortress) resist *= 0.65;
   else if (treadAnchor) resist *= 0.55;
+  if (sawPushArmor) resist *= 0.55;
   if (heavyTier2) resist *= 0.6;
 
-  const antiFlip = drillSuperArmor || ironAegisActive || titanFortress || dashSuperArmor;
+  const antiFlip =
+    drillSuperArmor || ironAegisActive || titanFortress || dashSuperArmor;
 
   const massScale = clamp(70 / Math.max(35, target.stats.weight), 0.58, 1.38) * resist;
   target.vx += kx * massScale;
@@ -542,9 +620,13 @@ export function applyKnockback(
     }
   }
   if (!drillSuperArmor && !ironAegisActive && stunMs > 0) {
+    let stunScale = 1;
+    if (titanFortress) stunScale *= 0.8;
+    else if (treadAnchor) stunScale *= 0.6;
+    if (sawPushArmor) stunScale *= 0.55;
     target.flags.stunnedTimerMs = Math.max(
       target.flags.stunnedTimerMs,
-      treadAnchor || titanFortress ? Math.round(stunMs * 0.6) : stunMs,
+      Math.round(stunMs * stunScale),
     );
   }
   if (!antiFlip && flip) {

@@ -34,8 +34,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_howitzer: {
     partId: 'primary_howitzer',
     slot: 'primary',
-    perLevelChip: '伤+4.4 速+0.08 装填-30',
-    perLevel: { primaryDamage: 4.4, fireRate: 0.08, blastRadius: 3, ammoRegenMs: -30 },
+    perLevelChip: '伤+4.1 速+0.08 装填-30',
+    perLevel: { primaryDamage: 4.1, fireRate: 0.08, blastRadius: 3, ammoRegenMs: -30 },
     atLevels: {
       2: { magSize: 1 },
       4: { magSize: 1 },
@@ -57,8 +57,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_twin_mg: {
     partId: 'primary_twin_mg',
     slot: 'primary',
-    perLevelChip: '伤+0.65 速+0.22 弹+2',
-    perLevel: { primaryDamage: 0.65, fireRate: 0.22, magSize: 2, spreadDeg: -0.2 },
+    perLevelChip: '伤+0.80 速+0.16 装填-30',
+    perLevel: { primaryDamage: 0.80, fireRate: 0.16, magSize: 2, spreadDeg: -0.25, ammoRegenMs: -30 },
     atLevels: {
       3: { burstCount: 1 },
     },
@@ -78,8 +78,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_railgun: {
     partId: 'primary_railgun',
     slot: 'primary',
-    perLevelChip: '伤+6.5 速+0.025 装填-65',
-    perLevel: { primaryDamage: 6.5, fireRate: 0.025, ammoRegenMs: -65, projectileSpeed: 40 },
+    perLevelChip: '伤+6.6 速+0.025 装填-65',
+    perLevel: { primaryDamage: 6.6, fireRate: 0.025, ammoRegenMs: -65, projectileSpeed: 40 },
     atLevels: {
       3: { magSize: 1 },
       6: { magSize: 1 },
@@ -100,8 +100,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_mortar: {
     partId: 'primary_mortar',
     slot: 'primary',
-    perLevelChip: '伤+8.5 爆+6 装填-55',
-    perLevel: { primaryDamage: 8.5, blastRadius: 6, ammoRegenMs: -55 },
+    perLevelChip: '伤+6.3 爆+6 装填-44',
+    perLevel: { primaryDamage: 6.3, blastRadius: 6, ammoRegenMs: -44 },
     atLevels: {
       3: { magSize: 1 },
       6: { magSize: 1 },
@@ -122,8 +122,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_plasma: {
     partId: 'primary_plasma',
     slot: 'primary',
-    perLevelChip: '伤+3.4 速+0.14 装填-38',
-    perLevel: { primaryDamage: 3.4, fireRate: 0.14, blastRadius: 3.5, magSize: 1, ammoRegenMs: -38 },
+    perLevelChip: '伤+4.0 速+0.14 装填-38',
+    perLevel: { primaryDamage: 4.0, fireRate: 0.14, blastRadius: 3.5, magSize: 1, ammoRegenMs: -38 },
     milestone1: {
       level: 3,
       id: 'plasma_ricochet',
@@ -140,8 +140,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_shotgun: {
     partId: 'primary_shotgun',
     slot: 'primary',
-    perLevelChip: '伤+0.75 速+0.07 扩-0.35',
-    perLevel: { primaryDamage: 0.75, fireRate: 0.07, spreadDeg: -0.35 },
+    perLevelChip: '伤+0.75 速+0.08 扩-0.35',
+    perLevel: { primaryDamage: 0.75, fireRate: 0.08, spreadDeg: -0.35 },
     atLevels: {
       3: { burstCount: 1 },
       6: { burstCount: 1, magSize: 2 },
@@ -162,8 +162,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   primary_missile: {
     partId: 'primary_missile',
     slot: 'primary',
-    perLevelChip: '伤+1.1 爆+2.5 装填-25',
-    perLevel: { primaryDamage: 1.1, blastRadius: 2.5, ammoRegenMs: -25 },
+    perLevelChip: '伤+1.1 爆+2 装填-24',
+    perLevel: { primaryDamage: 1.1, blastRadius: 2, ammoRegenMs: -24 },
     atLevels: {
       3: { burstCount: 1 },
       6: { magSize: 2 },
@@ -186,8 +186,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_chainsaw: {
     partId: 'secondary_chainsaw',
     slot: 'secondary',
-    perLevelChip: '锯+12 伤+3 距+4 冷-18',
-    perLevel: { sawDps: 12, meleeDamage: 3, meleeRange: 4, meleeCooldownMs: -18 },
+    perLevelChip: '锯+9.5 伤+3.3 距+5 冷-22',
+    perLevel: { sawDps: 9.5, meleeDamage: 3.3, meleeRange: 5, meleeCooldownMs: -22 },
     milestone1: {
       level: 3,
       id: 'saw_vamp',
@@ -204,8 +204,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_flipper: {
     partId: 'secondary_flipper',
     slot: 'secondary',
-    perLevelChip: '伤+4.5 掀+22 击退+24',
-    perLevel: { meleeDamage: 4.5, flipForce: 22, knockback: 24, meleeCooldownMs: -35 },
+    perLevelChip: '伤+5.5 掀+22 击退+24',
+    perLevel: { meleeDamage: 5.5, flipForce: 22, knockback: 24, meleeCooldownMs: -34 },
     milestone1: {
       level: 3,
       id: 'flipper_quake',
@@ -222,8 +222,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_drill: {
     partId: 'secondary_drill',
     slot: 'secondary',
-    perLevelChip: '伤+5 锯+9 距+4 冷-30',
-    perLevel: { meleeDamage: 5, sawDps: 9, meleeRange: 4, meleeCooldownMs: -30 },
+    perLevelChip: '伤+3.4 锯+5.5 距+3 冷-20',
+    perLevel: { meleeDamage: 3.4, sawDps: 5.5, meleeRange: 3, meleeCooldownMs: -20 },
     milestone1: {
       level: 3,
       id: 'drill_armor',
@@ -240,8 +240,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_flamer: {
     partId: 'secondary_flamer',
     slot: 'secondary',
-    perLevelChip: '伤+2 灼+3.5 距+8 冷-35',
-    perLevel: { meleeDamage: 2, burnDps: 3.5, meleeRange: 8, meleeCooldownMs: -35 },
+    perLevelChip: '伤+2.3 灼+4 距+9 冷-30',
+    perLevel: { meleeDamage: 2.3, burnDps: 4.0, meleeRange: 9, meleeCooldownMs: -30 },
     milestone1: {
       level: 3,
       id: 'flamer_wide',
@@ -258,8 +258,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_hook: {
     partId: 'secondary_hook',
     slot: 'secondary',
-    perLevelChip: '伤+4 距+14 冷-45',
-    perLevel: { meleeDamage: 4, meleeRange: 14, meleeCooldownMs: -45 },
+    perLevelChip: '伤+3 距+12 冷-36',
+    perLevel: { meleeDamage: 3.0, meleeRange: 12, meleeCooldownMs: -36 },
     milestone1: {
       level: 3,
       id: 'hook_shock',
@@ -276,8 +276,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_emp: {
     partId: 'secondary_emp',
     slot: 'secondary',
-    perLevelChip: '伤+3.5 距+14 冷-40',
-    perLevel: { meleeDamage: 3.5, meleeRange: 14, knockback: 18, meleeCooldownMs: -40 },
+    perLevelChip: '伤+2.2 距+8 冷-30',
+    perLevel: { meleeDamage: 2.2, meleeRange: 8, knockback: 12, meleeCooldownMs: -30 },
     milestone1: {
       level: 3,
       id: 'emp_overclock',
@@ -294,8 +294,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   secondary_turret: {
     partId: 'secondary_turret',
     slot: 'secondary',
-    perLevelChip: '伤+2.5 距+12 冷-50',
-    perLevel: { meleeDamage: 2.5, meleeRange: 12, meleeCooldownMs: -50 },
+    perLevelChip: '伤+2.5 距+10 冷-50',
+    perLevel: { meleeDamage: 2.5, meleeRange: 10, meleeCooldownMs: -50 },
     milestone1: {
       level: 3,
       id: 'turret_twin',
@@ -314,8 +314,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_scout: {
     partId: 'hull_scout',
     slot: 'hull',
-    perLevelChip: 'HP+18 甲+1 速+6 跃+5',
-    perLevel: { hp: 18, armor: 1, moveSpeed: 6, jumpPower: 5 },
+    perLevelChip: 'HP+20 甲+1.5 速+6 装填-18',
+    perLevel: { hp: 20, armor: 1.5, moveSpeed: 6, jumpPower: 5, ammoRegenMs: -18 },
     milestone1: {
       level: 3,
       id: 'scout_evade',
@@ -368,11 +368,10 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_dome: {
     partId: 'hull_dome',
     slot: 'hull',
-    perLevelChip: 'HP+18 甲+2 装填-25',
-    perLevel: { hp: 18, armor: 2, ammoRegenMs: -25 },
+    perLevelChip: 'HP+20 甲+1.9 装填-20',
+    perLevel: { hp: 20, armor: 1.9, ammoRegenMs: -20 },
     atLevels: {
-      3: { magSize: 1 },
-      6: { magSize: 1 },
+      4: { magSize: 1 },
     },
     milestone1: {
       level: 3,
@@ -390,8 +389,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_titan: {
     partId: 'hull_titan',
     slot: 'hull',
-    perLevelChip: 'HP+20 甲+2 后坐-1',
-    perLevel: { hp: 20, armor: 2, recoil: -1 },
+    perLevelChip: 'HP+16 甲+1.4 后坐-1',
+    perLevel: { hp: 16, armor: 1.4, recoil: -1 },
     milestone1: {
       level: 3,
       id: 'titan_aegis',
@@ -408,8 +407,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   hull_viper: {
     partId: 'hull_viper',
     slot: 'hull',
-    perLevelChip: 'HP+16 甲+1 速+7 跃+5',
-    perLevel: { hp: 16, armor: 1, moveSpeed: 7, jumpPower: 5 },
+    perLevelChip: 'HP+16 甲+1.5 速+7 近+2',
+    perLevel: { hp: 16, armor: 1.5, moveSpeed: 7, jumpPower: 5, meleeDamage: 2 },
     milestone1: {
       level: 3,
       id: 'viper_phase',
@@ -428,8 +427,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_saw_wheel: {
     partId: 'chassis_saw_wheel',
     slot: 'chassis',
-    perLevelChip: '速+5 锯+5 近+1.5',
-    perLevel: { moveSpeed: 5, contactSawDps: 5, meleeDamage: 1.5 },
+    perLevelChip: 'HP+7 甲+1 速+5 锯+4.5 装填-8',
+    perLevel: { hp: 7, armor: 1.0, moveSpeed: 5, contactSawDps: 4.5, meleeDamage: 2, ammoRegenMs: -8 },
     milestone1: {
       level: 3,
       id: 'saw_wheel_shred',
@@ -446,8 +445,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_twin_tread: {
     partId: 'chassis_twin_tread',
     slot: 'chassis',
-    perLevelChip: 'HP+12 甲+2 速+4 后坐-1.5',
-    perLevel: { hp: 12, armor: 2, moveSpeed: 4, recoil: -1.5 },
+    perLevelChip: 'HP+8 甲+1.2 速+3.5 后坐-1.5',
+    perLevel: { hp: 8, armor: 1.2, moveSpeed: 3.5, recoil: -1.5 },
     milestone1: {
       level: 3,
       id: 'tread_siege',
@@ -464,8 +463,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_quad_leg: {
     partId: 'chassis_quad_leg',
     slot: 'chassis',
-    perLevelChip: '速+5 跃+10 击退+10',
-    perLevel: { moveSpeed: 5, jumpPower: 10, knockback: 10 },
+    perLevelChip: 'HP+7 甲+0.8 跃+10 击退+10',
+    perLevel: { hp: 7, armor: 0.8, moveSpeed: 5, jumpPower: 10, knockback: 10 },
     atLevels: {
       6: { airJumps: 1 },
     },
@@ -485,8 +484,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_hover_jet: {
     partId: 'chassis_hover_jet',
     slot: 'chassis',
-    perLevelChip: '速+7 跃+6 装填-18',
-    perLevel: { moveSpeed: 7, jumpPower: 6, ammoRegenMs: -18 },
+    perLevelChip: 'HP+4 速+6 跃+5 装填-14',
+    perLevel: { hp: 4, moveSpeed: 6, jumpPower: 5, ammoRegenMs: -14 },
     milestone1: {
       level: 3,
       id: 'hover_air_aim',
@@ -503,8 +502,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_mag_track: {
     partId: 'chassis_mag_track',
     slot: 'chassis',
-    perLevelChip: 'HP+14 甲+2 速+5 后坐-1.5',
-    perLevel: { hp: 14, armor: 2, moveSpeed: 5, recoil: -1.5 },
+    perLevelChip: 'HP+8 甲+1.2 速+4 后坐-1.5',
+    perLevel: { hp: 8, armor: 1.2, moveSpeed: 4, recoil: -1.5 },
     milestone1: {
       level: 3,
       id: 'mag_cryo_immune',
@@ -521,8 +520,8 @@ export const PART_UPGRADE_TRACKS: Readonly<Record<UpgradablePartId, PartUpgradeT
   chassis_omni_wheel: {
     partId: 'chassis_omni_wheel',
     slot: 'chassis',
-    perLevelChip: '速+8 跃+7 近+2',
-    perLevel: { moveSpeed: 8, jumpPower: 7, meleeDamage: 2, contactSawDps: 3 },
+    perLevelChip: 'HP+7 速+8 锯+4 冷-16',
+    perLevel: { hp: 7, moveSpeed: 8, jumpPower: 7, meleeDamage: 2.5, contactSawDps: 4, meleeCooldownMs: -16 },
     atLevels: {
       6: { airJumps: 1 },
     },
@@ -626,13 +625,13 @@ export function getBlueprintPartIdForSlot(
 }
 
 export const PRESET_PVP_UPGRADE_BUILDS: Readonly<Record<string, VehicleUpgradeLevels>> = {
-  preset_iron_reaper: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
-  preset_sand_viper: { hull: 1, chassis: 0, primary: 6, secondary: 3 },
-  preset_hazard_bull: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
-  preset_pyro_strider: { hull: 0, chassis: 4, primary: 3, secondary: 3 },
-  preset_storm_dome: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
-  preset_frost_breaker: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
-  preset_sky_hunter: { hull: 0, chassis: 3, primary: 4, secondary: 3 },
+  preset_iron_reaper: { hull: 1, chassis: 3, primary: 3, secondary: 3 },
+  preset_sand_viper: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+  preset_hazard_bull: { hull: 2, chassis: 2, primary: 3, secondary: 3 },
+  preset_pyro_strider: { hull: 3, chassis: 1, primary: 3, secondary: 3 },
+  preset_storm_dome: { hull: 1, chassis: 3, primary: 3, secondary: 3 },
+  preset_frost_breaker: { hull: 2, chassis: 1, primary: 4, secondary: 3 },
+  preset_sky_hunter: { hull: 2, chassis: 4, primary: 2, secondary: 2 },
 };
 
 export function getPresetDefaultPvpUpgrades(bp: VehicleBlueprint): VehicleUpgradeLevels {
