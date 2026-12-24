@@ -190,6 +190,28 @@ export function pickupBadgeMeta(kind: PickupKind): { label: string; color: strin
       return { label: 'ROF+', color: '#5ee3ff' };
     case 'scrap':
       return { label: 'SCRAP', color: '#f2a43b' };
+    case 'shield_charge':
+      return { label: 'SHIELD', color: '#5ee3ff' };
+    case 'giant_mech':
+      return { label: 'GIANT', color: '#ff8a3d' };
+    case 'shrink_ray':
+      return { label: 'MINI', color: '#b87cff' };
+    case 'spring_boots':
+      return { label: 'SPRING', color: '#7dff9b' };
+    case 'homing_flock':
+      return { label: 'ROCKET', color: '#ff5d73' };
+    case 'banana_trap':
+      return { label: 'BANANA', color: '#ffe14d' };
+    case 'disco_balls':
+      return { label: 'DISCO', color: '#ff66d9' };
+    case 'anvil_rain':
+      return { label: '100T', color: '#a8b8c8' };
+    case 'swap_blink':
+      return { label: 'SWAP', color: '#63f5ff' };
+    case 'party_drone':
+      return { label: 'DRONE', color: '#80f5b5' };
+    case 'jackpot_star':
+      return { label: 'STAR', color: '#ffd93d' };
   }
 }
 

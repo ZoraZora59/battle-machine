@@ -2352,7 +2352,20 @@ export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void
     ctx.beginPath();
     ctx.arc(x + w * 0.5, y + h * 0.5, 10.5, 0, Math.PI * 2);
     ctx.fill();
-    drawIndustrialIcon(ctx, c.dropHint, x + w * 0.5, y + h * 0.5, 7.5, iconColor);
+    drawIndustrialIcon(
+      ctx,
+      c.dropHint === 'repair' ||
+        c.dropHint === 'ammo' ||
+        c.dropHint === 'overcharge' ||
+        c.dropHint === 'rapid_fire' ||
+        c.dropHint === 'scrap'
+        ? c.dropHint
+        : 'mystery',
+      x + w * 0.5,
+      y + h * 0.5,
+      7.5,
+      iconColor,
+    );
   }
   ctx.restore();
 }
@@ -2398,7 +2411,20 @@ export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, tim
   ctx.lineWidth = 2.4;
   ctx.stroke();
 
-  drawIndustrialIcon(ctx, p.kind, p.x, by, r * 0.68, color);
+  drawIndustrialIcon(
+    ctx,
+    p.kind === 'repair' ||
+      p.kind === 'ammo' ||
+      p.kind === 'overcharge' ||
+      p.kind === 'rapid_fire' ||
+      p.kind === 'scrap'
+      ? p.kind
+      : 'mystery',
+    p.x,
+    by,
+    r * 0.68,
+    color,
+  );
   ctx.restore();
 }
 

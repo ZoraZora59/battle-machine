@@ -43,6 +43,23 @@ export const PVP_RULES: Readonly<PvpModeRules> = {
   secretDoorEnabled: false,
 };
 
+export const PVP_PARTY_RULES = {
+  ammoRegenMultiplier: 1.15,
+  hasReserveAmmo: false,
+  startingReserveMags: 0,
+  maxReserveMags: 0,
+  allowPickups: true,
+  allowCrates: true,
+  hasShield: true,
+  shieldCharges: 4,
+  shieldDurationMs: 1450,
+  shieldCooldownMs: 2800,
+  timeLimitSec: 90,
+  suddenDeathSec: 20,
+  suddenDeathDamageMult: 1.5,
+  secretDoorEnabled: false,
+} as const;
+
 export const PVE_STAGES: readonly PveStageDef[] = [
   {
     id: 'ruins',

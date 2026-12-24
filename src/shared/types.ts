@@ -66,6 +66,22 @@ export type BossId =
   | 'omega_titan';
 
 export type GameMode = 'pve' | 'pvp' | 'endless' | 'boss_rush' | 'tutorial' | 'test_range';
+export type PvpRuleMode = 'classic' | 'party';
+export type PartyEventId =
+  | 'airdrop_bonanza'
+  | 'moon_bounce'
+  | 'barrel_fiesta'
+  | 'turbo_mayhem'
+  | 'finale_frenzy';
+
+export interface PartyEventSnapshot {
+  id: PartyEventId;
+  name: string;
+  color: string;
+  icon: string;
+  remainingMs: number;
+  durationMs: number;
+}
 export type AiDifficulty = 'rookie' | 'easy' | 'normal' | 'hard' | 'nightmare';
 export type TeamSide = 'player' | 'enemy' | 'p2' | 'boss';
 
@@ -172,7 +188,10 @@ export type ProjectileKind =
   | 'cryo_orb'
   | 'turret_bullet'
   | 'emp_wave'
-  | 'orbital_beam';
+  | 'orbital_beam'
+  | 'party_rocket'
+  | 'disco_ball'
+  | 'party_anvil';
 
 export type MeleeBehaviorKind = 'saw' | 'flipper' | 'drill' | 'flamer' | 'hook' | 'emp' | 'turret';
 
@@ -540,7 +559,20 @@ export interface HazardDef {
   activeMs?: number;
 }
 
-export type PickupKind = 'repair' | 'ammo' | 'overcharge' | 'scrap' | 'rapid_fire';
+export type PvePickupKind = 'repair' | 'ammo' | 'overcharge' | 'scrap' | 'rapid_fire';
+export type PartyPickupKind =
+  | 'shield_charge'
+  | 'giant_mech'
+  | 'shrink_ray'
+  | 'spring_boots'
+  | 'homing_flock'
+  | 'banana_trap'
+  | 'disco_balls'
+  | 'anvil_rain'
+  | 'swap_blink'
+  | 'party_drone'
+  | 'jackpot_star';
+export type PickupKind = PvePickupKind | PartyPickupKind;
 
 export type EnemyArchetype =
   | 'scout_bot'
@@ -684,14 +716,14 @@ export interface PvpModeRules {
   hasReserveAmmo: false;
   startingReserveMags: 0;
   maxReserveMags: 0;
-  allowPickups: false;
-  allowCrates: false;
+  allowPickups: boolean;
+  allowCrates: boolean;
   hasShield: true;
-  shieldCharges: 3;
+  shieldCharges: number;
   shieldDurationMs: number;
   shieldCooldownMs: number;
   timeLimitSec: 90;
-  suddenDeathSec: 15;
+  suddenDeathSec: number;
   suddenDeathDamageMult: number;
   secretDoorEnabled: false;
 }
@@ -802,7 +834,7 @@ export interface DeployableSnapshot {
   id: string;
   ownerId: string;
   team: TeamSide;
-  kind: 'turret';
+  kind: 'turret' | 'banana_trap' | 'party_drone';
   x: number;
   y: number;
   width: number;
@@ -826,6 +858,7 @@ export interface GameConfig {
   aiDifficulty?: AiDifficulty;
   pveDifficulty?: AiDifficulty;
   pvpBestOf?: 1 | 3;
+  pvpRuleMode?: PvpRuleMode;
   skipCountdown?: boolean;
   sandboxMode?: boolean;
   seed?: number;
@@ -850,6 +883,12 @@ export interface EntityStatusFlags {
   meleeActive: boolean;
   overdriving?: boolean;
   chilled?: boolean;
+  partyBubbleTimerMs?: number;
+  giantTimerMs?: number;
+  shrunkTimerMs?: number;
+  springBootsTimerMs?: number;
+  jackpotTimerMs?: number;
+  swapTimerMs?: number;
 }
 
 export interface EntitySnapshot {
@@ -905,6 +944,9 @@ export interface EntitySnapshot {
   sniperTargetY?: number;
   activeSynergies?: ActiveSynergySnapshot[];
   turretOwnerId?: string;
+  sizeScale?: number;
+  swapTargetX?: number;
+  swapTargetY?: number;
   flags: EntityStatusFlags;
 }
 
@@ -995,6 +1037,9 @@ export interface CrateSnapshot {
   maxHp: number;
   hitFlash: number;
   dropHint?: PickupKind | 'mystery';
+  tier?: 'normal' | 'mystery' | 'golden';
+  parachute?: boolean;
+  swayPhase?: number;
 }
 
 export interface SecretDoorSnapshot {
@@ -1116,7 +1161,13 @@ export type AudioEventType =
   | 'draw'
   | 'ui_click'
   | 'ui_equip'
-  | 'ui_unlock';
+  | 'ui_unlock'
+  | 'party_drop'
+  | 'party_boing'
+  | 'party_slip'
+  | 'party_anvil'
+  | 'party_jackpot'
+  | 'party_swap';
 
 export interface AudioEvent {
   id: number;
@@ -1150,6 +1201,9 @@ export interface MatchStats {
   elitesKilled?: number;
   chipsPicked?: number;
   waveReached?: number;
+  p2PickupsCollected?: number;
+  p2CratesBroken?: number;
+  partyEventsTriggered?: number;
 }
 
 export interface ActiveModeRulesSnapshot {
@@ -1160,6 +1214,7 @@ export interface ActiveModeRulesSnapshot {
   shieldCharges: number;
   timeLimitSec: number;
   suddenDeathSec: number;
+  pvpRuleMode?: PvpRuleMode;
 }
 
 export type MatchEndReason =
@@ -1231,6 +1286,8 @@ export interface GameSnapshot {
   dailyMutators?: DailyMutatorId[];
   comboRank?: ComboRank;
   deployables?: DeployableSnapshot[];
+  partyEvent?: PartyEventSnapshot | null;
+  gravityScale?: number;
 }
 
 export interface PvpRecord {

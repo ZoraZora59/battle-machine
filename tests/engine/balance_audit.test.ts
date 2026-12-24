@@ -11,8 +11,8 @@ import {
   createNeutralInput,
   getDamageMitigationFactor,
   normalizeCombatStats,
-  type PickupKind,
   type PrimaryWeaponId,
+  type PvePickupKind,
   type VehicleBlueprint,
   type VehicleUpgradeLevels,
 } from '@shared/index';
@@ -507,7 +507,7 @@ describe('Battle Machine 1.1 balance audit guardrails', () => {
 
     // 3. High HP (>88%): NEVER drops repair; shifts weight to combat buffs/scrap/ammo.
     player.hp = Math.ceil(player.maxHp * 0.95);
-    const highHpCounts: Record<PickupKind, number> = {
+    const highHpCounts: Record<PvePickupKind, number> = {
       ammo: 0,
       repair: 0,
       overcharge: 0,

@@ -10,7 +10,7 @@ import {
   createEmptyPixelGrid,
 } from './partsCatalog';
 import { evaluatePlatforms } from './sceneGeometry';
-import { PVP_ARENAS, PVP_RULES, getPvpArena } from './stages';
+import { PVP_ARENAS, PVP_PARTY_RULES, PVP_RULES, getPvpArena } from './stages';
 import { sanitizeUpgradeLevels } from './upgrades';
 import {
   EMBLEM_PIXEL_COUNT,
@@ -18,6 +18,7 @@ import {
   type AudioEvent,
   type ChassisId,
   type ComboRank,
+  type CrateSnapshot,
   type DeployableSnapshot,
   type EmblemConfig,
   type EmblemIcon,
@@ -32,11 +33,15 @@ import {
   type MatchEndReason,
   type MatchStats,
   type PaintId,
+  type PartyEventSnapshot,
+  type PickupSnapshot,
   type PilotId,
   type PrimaryWeaponId,
   type ProjectileSnapshot,
   type PvpArenaId,
+  type PvpRuleMode,
   type SecondaryWeaponId,
+  type StagePropSnapshot,
   type TeamSide,
   type VehicleBlueprint,
   type VfxEvent,
@@ -69,6 +74,7 @@ export interface RoomStatePayload {
   seatPingMs?: Partial<Record<PlayerSeat, number>>;
   opponentLeft?: boolean;
   bestOf?: 1 | 3;
+  ruleMode?: PvpRuleMode;
 }
 
 export type WireRoomState = RoomStatePayload;
@@ -81,6 +87,8 @@ export interface MatchStartPayload {
   p1Blueprint: VehicleBlueprint;
   p2Blueprint: VehicleBlueprint;
   seed: number;
+  ruleMode?: PvpRuleMode;
+  bestOf?: 1 | 3;
 }
 
 export interface WireFramePayload {
@@ -106,13 +114,27 @@ export interface WireFramePayload {
   bestOf?: 1 | 3;
   deployables?: DeployableSnapshot[];
   comboRank?: ComboRank;
+  crates?: CrateSnapshot[];
+  pickups?: PickupSnapshot[];
+  props?: StagePropSnapshot[];
+  partyEvent?: PartyEventSnapshot | null;
+  pvpRuleMode?: PvpRuleMode;
+  gravityScale?: number;
 }
 
 export type ClientMessage =
-  | { type: 'create_room'; arenaId?: PvpArenaId; blueprint: VehicleBlueprint }
+  | {
+      type: 'create_room';
+      arenaId?: PvpArenaId;
+      blueprint: VehicleBlueprint;
+      ruleMode?: PvpRuleMode;
+      bestOf?: 1 | 3;
+    }
   | { type: 'join_room'; code: string; blueprint: VehicleBlueprint }
   | { type: 'update_blueprint'; blueprint: VehicleBlueprint }
   | { type: 'set_arena'; arenaId: PvpArenaId }
+  | { type: 'set_rule_mode'; ruleMode: PvpRuleMode }
+  | { type: 'set_best_of'; bestOf: 1 | 3 }
   | { type: 'set_ready'; ready: boolean }
   | { type: 'input'; seq: number; input: InputState }
   | { type: 'rematch' }
@@ -218,6 +240,17 @@ export function sanitizeArenaId(raw: unknown): PvpArenaId {
     return raw as PvpArenaId;
   }
   return 'iron_pit';
+}
+
+export function sanitizePvpRuleMode(raw: unknown, fallback: PvpRuleMode = 'classic'): PvpRuleMode {
+  if (raw === 'classic' || raw === 'party') {
+    return raw;
+  }
+  return fallback;
+}
+
+export function sanitizeBestOf(raw: unknown): 1 | 3 {
+  return raw === 3 ? 3 : 1;
 }
 
 export function sanitizeEmblem(raw: unknown, fallback: EmblemConfig): EmblemConfig {
@@ -394,6 +427,18 @@ export function toWireFrame(
       ? { deployables: snapshot.deployables.map((d) => ({ ...d })) }
       : {}),
     ...(snapshot.comboRank !== undefined ? { comboRank: snapshot.comboRank } : {}),
+    ...(snapshot.crates.length > 0 ? { crates: snapshot.crates.map((c) => ({ ...c })) } : {}),
+    ...(snapshot.pickups.length > 0 ? { pickups: snapshot.pickups.map((p) => ({ ...p })) } : {}),
+    ...(snapshot.props && snapshot.props.length > 0
+      ? { props: snapshot.props.map((p) => ({ ...p })) }
+      : {}),
+    ...(snapshot.partyEvent !== undefined
+      ? { partyEvent: snapshot.partyEvent ? { ...snapshot.partyEvent } : null }
+      : {}),
+    ...(snapshot.rules.pvpRuleMode !== undefined
+      ? { pvpRuleMode: snapshot.rules.pvpRuleMode }
+      : {}),
+    ...(snapshot.gravityScale !== undefined ? { gravityScale: snapshot.gravityScale } : {}),
   };
 }
 
@@ -402,8 +447,11 @@ export function buildSnapshotFromWire(
   p1Blueprint: VehicleBlueprint,
   p2Blueprint: VehicleBlueprint,
   frame: WireFramePayload,
+  ruleModeOverride?: PvpRuleMode,
 ): GameSnapshot {
   const arena = getPvpArena(arenaId);
+  const ruleMode: PvpRuleMode = ruleModeOverride ?? frame.pvpRuleMode ?? 'classic';
+  const modeRules = ruleMode === 'party' ? PVP_PARTY_RULES : PVP_RULES;
   const entities: EntitySnapshot[] = frame.entities.map((ent) => ({
     ...ent,
     blueprint: ent.team === 'p2' ? p2Blueprint : p1Blueprint,
@@ -446,8 +494,11 @@ export function buildSnapshotFromWire(
     entities,
     boss: null,
     projectiles: frame.projectiles,
-    pickups: [],
-    crates: [],
+    pickups: frame.pickups ? frame.pickups.map((p) => ({ ...p })) : [],
+    crates: frame.crates ? frame.crates.map((c) => ({ ...c })) : [],
+    props: frame.props ? frame.props.map((p) => ({ ...p })) : [],
+    partyEvent: frame.partyEvent ? { ...frame.partyEvent } : null,
+    ...(frame.gravityScale !== undefined ? { gravityScale: frame.gravityScale } : {}),
     secretDoor: null,
     vfxEvents: frame.vfxEvents,
     audioEvents: frame.audioEvents,
@@ -463,13 +514,14 @@ export function buildSnapshotFromWire(
       : {}),
     ...(frame.comboRank !== undefined ? { comboRank: frame.comboRank } : {}),
     rules: {
-      allowPickups: PVP_RULES.allowPickups,
-      allowCrates: PVP_RULES.allowCrates,
-      hasReserveAmmo: PVP_RULES.hasReserveAmmo,
-      hasShield: PVP_RULES.hasShield,
-      shieldCharges: PVP_RULES.shieldCharges,
-      timeLimitSec: PVP_RULES.timeLimitSec,
-      suddenDeathSec: PVP_RULES.suddenDeathSec,
+      allowPickups: modeRules.allowPickups,
+      allowCrates: modeRules.allowCrates,
+      hasReserveAmmo: modeRules.hasReserveAmmo,
+      hasShield: modeRules.hasShield,
+      shieldCharges: modeRules.shieldCharges,
+      timeLimitSec: modeRules.timeLimitSec,
+      suddenDeathSec: modeRules.suddenDeathSec,
+      pvpRuleMode: ruleMode,
     },
   };
 }
@@ -545,6 +597,9 @@ export function interpolateSnapshots(
     }
     if (ce.sniperLockProgress !== undefined) {
       next.sniperLockProgress = lerpOptional(pe.sniperLockProgress, ce.sniperLockProgress, t);
+    }
+    if (ce.sizeScale !== undefined) {
+      next.sizeScale = lerpOptional(pe.sizeScale, ce.sizeScale, t);
     }
     return next;
   });
@@ -637,14 +692,45 @@ export function interpolateSnapshots(
     ? curr.props.map((prop) => ({ ...prop }))
     : undefined;
 
+  let crates = curr.crates;
+  if (curr.crates.length > 0) {
+    const prevCrates = new Map(prev.crates.map((c) => [c.id, c]));
+    crates = curr.crates.map((cc) => {
+      const pc = prevCrates.get(cc.id);
+      if (!pc || Math.hypot(cc.x - pc.x, cc.y - pc.y) > 240) return { ...cc };
+      return {
+        ...cc,
+        x: lerp(pc.x, cc.x, t),
+        y: lerp(pc.y, cc.y, t),
+      };
+    });
+  }
+
+  let pickups = curr.pickups;
+  if (curr.pickups.length > 0) {
+    const prevPickups = new Map(prev.pickups.map((p) => [p.id, p]));
+    pickups = curr.pickups.map((cp) => {
+      const pp = prevPickups.get(cp.id);
+      if (!pp || Math.hypot(cp.x - pp.x, cp.y - pp.y) > 240) return { ...cp };
+      return {
+        ...cp,
+        x: lerp(pp.x, cp.x, t),
+        y: lerp(pp.y, cp.y, t),
+      };
+    });
+  }
+
   let deployables = curr.deployables;
   if (curr.deployables) {
     const prevDeploys = new Map((prev.deployables ?? []).map((d) => [d.id, d]));
     deployables = curr.deployables.map((cd) => {
       const pd = prevDeploys.get(cd.id);
       if (!pd) return { ...cd };
+      const sameSpot = Math.hypot(cd.x - pd.x, cd.y - pd.y) <= 240;
       return {
         ...cd,
+        x: sameSpot ? lerp(pd.x, cd.x, t) : cd.x,
+        y: sameSpot ? lerp(pd.y, cd.y, t) : cd.y,
         aimAngle: lerpAngle(pd.aimAngle, cd.aimAngle, t),
         lifeRatio: lerp(pd.lifeRatio, cd.lifeRatio, t),
       };
@@ -654,6 +740,8 @@ export function interpolateSnapshots(
   return {
     ...curr,
     platforms,
+    crates,
+    pickups,
     ...(jumpPads !== undefined ? { jumpPads } : {}),
     ...(props !== undefined ? { props } : {}),
     ...(deployables !== undefined ? { deployables } : {}),

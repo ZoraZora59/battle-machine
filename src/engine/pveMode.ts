@@ -29,6 +29,7 @@ import {
   type MatchStats,
   type PickupKind,
   type PlatformDef,
+  type PvePickupKind,
   type PveStageDef,
   type StagePropDef,
   type TeamSide,
@@ -358,7 +359,7 @@ export function getComboScrapMult(comboCountOrRank: number | ComboRank): number 
   return 1;
 }
 
-const PICKUP_WEIGHTS: ReadonlyArray<{ kind: PickupKind; weight: number }> = [
+const PICKUP_WEIGHTS: ReadonlyArray<{ kind: PvePickupKind; weight: number }> = [
   { kind: 'ammo', weight: 32 },
   { kind: 'repair', weight: 28 },
   { kind: 'overcharge', weight: 14 },
@@ -370,7 +371,7 @@ export function rollSmartPickupKind(
   player: RuntimeEntity,
   rng: () => number,
   allowRepair = true,
-): PickupKind {
+): PvePickupKind {
   const hpRatio = player.hp / Math.max(1, player.maxHp);
   const lowAmmo = player.ammo + player.reserveAmmo <= player.maxAmmo;
 
@@ -379,7 +380,7 @@ export function rollSmartPickupKind(
     return 'repair';
   }
 
-  let pool: Array<{ kind: PickupKind; weight: number }>;
+  let pool: Array<{ kind: PvePickupKind; weight: number }>;
   if (allowRepair && hpRatio < 0.35) {
     pool = [
       { kind: 'repair', weight: 62 },
@@ -410,7 +411,7 @@ export function rollSmartPickupKind(
 
   const total = pool.reduce((sum, item) => sum + item.weight, 0);
   let r = rng() * total;
-  let picked: PickupKind = pool[pool.length - 1]?.kind ?? 'ammo';
+  let picked: PvePickupKind = pool[pool.length - 1]?.kind ?? 'ammo';
   for (const item of pool) {
     r -= item.weight;
     if (r <= 0) {
