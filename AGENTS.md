@@ -6,19 +6,24 @@
 - 技术栈：Vite 6 + TypeScript 5 (`strict: true`) + HTML5 Canvas 2D（逻辑分辨率 `1280×720`）+ 原生现代 HTML/CSS + Web Audio API + Vitest。
 
 ## 目录结构与分工边界
-- `src/shared/` — **Phase 0 冻结契约层**（Phase 1 各模块禁止随意改动）：
-  - `types.ts` — 领域模型、快照、事件、存档类型与逻辑画布常量
+- `src/shared/` — 领域契约与共享数据层：
+  - `types.ts` — 领域模型、快照、事件、存档类型（`SAVE_VERSION = 2`）与逻辑画布常量
   - `contracts.ts` — `GameSessionLike`、`CanvasRendererLike`、`AudioControllerLike` 接口契约
-  - `partsCatalog.ts` — 车体×4、底盘×4、主武器×5、副装具×5、涂装×5、驾驶员×3、预置徽章×5、预置蓝图×5 及解锁判定
+  - `partsCatalog.ts` — 车体×6、底盘×6、主武器×7、副装具×7、涂装×8、驾驶员×5、预置徽章、预置蓝图×7 及解锁判定
+  - `upgrades.ts` — 26 件战斗部件 Lv.1–6 成长曲线与 Lv.3/Lv.6 机制里程碑、PVP 10 点 DIY 预算
+  - `synergies.ts` — 6 大套装羁绊定义与计算
+  - `chips.ts` — 18 张战地三选一芯片与 6 个每日挑战词条/确定性种子
+  - `progression.ts` — 7 阶军衔等级曲线、24 枚战勋成就与 15 种循环战术悬赏
   - `stats.ts` — 纯函数 `computeCombatStats`、车库归一化对比条 `normalizeCombatStats`
-  - `stages.ts` — PVE/PVP 规则常量、3 个 PVE 关卡（含随机暗门与多阶段 BOSS）、3 张 PVP 单屏大擂台
-  - `storage.ts` — 安全 `localStorage` 存档管理（无 `window` 时自动回退内存，便于 Vitest 单测）
+  - `stages.ts` — PVE/PVP 规则常量、5 个 PVE 关卡（含随机暗门与多阶段 BOSS）、5 张 PVP 镜像对称单屏大擂台
+  - `storage.ts` — 安全 `localStorage` 存档管理（v1→v2 无损迁移；无 `window` 时自动回退内存，便于 Vitest 单测）
   - `index.ts` — 统一导出入口
-- `src/engine/` — 游戏核心仿真与循环（`engine-dev` 负责）：物理、弹道、近战/掀翻/电锯/喷火/牵引、PVE 战区与暗门、多阶段 BOSS、PVP 护盾与骤死赛、AI。
-- `src/render/` — Canvas 2D 渲染与 Web Audio 音频（`render-dev` 负责）：战车分层装配、徽章渲染、爆炸/火花 VFX、视差废墟背景、程序化音效与 BGM。
-- `src/ui/` + `src/main.ts` + `index.html` — 外壳界面与路由（`ui-dev` 负责）：标题页、模式选择、改装车库、徽章工坊、选关/选场、战斗 HUD、结算页。
-- `public/assets/art/` — 关卡/擂台背景图（`bg-ruins.png`, `bg-foundry.png`, `bg-fortress.png`, `bg-arena.png` 等）。
-- `tests/` — Vitest 单元测试与契约回归。
+- `src/engine/` — 游戏核心仿真与循环：物理、冰面/气流/Dash/Overdrive、弹道、近战/掀翻/电锯/喷火/牵引/EMP/哨戒炮、PVE 战区与暗门、多阶段 BOSS、PVP 护盾与骤死赛、街机模式（`arcadeModes.ts`：无尽/首领车轮战/新兵演习/试驾靶场）、AI。
+- `src/render/` — Canvas 2D 渲染与 Web Audio 音频：战车分层装配、徽章渲染、爆炸/火花 VFX、视差背景与生态粒子、程序化 46 类音效与 13 首 BGM。
+- `src/ui/` + `src/main.ts` + `index.html` — 外壳界面与路由：标题页、新兵演习引导、街机中心、战勋档案、改装车库、徽章工坊、选关/选场、战斗 HUD、芯片三选一弹窗与结算页。
+- `server/` — Node.js + `ws` 权威 60Hz 联机房间服与 `/health` 健康检查。
+- `public/assets/art/` — 11 张 1280×720 原画（`title-bg.png` + 5 张 PVE 关卡 + 5 张 PVP 擂台）。
+- `tests/` — Vitest 单元测试与契约/联机集成测试。
 
 ## 极简 UI 铁律
 - `Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.`
@@ -37,3 +42,4 @@
 ```
 - 路径别名：`@shared/*`, `@engine/*`, `@render/*`, `@ui/*`。
 - 提交前必须保证 `typecheck` 与 `build` 零错误。
+- **发布部署 SOP**：每次推送代码至远端后，必须按本机全局 `AGENTS.md` 中的 `battle-machine` 部署 SOP 同步构建前后端产物并更新线上部署（`https://battle.zorazora.cn`），完成健康检查与资源验证后再汇报完成。
