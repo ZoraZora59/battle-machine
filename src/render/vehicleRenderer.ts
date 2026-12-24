@@ -74,6 +74,11 @@ export interface VehicleDrawState {
   grounded?: boolean;
   groundDist?: number;
   victory?: boolean;
+  partyBubble?: boolean;
+  giant?: boolean;
+  shrunk?: boolean;
+  springBoots?: boolean;
+  jackpot?: boolean;
   vx?: number;
   vy?: number;
   timeSec: number;
@@ -2409,6 +2414,56 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
   ctx.translate(state.cx, state.bottomY);
   ctx.scale(scale, scale);
 
+  // Giant power aura behind hull (warm pulsing golden comic outline)
+  if (state.giant) {
+    const gPulse = 0.86 + Math.sin(state.timeSec * 14) * 0.14;
+    ctx.save();
+    const gGrad = ctx.createRadialGradient(0, -44, 14, 0, -44, 78 * gPulse);
+    gGrad.addColorStop(0, 'rgba(255, 224, 96, 0.36)');
+    gGrad.addColorStop(0.65, 'rgba(255, 166, 36, 0.22)');
+    gGrad.addColorStop(1, 'rgba(255, 166, 36, 0)');
+    ctx.fillStyle = gGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, -44, 76 * gPulse, 62 * gPulse, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.ellipse(0, -44, 64 * gPulse, 52 * gPulse, 0, Math.PI * 0.96, Math.PI * 2.04);
+    ctx.stroke();
+    ctx.strokeStyle = '#ffd845';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Jackpot rotating rainbow superstar energy halo rings behind vehicle
+  if (state.jackpot) {
+    const rainbow = ['#ff4eb8', '#ffe047', '#58f7ff', '#7dff86', '#ff8c38', '#c870ff'];
+    ctx.save();
+    ctx.translate(0, -44);
+    for (let ring = 0; ring < 2; ring++) {
+      ctx.save();
+      ctx.rotate(state.timeSec * (ring === 0 ? 2.4 : -3.1));
+      const rx = ring === 0 ? 74 : 58;
+      const ry = ring === 0 ? 60 : 48;
+      const segs = rainbow.length;
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = a0 + (Math.PI * 2) / segs - 0.14;
+        ctx.strokeStyle = rainbow[i]!;
+        ctx.lineWidth = ring === 0 ? 4.4 : 2.8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, a0, a1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   // Overcharge golden aura behind vehicle (never upside-down!)
   if (state.overcharge) {
     ctx.save();
@@ -2625,6 +2680,135 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, state: VehicleDrawSta
     ctx.restore();
   }
 
+  // Gleaming golden zigzag spring coils flashing underneath chassis
+  if (state.springBoots) {
+    const bounce = Math.sin(state.timeSec * 18) * 2.5;
+    ctx.save();
+    for (const sx of [-24, 24]) {
+      const topY = -20 + bounce * 0.4;
+      const botY = 4;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 6.2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx - 8, topY);
+      ctx.lineTo(sx + 8, topY + (botY - topY) * 0.25);
+      ctx.lineTo(sx - 8, topY + (botY - topY) * 0.5);
+      ctx.lineTo(sx + 8, topY + (botY - topY) * 0.75);
+      ctx.lineTo(sx - 8, botY - 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = Math.sin(state.timeSec * 24) > 0 ? '#fff59c' : '#ffca28';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      traceRoundRect(ctx, sx - 11, botY - 3, 22, 5.5, 2.5);
+      ctx.fillStyle = '#ffe142';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Playful tiny violet sparkle pips orbiting near shrunk mini-hull
+  if (state.shrunk) {
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const a = state.timeSec * 5.2 + (i * Math.PI) / 2;
+      const sx = Math.cos(a) * 48;
+      const sy = -36 + Math.sin(a * 1.4) * 26;
+      const r = 4.4 + (i % 2) * 1.6;
+      tracePolygon(ctx, [
+        [sx, sy - r],
+        [sx + r * 0.3, sy - r * 0.3],
+        [sx + r, sy],
+        [sx + r * 0.3, sy + r * 0.3],
+        [sx, sy + r],
+        [sx - r * 0.3, sy + r * 0.3],
+        [sx - r, sy],
+        [sx - r * 0.3, sy - r * 0.3],
+      ]);
+      ctx.fillStyle = i % 2 === 0 ? '#e3b8ff' : '#ff70f5';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Sparkling foreground star glints for jackpot superstar state
+  if (state.jackpot) {
+    ctx.save();
+    for (let i = 0; i < 5; i++) {
+      const a = state.timeSec * 4.2 + (i * Math.PI * 2) / 5;
+      const sx = Math.cos(a) * 62;
+      const sy = -46 + Math.sin(a) * 48;
+      const r = 5.5 + Math.sin(state.timeSec * 16 + i * 2) * 2;
+      tracePolygon(ctx, [
+        [sx, sy - r],
+        [sx + r * 0.28, sy - r * 0.28],
+        [sx + r, sy],
+        [sx + r * 0.28, sy + r * 0.28],
+        [sx, sy + r],
+        [sx - r * 0.28, sy + r * 0.28],
+        [sx - r, sy],
+        [sx - r * 0.28, sy - r * 0.28],
+      ]);
+      ctx.fillStyle = i % 2 === 0 ? '#fffbe0' : '#6be7ff';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Iridescent rainbow soap-bubble shield dome for partyBubble
+  if (state.partyBubble) {
+    ctx.save();
+    const wobbleX = 1 + Math.sin(state.timeSec * 9) * 0.025;
+    const wobbleY = 1 + Math.cos(state.timeSec * 8) * 0.025;
+    ctx.translate(0, -42);
+    ctx.scale(wobbleX, wobbleY);
+
+    const bGrad = ctx.createRadialGradient(-22, -22, 8, 0, 0, 74);
+    bGrad.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+    bGrad.addColorStop(0.58, 'rgba(110, 240, 255, 0.14)');
+    bGrad.addColorStop(0.84, 'rgba(255, 110, 232, 0.28)');
+    bGrad.addColorStop(1, 'rgba(255, 230, 120, 0.48)');
+    ctx.fillStyle = bGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 72, 60, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Iridescent outer rim cycle
+    const rimGrad = ctx.createLinearGradient(-72, -60, 72, 60);
+    const shift = (Math.sin(state.timeSec * 3.2) + 1) * 0.5;
+    rimGrad.addColorStop(0, shift > 0.5 ? '#58f7ff' : '#ff6be8');
+    rimGrad.addColorStop(0.5, '#ffe57a');
+    rimGrad.addColorStop(1, shift > 0.5 ? '#ff6be8' : '#58f7ff');
+    ctx.strokeStyle = rimGrad;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    // Glossy specular curved highlight arcs
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 62, 50, 0, Math.PI * 1.08, Math.PI * 1.48);
+    ctx.stroke();
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 56, 44, 0, Math.PI * 0.18, Math.PI * 0.32);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Energy shield hexagonal dome (always upright & centered!)
   if (state.shielding || (state.shieldParryFlash ?? 0) > 0.05) {
     drawShieldDome(
@@ -2722,6 +2906,7 @@ export function drawEntityVehicle(
     blueprint: entity.blueprint,
     cx,
     bottomY,
+    scale: entity.sizeScale ?? 1,
     facing: entity.facing,
     tiltAngle: entity.tiltAngle,
     wheelAngle: entity.wheelAngle,
@@ -2755,6 +2940,11 @@ export function drawEntityVehicle(
     grounded: entity.flags.grounded,
     groundDist,
     victory,
+    partyBubble: (entity.flags.partyBubbleTimerMs ?? 0) > 0,
+    giant: (entity.flags.giantTimerMs ?? 0) > 0,
+    shrunk: (entity.flags.shrunkTimerMs ?? 0) > 0,
+    springBoots: (entity.flags.springBootsTimerMs ?? 0) > 0,
+    jackpot: (entity.flags.jackpotTimerMs ?? 0) > 0,
     vx: entity.vx,
     vy: entity.vy,
     timeSec,
@@ -2923,6 +3113,206 @@ export function drawDeployableTurret(
   ctx.stroke();
 
   void timeSec;
+  ctx.restore();
+}
+
+/**
+ * Unified deployable renderer supporting sentry turrets, banana oil traps, and cute party mini-drones.
+ */
+export function drawDeployable(
+  ctx: CanvasRenderingContext2D,
+  dep: DeployableSnapshot,
+  timeSec: number,
+): void {
+  if (!dep.alive) return;
+  if (dep.kind === 'turret') {
+    drawDeployableTurret(ctx, dep, timeSec);
+    return;
+  }
+
+  if (dep.kind === 'banana_trap') {
+    const cx = dep.x;
+    const deckY = dep.y + dep.height;
+    ctx.save();
+    if (dep.lifeRatio < 0.2 && Math.sin(timeSec * 20) > 0) {
+      ctx.globalAlpha = 0.45;
+    }
+
+    // Dark glossy oil puddle on deck with subtle rainbow hazard sheen
+    ctx.beginPath();
+    ctx.ellipse(cx, deckY - 2, 24, 6.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#241c24';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    const sheen = ctx.createLinearGradient(cx - 18, deckY - 6, cx + 18, deckY + 2);
+    sheen.addColorStop(0, 'rgba(130, 88, 255, 0.55)');
+    sheen.addColorStop(0.5, 'rgba(82, 232, 255, 0.42)');
+    sheen.addColorStop(1, 'rgba(255, 110, 210, 0.45)');
+    ctx.fillStyle = sheen;
+    ctx.beginPath();
+    ctx.ellipse(cx - 4, deckY - 3.5, 13, 2.8, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bright yellow cartoon banana peel flared playfully on top
+    const wobble = Math.sin(timeSec * 4.5 + cx * 0.05) * 0.06;
+    ctx.translate(cx, deckY - 4);
+    ctx.rotate(wobble);
+
+    // Back center peel flap
+    tracePolygon(ctx, [
+      [-4, -2],
+      [-2, -16],
+      [4, -16],
+      [6, -2],
+    ]);
+    ctx.fillStyle = '#f2c21a';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Left curled yellow petal
+    ctx.beginPath();
+    ctx.moveTo(-2, -12);
+    ctx.quadraticCurveTo(-16, -9, -18, 2);
+    ctx.quadraticCurveTo(-10, 4, -2, -3);
+    ctx.closePath();
+    ctx.fillStyle = '#ffe53b';
+    ctx.fill();
+    ctx.stroke();
+
+    // Right curled yellow petal
+    ctx.beginPath();
+    ctx.moveTo(2, -12);
+    ctx.quadraticCurveTo(16, -9, 18, 2);
+    ctx.quadraticCurveTo(10, 4, 2, -3);
+    ctx.closePath();
+    ctx.fillStyle = '#ffe53b';
+    ctx.fill();
+    ctx.stroke();
+
+    // Stem tip cap
+    traceRoundRect(ctx, -3, -20, 6, 5.5, 1.5);
+    ctx.fillStyle = '#5c3818';
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // 'party_drone': cute hovering dome mini-drone with spinning top twin rotor & optic eye
+  const cx = dep.x;
+  const hoverBob = Math.sin(timeSec * 7.5 + cx * 0.04) * 4;
+  const cy = dep.y + dep.height * 0.5 + hoverBob;
+  const isPlayerTeam = dep.team === 'player' || dep.team === 'p2';
+  const accent = isPlayerTeam ? (dep.team === 'p2' ? '#56d8f5' : '#63f7b8') : '#ff7d2e';
+  const domeColor = isPlayerTeam ? (dep.team === 'p2' ? '#3d98d1' : '#3ec78e') : '#cf5d42';
+  const lifeRatio = Math.max(0, Math.min(1, dep.lifeRatio));
+
+  ctx.save();
+  // Compact circular life arc around drone
+  ctx.strokeStyle = withAlpha(INK, 0.45);
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = lifeRatio > 0.25 ? accent : '#ff4b36';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 24, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * lifeRatio);
+  ctx.stroke();
+
+  // Soft downward hover thruster plume
+  const plumeH = 10 + Math.sin(timeSec * 28) * 3.5;
+  const pGrad = ctx.createLinearGradient(cx, cy + 10, cx, cy + 10 + plumeH);
+  pGrad.addColorStop(0, '#ffffff');
+  pGrad.addColorStop(0.45, withAlpha(accent, 0.85));
+  pGrad.addColorStop(1, withAlpha(accent, 0));
+  tracePolygon(ctx, [
+    [cx - 6, cy + 10],
+    [cx + 6, cy + 10],
+    [cx, cy + 12 + plumeH],
+  ]);
+  ctx.fillStyle = pGrad;
+  ctx.fill();
+
+  // Spinning top twin rotor mast & oscillating blades
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 11);
+  ctx.lineTo(cx, cy - 20);
+  ctx.stroke();
+  const span = 12 + Math.abs(Math.sin(timeSec * 42)) * 12;
+  ctx.fillStyle = 'rgba(235, 250, 255, 0.5)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - 20, span + 3, 2.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  traceRoundRect(ctx, cx - span, cy - 22, span * 2, 4, 2);
+  ctx.fillStyle = '#e8f5ff';
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Tiny swivel blaster barrel angled toward target
+  ctx.save();
+  ctx.translate(cx, cy + 5);
+  ctx.rotate(dep.aimAngle);
+  drawSteelPlate(ctx, 4, -2.5, 16, 5, '#cfd8dc', '#546e7a', 1.5, 1.6, 0.35);
+  if (dep.muzzleFlash > 0.05) {
+    drawMuzzleFlash(ctx, 21, 0, 0.38 + dep.muzzleFlash * 0.25, accent);
+  }
+  ctx.restore();
+
+  // Cute round dome body
+  ctx.beginPath();
+  ctx.arc(cx, cy + 1, 14, Math.PI, 0, false);
+  ctx.lineTo(cx + 14, cy + 9);
+  ctx.quadraticCurveTo(cx, cy + 13, cx - 14, cy + 9);
+  ctx.closePath();
+  ctx.fillStyle = domeColor;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+
+  // Friendly glowing optic eye visor
+  traceRoundRect(ctx, cx - 9, cy - 3, 18, 7.5, 3.5);
+  ctx.fillStyle = '#182028';
+  ctx.fill();
+  const eyeX = cx + Math.cos(dep.aimAngle) * 3.5;
+  const eyeY = cy + 0.8 + Math.sin(dep.aimAngle) * 1.4;
+  ctx.beginPath();
+  ctx.arc(eyeX, eyeY, 2.8, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff9c4';
+  ctx.fill();
+
+  // Top glossy dome shine
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(cx - 5, cy - 7, 5, 2.4, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Compact HP bar when damaged
+  if (dep.hp < dep.maxHp && dep.maxHp > 0) {
+    const barW = 28;
+    const hpRatio = Math.max(0, Math.min(1, dep.hp / dep.maxHp));
+    traceRoundRect(ctx, cx - barW * 0.5, cy - 30, barW, 4.5, 2);
+    ctx.fillStyle = '#181310';
+    ctx.fill();
+    traceRoundRect(ctx, cx - barW * 0.5 + 1, cy - 29, (barW - 2) * hpRatio, 2.5, 1);
+    ctx.fillStyle = hpRatio > 0.35 ? accent : '#ff4b36';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.2;
+    traceRoundRect(ctx, cx - barW * 0.5, cy - 30, barW, 4.5, 2);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

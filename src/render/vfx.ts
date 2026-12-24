@@ -687,7 +687,7 @@ export class VfxSystem {
         if (!ev.text) return;
         const upper = ev.text.toUpperCase();
         const isComicWord =
-          /^(BAM|BOOM|CRUSH|PARRY|BREAK|KO|FLIP|SMASH|CRIT|BLOCK|GUARD|SUDDEN|FIGHT|GO|BOOST)!*$/i.test(
+          /^(BAM|BOOM|CRUSH|PARRY|BREAK|KO|FLIP|SMASH|CRIT|BLOCK|GUARD|SUDDEN|FIGHT|GO|BOOST|POP|BOING|SLIP|100T|SWAP|JACKPOT|GIANT|MINI|SPRING|PARTY|BUBBLE)!*$/i.test(
             upper.replace(/\s+/g, ''),
           ) ||
           upper.includes('PARRY') ||
@@ -695,6 +695,7 @@ export class VfxSystem {
           upper.includes('CRUSH') ||
           upper.includes('BOOST') ||
           upper.includes('弹射') ||
+          upper.includes('救援空投') ||
           upper.includes('KO!');
         const isCrit =
           upper.includes('!') ||
@@ -703,13 +704,33 @@ export class VfxSystem {
         const life = (ev.durationMs ?? (isComicWord ? 860 : 760)) / 1000;
         const bubbleFill = upper.includes('PARRY') || upper.includes('BOOST') || upper.includes('弹射')
           ? '#40d8ff'
-          : upper.includes('BREAK')
-            ? '#ff4d2e'
-            : upper.includes('CRUSH') || upper.includes('KO')
-              ? '#ff2e2e'
-              : upper.includes('GUARD') || upper.includes('BLOCK')
-                ? '#7a8a96'
-                : '#ffbe2e';
+          : upper.includes('POP') || upper.includes('BUBBLE')
+            ? '#38d9ff'
+            : upper.includes('JACKPOT')
+              ? '#ff4fa3'
+              : upper.includes('SWAP')
+                ? '#c94aff'
+                : upper.includes('MINI')
+                  ? '#9b59ff'
+                  : upper.includes('PARTY')
+                    ? '#ff5e8a'
+                    : upper.includes('SLIP')
+                      ? '#f2c81b'
+                      : upper.includes('BOING') || upper.includes('SPRING')
+                        ? '#ffd426'
+                        : upper.includes('100T')
+                          ? '#525f6e'
+                          : upper.includes('GIANT')
+                            ? '#ff9424'
+                            : upper.includes('救援空投')
+                              ? '#ff9f2e'
+                              : upper.includes('BREAK')
+                                ? '#ff4d2e'
+                                : upper.includes('CRUSH') || upper.includes('KO')
+                                  ? '#ff2e2e'
+                                  : upper.includes('GUARD') || upper.includes('BLOCK')
+                                    ? '#7a8a96'
+                                    : '#ffbe2e';
         this.pushFloatingText({
           x: ev.x + (Math.random() - 0.5) * 16,
           y: ev.y,

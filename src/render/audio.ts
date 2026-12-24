@@ -596,7 +596,9 @@ export function createAudioController(): AudioControllerLike {
         ? 45
         : event.type === 'hit_armor' || event.type === 'cryo_hit'
           ? 38
-          : 25;
+          : event.type === 'party_boing' || event.type === 'party_drop'
+            ? 35
+            : 25;
     const prev = lastEventTime.get(event.type) ?? -9999;
     if (nowMs - prev < minGap) return;
     lastEventTime.set(event.type, nowMs);
@@ -833,6 +835,46 @@ export function createAudioController(): AudioControllerLike {
         playToneAt(now, 523 * pitch, 523 * pitch, 0.09, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
         playToneAt(now + 0.08, 659 * pitch, 659 * pitch, 0.09, 'square', 0.16 * vol, sfxGain, 'sfx', pan);
         playToneAt(now + 0.16, 1046 * pitch, 1046 * pitch, 0.24, 'square', 0.18 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'party_drop':
+        // Cheerful whistling descend pop
+        playToneAt(now, 980 * pitch, 420 * pitch, 0.16, 'sine', 0.2 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.14, 340 * pitch, 680 * pitch, 0.075, 'triangle', 0.22 * vol, sfxGain, 'sfx', pan);
+        playNoiseAt(now + 0.14, 0.06, 0.12 * vol, 'bandpass', 1600 * pitch, 2800 * pitch, sfxGain, 'sfx', pan);
+        break;
+      case 'party_boing':
+        // Bouncy upward pitch-bent triangle spring boing
+        playToneAt(now, 165 * pitch, 540 * pitch, 0.11, 'triangle', 0.3 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.095, 520 * pitch, 280 * pitch, 0.09, 'triangle', 0.22 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.175, 290 * pitch, 460 * pitch, 0.11, 'sine', 0.18 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'party_slip':
+        // Comical two-part slide whistle sweep (up then fast down!)
+        playToneAt(now, 520 * pitch, 1380 * pitch, 0.12, 'sine', 0.24 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.12, 1380 * pitch, 230 * pitch, 0.24, 'sine', 0.26 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.12, 690 * pitch, 180 * pitch, 0.2, 'triangle', 0.1 * vol, sfxGain, 'sfx', pan);
+        break;
+      case 'party_anvil':
+        // Heavy metallic low gong + comic clank impact
+        playToneAt(now, 128 * pitch, 34, 0.38, 'sine', 0.42 * vol, sfxGain, 'sfx', pan);
+        playMetallicFm(now, 290 * pitch, 645 * pitch, 720, 0.46, 0.32 * vol, sfxGain, pan);
+        playMetallicFm(now + 0.02, 740 * pitch, 1185 * pitch, 420, 0.28, 0.22 * vol, sfxGain, pan);
+        playNoiseAt(now, 0.18, 0.3 * vol, 'bandpass', 1200 * pitch, 220, sfxGain, 'sfx', pan, 1.3);
+        break;
+      case 'party_jackpot':
+        // Bright arcade C-major rising arpeggio chime!
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((hz, idx) => {
+          const t = now + idx * 0.055;
+          const isPeak = idx === 4;
+          playToneAt(t, hz * pitch, hz * pitch * 1.01, isPeak ? 0.34 : 0.14, isPeak ? 'triangle' : 'square', isPeak ? 0.22 * vol : 0.14 * vol, sfxGain, 'sfx', pan);
+          playToneAt(t, hz * 2 * pitch, hz * 2 * pitch, isPeak ? 0.24 : 0.08, 'sine', 0.065 * vol, sfxGain, 'sfx', pan);
+        });
+        break;
+      case 'party_swap':
+        // Snappy sci-fi warp shimmer blip
+        playToneAt(now, 380 * pitch, 1240 * pitch, 0.11, 'sine', 0.24 * vol, sfxGain, 'sfx', pan);
+        playToneAt(now + 0.04, 1120 * pitch, 540 * pitch, 0.14, 'triangle', 0.2 * vol, sfxGain, 'sfx', pan);
+        playMetallicFm(now + 0.02, 680 * pitch, 1360 * pitch, 360, 0.16, 0.14 * vol, sfxGain, pan);
         break;
     }
   }

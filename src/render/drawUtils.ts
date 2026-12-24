@@ -469,7 +469,18 @@ export type IndustrialIconKind =
   | 'rapid_fire'
   | 'scrap'
   | 'mystery'
-  | 'boss';
+  | 'boss'
+  | 'shield_charge'
+  | 'giant_mech'
+  | 'shrink_ray'
+  | 'spring_boots'
+  | 'homing_flock'
+  | 'banana_trap'
+  | 'disco_balls'
+  | 'anvil_rain'
+  | 'swap_blink'
+  | 'party_drone'
+  | 'jackpot_star';
 
 /**
  * Bold-ink hand-drawn vector icons replacing system emoji/ASCII glyphs.
@@ -606,6 +617,408 @@ export function drawIndustrialIcon(
       ctx.lineWidth = Math.max(2, r * 0.24);
       ctx.strokeText('?', 0, r * 0.06);
       ctx.fillText('?', 0, r * 0.06);
+      break;
+    }
+    case 'shield_charge': {
+      // Double-ring glossy bubble shield with shine arc
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha(color, 0.38);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.8, r * 0.22);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha(color, 0.68);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.3, r * 0.14);
+      ctx.stroke();
+
+      // Glossy specular shine arc
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.4, r * 0.17);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.56, Math.PI * 1.06, Math.PI * 1.54);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-r * 0.32, r * 0.26, Math.max(1.1, r * 0.11), 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'giant_mech': {
+      // Bold upward crowned chevron / power fist emblem
+      tracePolygon(ctx, [
+        [-r * 0.72, -r * 0.24],
+        [-r * 0.36, -r * 0.82],
+        [0, -r * 0.44],
+        [r * 0.36, -r * 0.82],
+        [r * 0.72, -r * 0.24],
+        [r * 0.5, -r * 0.18],
+        [0, -r * 0.46],
+        [-r * 0.5, -r * 0.18],
+      ]);
+      ctx.fillStyle = '#ffe966';
+      ctx.fill();
+      ctx.stroke();
+
+      tracePolygon(ctx, [
+        [-r * 0.76, r * 0.22],
+        [0, -r * 0.34],
+        [r * 0.76, r * 0.22],
+        [r * 0.44, r * 0.22],
+        [r * 0.44, r * 0.78],
+        [-r * 0.44, r * 0.78],
+        [-r * 0.44, r * 0.22],
+      ]);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner power bar highlight
+      ctx.fillStyle = '#fff8c8';
+      ctx.fillRect(-r * 0.18, r * 0.08, r * 0.36, r * 0.48);
+      break;
+    }
+    case 'shrink_ray': {
+      // Four inward-pointing shrink arrows around a tiny center dot
+      for (let i = 0; i < 4; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 2 + Math.PI / 4);
+        tracePolygon(ctx, [
+          [r * 0.28, 0],
+          [r * 0.62, -r * 0.26],
+          [r * 0.58, -r * 0.08],
+          [r * 0.9, -r * 0.08],
+          [r * 0.9, r * 0.08],
+          [r * 0.58, r * 0.08],
+          [r * 0.62, r * 0.26],
+        ]);
+        ctx.fillStyle = i % 2 === 0 ? color : '#f2b8ff';
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(1.8, r * 0.18), 0, Math.PI * 2);
+      ctx.fillStyle = '#fff6ff';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'spring_boots': {
+      // Golden zigzag coiled spring with sturdy top & bottom plates
+      const coilW = r * 0.54;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(2.6, r * 0.36);
+      ctx.beginPath();
+      ctx.moveTo(-coilW, r * 0.52);
+      ctx.lineTo(coilW, r * 0.26);
+      ctx.lineTo(-coilW, 0);
+      ctx.lineTo(coilW, -r * 0.26);
+      ctx.lineTo(-coilW, -r * 0.48);
+      ctx.stroke();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.4, r * 0.2);
+      ctx.stroke();
+
+      // Top launch plate
+      traceRoundRect(ctx, -r * 0.72, -r * 0.76, r * 1.44, r * 0.28, r * 0.1);
+      ctx.fillStyle = '#fff08a';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.2, r * 0.15);
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+
+      // Bottom boot sole plate
+      traceRoundRect(ctx, -r * 0.68, r * 0.5, r * 1.36, r * 0.26, r * 0.1);
+      ctx.fillStyle = shadeColor(color, -0.22);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'homing_flock': {
+      // Twin angled party rockets with starburst plumes
+      const drawMiniRocket = (ox: number, oy: number, ang: number, bodyCol: string) => {
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(ang);
+        // Starburst exhaust plume
+        tracePolygon(ctx, [
+          [-r * 0.44, 0],
+          [-r * 0.86, -r * 0.24],
+          [-r * 0.66, 0],
+          [-r * 0.86, r * 0.24],
+        ]);
+        ctx.fillStyle = '#fff078';
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = Math.max(1, r * 0.12);
+        ctx.stroke();
+
+        // Fins
+        tracePolygon(ctx, [
+          [-r * 0.44, -r * 0.34],
+          [-r * 0.16, -r * 0.16],
+          [-r * 0.44, -r * 0.08],
+        ]);
+        ctx.fillStyle = '#ff9d2e';
+        ctx.fill();
+        ctx.stroke();
+        tracePolygon(ctx, [
+          [-r * 0.44, r * 0.34],
+          [-r * 0.16, r * 0.16],
+          [-r * 0.44, r * 0.08],
+        ]);
+        ctx.fill();
+        ctx.stroke();
+
+        // Rocket body
+        traceRoundRect(ctx, -r * 0.42, -r * 0.18, r * 0.68, r * 0.36, r * 0.12);
+        ctx.fillStyle = '#fff5ea';
+        ctx.fill();
+        ctx.stroke();
+        // Cone nose
+        tracePolygon(ctx, [
+          [r * 0.2, -r * 0.19],
+          [r * 0.56, 0],
+          [r * 0.2, r * 0.19],
+        ]);
+        ctx.fillStyle = bodyCol;
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawMiniRocket(-r * 0.16, r * 0.2, -0.78, color);
+      drawMiniRocket(r * 0.2, -r * 0.08, -0.46, '#58e8ff');
+      break;
+    }
+    case 'banana_trap': {
+      // Dark oil droplet underneath
+      ctx.beginPath();
+      ctx.ellipse(0, r * 0.52, r * 0.72, r * 0.24, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#292128';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.2, r * 0.14);
+      ctx.stroke();
+      ctx.fillStyle = '#8b6bff';
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.24, r * 0.48, r * 0.22, r * 0.08, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Playful bright yellow crescent banana peel
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.68, r * 0.38);
+      ctx.quadraticCurveTo(-r * 0.24, r * 0.48, r * 0.04, -r * 0.46);
+      ctx.lineTo(r * 0.22, -r * 0.46);
+      ctx.quadraticCurveTo(r * 0.22, r * 0.14, r * 0.72, r * 0.36);
+      ctx.quadraticCurveTo(r * 0.22, r * 0.52, -r * 0.06, r * 0.14);
+      ctx.quadraticCurveTo(-r * 0.24, r * 0.52, -r * 0.68, r * 0.38);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.4, r * 0.16);
+      ctx.stroke();
+
+      // Dark brown stem cap
+      traceRoundRect(ctx, -r * 0.02, -r * 0.7, r * 0.28, r * 0.28, r * 0.06);
+      ctx.fillStyle = '#5c3818';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'disco_balls': {
+      // Faceted sparkling disco sphere with four-point shine ticks
+      const br = r * 0.66;
+      ctx.beginPath();
+      ctx.arc(0, 0, br, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      const facetCols = ['#ff55e0', '#5ee8ff', '#ffe55c', '#ffffff'];
+      const cell = br * 0.46;
+      let idx = 0;
+      for (let gx = -br; gx < br; gx += cell) {
+        for (let gy = -br; gy < br; gy += cell) {
+          ctx.fillStyle = facetCols[idx % facetCols.length]!;
+          ctx.fillRect(gx, gy, cell - 1, cell - 1);
+          idx += 1;
+        }
+      }
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(0.8, r * 0.08);
+      for (let k = -1; k <= 1; k++) {
+        ctx.beginPath();
+        ctx.moveTo(-br, k * br * 0.34);
+        ctx.lineTo(br, k * br * 0.34);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, 0, Math.max(1.5, Math.abs(k) * br * 0.56 + br * 0.14), br, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, br, 0, Math.PI * 2);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.4, r * 0.16);
+      ctx.stroke();
+
+      // Four-point shine ticks
+      for (const [sx, sy, sr] of [
+        [-r * 0.68, -r * 0.56, r * 0.24],
+        [r * 0.72, -r * 0.32, r * 0.2],
+      ]) {
+        tracePolygon(ctx, [
+          [sx!, sy! - sr!],
+          [sx! + sr! * 0.28, sy! - sr! * 0.28],
+          [sx! + sr!, sy!],
+          [sx! + sr! * 0.28, sy! + sr! * 0.28],
+          [sx!, sy! + sr!],
+          [sx! - sr! * 0.28, sy! + sr! * 0.28],
+          [sx! - sr!, sy!],
+          [sx! - sr! * 0.28, sy! - sr! * 0.28],
+        ]);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+      break;
+    }
+    case 'anvil_rain': {
+      // Iconic heavy steel blacksmith anvil silhouette
+      tracePolygon(ctx, [
+        [-r * 0.9, -r * 0.34],
+        [-r * 0.42, -r * 0.48],
+        [r * 0.76, -r * 0.48],
+        [r * 0.76, -r * 0.16],
+        [r * 0.42, -r * 0.08],
+        [r * 0.34, r * 0.32],
+        [r * 0.68, r * 0.48],
+        [r * 0.68, r * 0.72],
+        [-r * 0.58, r * 0.72],
+        [-r * 0.58, r * 0.48],
+        [-r * 0.24, r * 0.32],
+        [-r * 0.3, -r * 0.06],
+      ]);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.stroke();
+
+      // Top face steel bevel highlight
+      ctx.fillStyle = '#e5eef5';
+      ctx.fillRect(-r * 0.34, -r * 0.42, r * 0.98, r * 0.14);
+      break;
+    }
+    case 'swap_blink': {
+      // Curved twin bidirectional teleport swap arrows
+      const arcR = r * 0.56;
+      const drawArcArrow = (startA: number, endA: number, tipX: number, tipY: number, tipDir: number, col: string) => {
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = Math.max(2.6, r * 0.36);
+        ctx.beginPath();
+        ctx.arc(0, 0, arcR, startA, endA);
+        ctx.stroke();
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = Math.max(1.4, r * 0.2);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.translate(tipX, tipY);
+        ctx.rotate(tipDir);
+        tracePolygon(ctx, [
+          [r * 0.32, 0],
+          [-r * 0.14, -r * 0.24],
+          [-r * 0.14, r * 0.24],
+        ]);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = Math.max(1.1, r * 0.12);
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawArcArrow(Math.PI * 1.05, Math.PI * 1.88, Math.cos(Math.PI * 1.88) * arcR, Math.sin(Math.PI * 1.88) * arcR, Math.PI * 0.4, color);
+      drawArcArrow(Math.PI * 0.05, Math.PI * 0.88, Math.cos(Math.PI * 0.88) * arcR, Math.sin(Math.PI * 0.88) * arcR, Math.PI * 1.4, '#ff6be8');
+      break;
+    }
+    case 'party_drone': {
+      // Rotor mast & spinning top blades
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.5, r * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.36);
+      ctx.lineTo(0, -r * 0.72);
+      ctx.stroke();
+
+      traceRoundRect(ctx, -r * 0.76, -r * 0.82, r * 1.52, r * 0.2, r * 0.1);
+      ctx.fillStyle = '#e8f5ff';
+      ctx.fill();
+      ctx.stroke();
+
+      // Cute round dome body
+      ctx.beginPath();
+      ctx.arc(0, r * 0.06, r * 0.56, Math.PI, 0, false);
+      ctx.lineTo(r * 0.56, r * 0.34);
+      ctx.lineTo(-r * 0.56, r * 0.34);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.stroke();
+
+      // Dark visor strip + bright optic eye
+      traceRoundRect(ctx, -r * 0.38, -r * 0.08, r * 0.76, r * 0.3, r * 0.12);
+      ctx.fillStyle = '#1d242b';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(r * 0.12, r * 0.07, Math.max(1.5, r * 0.14), 0, Math.PI * 2);
+      ctx.fillStyle = '#fff59c';
+      ctx.fill();
+
+      // Tiny hover glow nub
+      ctx.beginPath();
+      ctx.arc(0, r * 0.52, r * 0.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#6ef6ff';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'jackpot_star': {
+      // Plump bold-outlined five-point jackpot star with inner highlight
+      const spikes = 5;
+      ctx.beginPath();
+      for (let i = 0; i < spikes * 2; i++) {
+        const a = (i / (spikes * 2)) * Math.PI * 2 - Math.PI * 0.5;
+        const rr = i % 2 === 0 ? r * 0.92 : r * 0.44;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.6, r * 0.2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (let i = 0; i < spikes * 2; i++) {
+        const a = (i / (spikes * 2)) * Math.PI * 2 - Math.PI * 0.5;
+        const rr = i % 2 === 0 ? r * 0.48 : r * 0.24;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#fffbe0';
+      ctx.fill();
       break;
     }
   }
