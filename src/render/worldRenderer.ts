@@ -12,6 +12,7 @@ import {
   type GameSnapshot,
   type HazardSnapshot,
   type JumpPadSnapshot,
+  type PickupKind,
   type PickupSnapshot,
   type PlatformDef,
   type ProjectileSnapshot,
@@ -2301,71 +2302,301 @@ export function drawZoneGate(
   ctx.restore();
 }
 
-export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void {
-  const { y, width: w, height: h } = c;
-  const x = c.x - w * 0.5;
-  const hpRatio = c.maxHp > 0 ? Math.max(0, Math.min(1, c.hp / c.maxHp)) : 1;
-  ctx.save();
-  // Base wooden military crate with riveted steel corner brackets
-  drawSteelPlate(ctx, x, y, w, h, c.hitFlash > 0.1 ? '#fff2cc' : '#a87b3d', c.hitFlash > 0.1 ? '#ffd880' : '#63431e', 4, 2.8, 0.28);
+const PICKUP_COLORS: Record<PickupKind, string> = {
+  repair: '#62e879',
+  ammo: '#ffc93b',
+  overcharge: '#ff7829',
+  rapid_fire: '#59e8ff',
+  scrap: '#f0cf5b',
+  shield_charge: '#56ecff',
+  giant_mech: '#ffbe38',
+  shrink_ray: '#b975ff',
+  spring_boots: '#ffe047',
+  homing_flock: '#ff5e8a',
+  banana_trap: '#ffe33b',
+  disco_balls: '#ff55e0',
+  anvil_rain: '#9aa8b8',
+  swap_blink: '#48f5d8',
+  party_drone: '#75f59c',
+  jackpot_star: '#ffd83b',
+};
 
-  // Diagonal bracing plank
+function drawParachuteCanopy(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  topY: number,
+  boxW: number,
+  swayPhase: number,
+): void {
+  const sway = Math.sin(swayPhase) * 0.14;
+  ctx.save();
+  ctx.translate(cx, topY + 2);
+  ctx.rotate(sway);
+
+  const canopyY = -44;
+  const canopyRx = Math.max(30, boxW * 0.88);
+  const canopyRy = 22;
+
+  // 4 taut bold-ink shroud lines anchoring canopy hem to crate top corners/edges
+  const anchorOffsets = [
+    [-canopyRx * 0.92, -boxW * 0.4],
+    [-canopyRx * 0.34, -boxW * 0.18],
+    [canopyRx * 0.34, boxW * 0.18],
+    [canopyRx * 0.92, boxW * 0.4],
+  ];
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.1;
+  for (const [tx, bx] of anchorOffsets) {
+    ctx.beginPath();
+    ctx.moveTo(tx!, canopyY + 2);
+    ctx.lineTo(bx!, -1);
+    ctx.stroke();
+  }
+
+  // Striped comic parachute canopy (coral-orange & cream)
+  const stripes = 5;
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(x + 5, y + 5);
-  ctx.lineTo(x + w - 5, y + h - 5);
-  ctx.moveTo(x + w - 5, y + 5);
-  ctx.lineTo(x + 5, y + h - 5);
+  ctx.ellipse(0, canopyY, canopyRx, canopyRy, 0, Math.PI, 0, false);
+  for (let i = stripes; i > 0; i--) {
+    const xRight = -canopyRx + ((canopyRx * 2) * i) / stripes;
+    const xLeft = -canopyRx + ((canopyRx * 2) * (i - 1)) / stripes;
+    ctx.quadraticCurveTo((xLeft + xRight) * 0.5, canopyY + 6, xLeft, canopyY);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#fff3d6';
+  ctx.fill();
+
+  ctx.clip();
+  for (let i = 0; i < stripes; i++) {
+    if (i % 2 === 1) continue;
+    const sx = -canopyRx + ((canopyRx * 2) * i) / stripes;
+    const sw = (canopyRx * 2) / stripes;
+    ctx.fillStyle = '#ff6b42';
+    ctx.fillRect(sx, canopyY - canopyRy - 4, sw, canopyRy + 14);
+  }
+  // Curved dome highlight
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(-canopyRx * 0.24, canopyY - canopyRy * 0.48, canopyRx * 0.45, canopyRy * 0.28, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Bold ink outer outline & vertical seam ribs
+  ctx.beginPath();
+  ctx.ellipse(0, canopyY, canopyRx, canopyRy, 0, Math.PI, 0, false);
+  for (let i = stripes; i > 0; i--) {
+    const xRight = -canopyRx + ((canopyRx * 2) * i) / stripes;
+    const xLeft = -canopyRx + ((canopyRx * 2) * (i - 1)) / stripes;
+    ctx.quadraticCurveTo((xLeft + xRight) * 0.5, canopyY + 6, xLeft, canopyY);
+  }
+  ctx.closePath();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.6;
+  ctx.lineJoin = 'round';
   ctx.stroke();
 
-  // Steel corner straps
-  ctx.fillStyle = '#4f4a43';
-  for (const [cx, cy] of [
-    [x, y],
-    [x + w - 9, y],
-    [x, y + h - 9],
-    [x + w - 9, y + h - 9],
-  ]) {
-    ctx.fillRect(cx!, cy!, 9, 9);
-    ctx.strokeRect(cx!, cy!, 9, 9);
+  ctx.lineWidth = 1.6;
+  for (let i = 1; i < stripes; i++) {
+    const frac = i / stripes;
+    const hx = -canopyRx + canopyRx * 2 * frac;
+    const ctrlX = hx * 0.45;
+    ctx.beginPath();
+    ctx.moveTo(0, canopyY - canopyRy);
+    ctx.quadraticCurveTo(ctrlX, canopyY - canopyRy * 0.55, hx, canopyY + 1);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFourPointGlint(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  color: string,
+): void {
+  tracePolygon(ctx, [
+    [x, y - r],
+    [x + r * 0.26, y - r * 0.26],
+    [x + r, y],
+    [x + r * 0.26, y + r * 0.26],
+    [x, y + r],
+    [x - r * 0.26, y + r * 0.26],
+    [x - r, y],
+    [x - r * 0.26, y - r * 0.26],
+  ]);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot, timeSec = 0): void {
+  const { y, width: w, height: h } = c;
+  const x = c.x - w * 0.5;
+  const cx = c.x;
+  const cy = y + h * 0.5;
+  const hpRatio = c.maxHp > 0 ? Math.max(0, Math.min(1, c.hp / c.maxHp)) : 1;
+  const tier = c.tier ?? 'normal';
+  const flash = c.hitFlash > 0.1;
+
+  ctx.save();
+
+  // Swaying striped comic parachute canopy when airborne
+  if (c.parachute) {
+    drawParachuteCanopy(ctx, cx, y, w, c.swayPhase ?? timeSec * 2.6);
+  }
+
+  if (tier === 'golden') {
+    // Pulsing golden aura halo behind radiant gift box
+    const pulse = 0.8 + Math.sin(timeSec * 8 + cx * 0.03) * 0.2;
+    const aura = ctx.createRadialGradient(cx, cy, w * 0.2, cx, cy, Math.max(w, h) * 0.96 * pulse);
+    aura.addColorStop(0, 'rgba(255, 224, 96, 0.58)');
+    aura.addColorStop(0.6, 'rgba(255, 184, 38, 0.22)');
+    aura.addColorStop(1, 'rgba(255, 184, 38, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(w, h) * 0.96 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Gold-armored gift box body
+    drawSteelPlate(
+      ctx,
+      x,
+      y,
+      w,
+      h,
+      flash ? '#fff8d6' : '#ffcf3d',
+      flash ? '#ffe285' : '#c97b14',
+      5,
+      3,
+      0.42,
+    );
+
+    // Bold crimson-gold ribbon cross-straps
+    ctx.fillStyle = '#e83e49';
+    ctx.fillRect(cx - 5, y + 1.5, 10, h - 3);
+    ctx.fillRect(x + 1.5, cy - 5, w - 3, 10);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(cx - 5, y + 1.5, 10, h - 3);
+    ctx.strokeRect(x + 1.5, cy - 5, w - 3, 10);
+
+    // Cute top ribbon bow flaps
+    tracePolygon(ctx, [
+      [cx, y + 1],
+      [cx - 11, y - 8],
+      [cx - 14, y - 1],
+    ]);
+    ctx.fillStyle = '#ff5964';
+    ctx.fill();
+    ctx.stroke();
+    tracePolygon(ctx, [
+      [cx, y + 1],
+      [cx + 11, y - 8],
+      [cx + 14, y - 1],
+    ]);
+    ctx.fill();
+    ctx.stroke();
+
+    // Corner star glints
+    const gs = 4 + Math.sin(timeSec * 9) * 1.4;
+    drawFourPointGlint(ctx, x + 5, y + 5, gs, '#fffbe0');
+    drawFourPointGlint(ctx, x + w - 5, y + h - 5, gs * 0.85, '#fffbe0');
+  } else if (tier === 'mystery') {
+    // Rich royal-violet / amber diagonal comic mystery box
+    drawSteelPlate(
+      ctx,
+      x,
+      y,
+      w,
+      h,
+      flash ? '#f7e6ff' : '#8546d6',
+      flash ? '#dfabff' : '#4a1f82',
+      5,
+      2.8,
+      0.34,
+    );
+
+    // Diagonal amber mystery stripe clipped inside crate
+    ctx.save();
+    traceRoundRect(ctx, x + 2, y + 2, w - 4, h - 4, 4);
+    ctx.clip();
+    drawHazardStripes(ctx, x, y + h * 0.68, w, h * 0.32, 8, '#f7b93e', '#321459');
+    ctx.restore();
+
+    // Riveted amber corner caps
+    ctx.fillStyle = '#ffbd38';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    for (const [bx, by] of [
+      [x, y],
+      [x + w - 8, y],
+      [x, y + h - 8],
+      [x + w - 8, y + h - 8],
+    ]) {
+      ctx.fillRect(bx!, by!, 8, 8);
+      ctx.strokeRect(bx!, by!, 8, 8);
+    }
+
+    // Subtle corner star glints
+    const gs = 3.2 + Math.sin(timeSec * 7 + cx * 0.05) * 1.1;
+    drawFourPointGlint(ctx, x + w - 9, y + 9, gs, '#ffe985');
+    drawFourPointGlint(ctx, x + 9, y + h - 10, gs * 0.8, '#d9b3ff');
+  } else {
+    // Base wooden military crate with riveted steel corner brackets
+    drawSteelPlate(ctx, x, y, w, h, flash ? '#fff2cc' : '#a87b3d', flash ? '#ffd880' : '#63431e', 4, 2.8, 0.28);
+
+    // Diagonal bracing plank
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x + 5, y + 5);
+    ctx.lineTo(x + w - 5, y + h - 5);
+    ctx.moveTo(x + w - 5, y + 5);
+    ctx.lineTo(x + 5, y + h - 5);
+    ctx.stroke();
+
+    // Steel corner straps
+    ctx.fillStyle = '#4f4a43';
+    for (const [bx, by] of [
+      [x, y],
+      [x + w - 9, y],
+      [x, y + h - 9],
+      [x + w - 9, y + h - 9],
+    ]) {
+      ctx.fillRect(bx!, by!, 9, 9);
+      ctx.strokeRect(bx!, by!, 9, 9);
+    }
   }
 
   // Progressive splinter cracks when damaged
   if (hpRatio < 0.85) {
-    drawDamageCracks(ctx, x + w * 0.5, y + h * 0.5, Math.min(w, h) * 0.48, 1 - hpRatio + 0.15, Math.round(c.x + c.y), true);
+    drawDamageCracks(ctx, cx, cy, Math.min(w, h) * 0.48, 1 - hpRatio + 0.15, Math.round(c.x + c.y), true);
   }
 
-  // Bold hand-drawn drop icon medallion (no ASCII/emoji!)
-  if (c.dropHint && c.dropHint !== 'mystery') {
-    const iconColor =
-      c.dropHint === 'repair'
-        ? '#7ef58a'
-        : c.dropHint === 'ammo'
-          ? '#ffd447'
-          : c.dropHint === 'overcharge'
-            ? '#ff7d2a'
-            : c.dropHint === 'rapid_fire'
-              ? '#6cf6ff'
-              : '#e6c563';
+  // Bold hand-drawn center medallion
+  if (tier === 'golden') {
     ctx.fillStyle = INK;
     ctx.beginPath();
-    ctx.arc(x + w * 0.5, y + h * 0.5, 10.5, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 12.2, 0, Math.PI * 2);
     ctx.fill();
-    drawIndustrialIcon(
-      ctx,
-      c.dropHint === 'repair' ||
-        c.dropHint === 'ammo' ||
-        c.dropHint === 'overcharge' ||
-        c.dropHint === 'rapid_fire' ||
-        c.dropHint === 'scrap'
-        ? c.dropHint
-        : 'mystery',
-      x + w * 0.5,
-      y + h * 0.5,
-      7.5,
-      iconColor,
-    );
+    drawIndustrialIcon(ctx, 'jackpot_star', cx, cy, 9.2, '#ffe142');
+  } else if (tier === 'mystery') {
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 11.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffcb47';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    drawIndustrialIcon(ctx, 'mystery', cx, cy, 8.8, '#ffe052');
+  } else if (c.dropHint) {
+    const iconColor = c.dropHint === 'mystery' ? '#ffe052' : PICKUP_COLORS[c.dropHint];
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+    drawIndustrialIcon(ctx, c.dropHint, cx, cy, 7.5, iconColor);
   }
   ctx.restore();
 }
@@ -2373,33 +2604,44 @@ export function drawCrate(ctx: CanvasRenderingContext2D, c: CrateSnapshot): void
 export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, timeSec: number): void {
   const by = p.y + Math.sin(timeSec * 5 + p.bobPhase) * 5;
   const r = Math.max(12, p.radius);
-  const color =
-    p.kind === 'repair'
-      ? '#62e879'
-      : p.kind === 'ammo'
-        ? '#ffc93b'
-        : p.kind === 'overcharge'
-          ? '#ff7829'
-          : p.kind === 'rapid_fire'
-            ? '#59e8ff'
-            : '#f0cf5b';
+  const color = PICKUP_COLORS[p.kind];
+  const isPremium = p.kind === 'jackpot_star' || p.kind === 'giant_mech';
 
   ctx.save();
   if (p.lifeRatio < 0.25 && Math.sin(timeSec * 22) > 0) {
     ctx.globalAlpha = 0.45;
   }
 
-  const glow = ctx.createRadialGradient(p.x, by, 2, p.x, by, r * 1.9);
-  glow.addColorStop(0, withAlpha(color, 0.55));
+  const glow = ctx.createRadialGradient(p.x, by, 2, p.x, by, r * (isPremium ? 2.4 : 1.9));
+  glow.addColorStop(0, withAlpha(color, isPremium ? 0.72 : 0.55));
   glow.addColorStop(1, withAlpha(color, 0));
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(p.x, by, r * 1.9, 0, Math.PI * 2);
+  ctx.arc(p.x, by, r * (isPremium ? 2.4 : 1.9), 0, Math.PI * 2);
   ctx.fill();
+
+  // Animated double pulsing golden concentric rings for jackpot_star & giant_mech
+  if (isPremium) {
+    for (let k = 0; k < 2; k++) {
+      const phase = (timeSec * 1.8 + k * 0.5 + p.bobPhase * 0.2) % 1;
+      const ringR = r * (1.05 + phase * 1.15);
+      ctx.strokeStyle = withAlpha('#ffe14d', (1 - phase) * 0.85);
+      ctx.lineWidth = 2.6 - phase * 1.2;
+      ctx.beginPath();
+      ctx.arc(p.x, by, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (p.kind === 'jackpot_star') {
+      for (let i = 0; i < 4; i++) {
+        const a = timeSec * 2.8 + (i * Math.PI) / 2;
+        drawFourPointGlint(ctx, p.x + Math.cos(a) * (r + 7), by + Math.sin(a) * (r + 7), 4.2, '#fff8c4');
+      }
+    }
+  }
 
   ctx.beginPath();
   ctx.arc(p.x, by, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#251e18';
+  ctx.fillStyle = isPremium ? '#382510' : '#251e18';
   ctx.fill();
   ctx.strokeStyle = INK;
   ctx.lineWidth = 3;
@@ -2411,20 +2653,7 @@ export function drawPickup(ctx: CanvasRenderingContext2D, p: PickupSnapshot, tim
   ctx.lineWidth = 2.4;
   ctx.stroke();
 
-  drawIndustrialIcon(
-    ctx,
-    p.kind === 'repair' ||
-      p.kind === 'ammo' ||
-      p.kind === 'overcharge' ||
-      p.kind === 'rapid_fire' ||
-      p.kind === 'scrap'
-      ? p.kind
-      : 'mystery',
-    p.x,
-    by,
-    r * 0.68,
-    color,
-  );
+  drawIndustrialIcon(ctx, p.kind, p.x, by, r * 0.68, color);
   ctx.restore();
 }
 
@@ -2569,15 +2798,31 @@ export function drawProjectile(
   // Draw smoke/energy trail if provided
   if (p.trail && p.trail.length > 1) {
     ctx.save();
-    ctx.strokeStyle = withAlpha(p.kind === 'rail' ? '#6be7ff' : p.color, 0.45);
-    ctx.lineWidth = Math.max(2, p.radius * 0.9);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    p.trail.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
-    ctx.stroke();
+    if (p.kind === 'disco_ball') {
+      const hueColors = ['#ff4eb8', '#58e0f7', '#ffe066', '#9b59ff'];
+      ctx.lineWidth = Math.max(3, p.radius * 0.85);
+      ctx.lineCap = 'round';
+      for (let i = 1; i < p.trail.length; i++) {
+        const a = p.trail[i - 1]!;
+        const b = p.trail[i]!;
+        const frac = i / p.trail.length;
+        ctx.strokeStyle = withAlpha(hueColors[i % hueColors.length]!, 0.2 + frac * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = withAlpha(p.kind === 'rail' ? '#6be7ff' : p.color, 0.45);
+      ctx.lineWidth = Math.max(2, p.radius * 0.9);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      p.trail.forEach((pt, idx) => {
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -2920,6 +3165,354 @@ export function drawProjectile(
       }
       break;
     }
+    case 'party_rocket': {
+      // Festive candy-striped party rocket with bright sparkling star exhaust
+      const flick = Math.sin(timeSec * 42 + p.x * 0.1) * 3;
+      drawFourPointGlint(ctx, -18 - flick * 0.5, 0, 7 + Math.abs(flick) * 0.5, '#ffe566');
+      drawFourPointGlint(ctx, -15, 0, 4.5, '#ff59a8');
+
+      // Festive tail fins
+      const finCol = p.color || '#ff5e8a';
+      tracePolygon(ctx, [
+        [-12, -10],
+        [-4, -4.5],
+        [-12, -3],
+      ]);
+      ctx.fillStyle = finCol;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      tracePolygon(ctx, [
+        [-12, 10],
+        [-4, 4.5],
+        [-12, 3],
+      ]);
+      ctx.fill();
+      ctx.stroke();
+
+      // Candy-striped rocket barrel
+      ctx.save();
+      traceRoundRect(ctx, -11, -5.5, 19, 11, 3.5);
+      ctx.fillStyle = '#fffaf0';
+      ctx.fill();
+      ctx.clip();
+      ctx.fillStyle = finCol;
+      for (let sx = -14; sx < 12; sx += 7) {
+        tracePolygon(ctx, [
+          [sx, -7],
+          [sx + 3.5, -7],
+          [sx + 1, 7],
+          [sx - 2.5, 7],
+        ]);
+        ctx.fill();
+      }
+      ctx.restore();
+      traceRoundRect(ctx, -11, -5.5, 19, 11, 3.5);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Pointy party cone nose
+      tracePolygon(ctx, [
+        [7, -5.5],
+        [16, 0],
+        [7, 5.5],
+      ]);
+      ctx.fillStyle = '#ffe142';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'disco_ball': {
+      // Spinning rainbow-faceted neon disco sphere with glowing magenta/cyan/gold aura
+      ctx.rotate(paused ? 0 : timeSec * 9);
+      const dr = Math.max(9, p.radius * 1.08);
+      const halo = ctx.createRadialGradient(0, 0, dr * 0.4, 0, 0, dr * 2.1);
+      halo.addColorStop(0, withAlpha('#ff4eb8', 0.65));
+      halo.addColorStop(0.5, withAlpha('#58e0f7', 0.35));
+      halo.addColorStop(1, withAlpha('#ffe066', 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, dr * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, dr, 0, Math.PI * 2);
+      ctx.fillStyle = '#1e1033';
+      ctx.fill();
+      ctx.clip();
+
+      const palette = ['#ff4eb8', '#58e0f7', '#ffe066', '#9b59ff', '#62ffad', '#ffffff'];
+      const cell = dr * 0.48;
+      const shift = Math.floor(timeSec * 8);
+      let idx = 0;
+      for (let gx = -dr; gx < dr; gx += cell) {
+        for (let gy = -dr; gy < dr; gy += cell) {
+          ctx.fillStyle = palette[(idx + shift) % palette.length]!;
+          ctx.fillRect(gx, gy, cell - 1, cell - 1);
+          idx += 1;
+        }
+      }
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, dr, 0, Math.PI * 2);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      drawFourPointGlint(ctx, -dr * 0.45, -dr * 0.45, dr * 0.42, '#ffffff');
+      drawFourPointGlint(ctx, dr * 0.6, -dr * 0.2, dr * 0.3, '#ffe866');
+      break;
+    }
+    case 'party_anvil': {
+      // Always render heavy cartoon anvil upright regardless of velocity angle!
+      ctx.rotate(-p.angle);
+      const hovering = Math.abs(p.vy) < 40;
+      if (hovering) {
+        ctx.translate(Math.sin(timeSec * 52 + p.x) * 2.2, Math.cos(timeSec * 44) * 1.4);
+      }
+      const s = Math.max(1, p.radius / 18);
+      ctx.scale(s, s);
+
+      // Beveled dark-steel cartoon anvil silhouette
+      tracePolygon(ctx, [
+        [-28, -11],
+        [-14, -17],
+        [24, -17],
+        [24, -6],
+        [13, -3],
+        [11, 8],
+        [21, 12],
+        [21, 20],
+        [-19, 20],
+        [-19, 12],
+        [-9, 8],
+        [-11, -2],
+      ]);
+      const grad = ctx.createLinearGradient(0, -17, 0, 20);
+      grad.addColorStop(0, '#5a6875');
+      grad.addColorStop(0.45, '#333c45');
+      grad.addColorStop(1, '#1c2126');
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Top glossy steel bevel highlight
+      ctx.fillStyle = 'rgba(225, 240, 255, 0.45)';
+      ctx.fillRect(-12, -15, 33, 4);
+
+      // Crisp white "100T" stencil stamped across chest
+      ctx.font = '900 10px "Arial Black", "Impact", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.6;
+      ctx.strokeText('100T', 2, 1);
+      ctx.fillStyle = '#fff9f0';
+      ctx.fillText('100T', 2, 1);
+      break;
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Flashing crimson-gold ground target marker straight below falling/hovering party anvils.
+ */
+export function drawAnvilImpactMarker(
+  ctx: CanvasRenderingContext2D,
+  p: ProjectileSnapshot,
+  groundY: number,
+  timeSec: number,
+): void {
+  if (p.kind !== 'party_anvil') return;
+  const dist = Math.max(0, groundY - p.y);
+  const urgency = Math.max(0, Math.min(1, 1 - dist / 520));
+  const blink = 0.5 + Math.sin(timeSec * (16 + urgency * 18)) * 0.45;
+  const baseRx = Math.max(30, Math.min(76, (p.blastRadius || 135) * 0.48));
+  const innerRx = baseRx * (0.45 + (1 - urgency) * 0.55);
+
+  ctx.save();
+  ctx.translate(p.x, groundY - 2);
+  // Darkened anvil shadow core
+  ctx.beginPath();
+  ctx.ellipse(0, 0, baseRx, 11, 0, 0, Math.PI * 2);
+  ctx.fillStyle = withAlpha('#1a0c0e', 0.28 + urgency * 0.28);
+  ctx.fill();
+
+  // Flashing crimson-gold warning ellipse
+  ctx.strokeStyle = withAlpha(blink > 0.5 ? '#ff3b30' : '#ffcf38', 0.68 + urgency * 0.32);
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, innerRx, 11 * (innerRx / baseRx), 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Subtle vertical drop guide ticks while hovering
+  if (dist > 36) {
+    ctx.strokeStyle = withAlpha('#ffcf38', 0.26 * (0.5 + blink * 0.5));
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, -Math.min(dist - 22, 160));
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+
+  // Top-edge warning chevron if anvil is hovering above viewport top
+  if (p.y < 18) {
+    const bob = Math.sin(timeSec * 24) * 3;
+    ctx.save();
+    ctx.translate(p.x, 24 + bob);
+    tracePolygon(ctx, [
+      [-10, -10],
+      [10, -10],
+      [0, 6],
+    ]);
+    ctx.fillStyle = '#ff3b30';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/**
+ * Draws crackling magenta-cyan teleport rings and dashed energy arc between swapping fighters.
+ */
+export function drawSwapTelegraph(
+  ctx: CanvasRenderingContext2D,
+  entities: readonly EntitySnapshot[],
+  timeSec: number,
+): void {
+  for (let i = 0; i < entities.length; i++) {
+    const ent = entities[i]!;
+    if (!ent.alive) continue;
+    const swapTimer = ent.flags.swapTimerMs ?? 0;
+    if (swapTimer <= 0 || ent.swapTargetX === undefined || ent.swapTargetY === undefined) continue;
+
+    const x1 = ent.x;
+    const feet1 = ent.y + ent.height;
+    const cy1 = ent.y + ent.height * 0.5;
+    const x2 = ent.swapTargetX;
+    const cy2 = ent.swapTargetY;
+
+    // Locate partner entity near swap target for exact feet ring placement
+    let feet2 = cy2 + 34;
+    for (let j = 0; j < entities.length; j++) {
+      const cand = entities[j]!;
+      if (!cand.alive || cand.id === ent.id) continue;
+      if (Math.hypot(cand.x - x2, cand.y + cand.height * 0.5 - cy2) < 90) {
+        feet2 = cand.y + cand.height;
+        break;
+      }
+    }
+
+    const pulse = 0.78 + Math.sin(timeSec * 28) * 0.22;
+    const ringPairs: ReadonlyArray<readonly [number, number, string, string]> = [
+      [x1, feet1, '#ff4ee8', '#52f6ff'],
+      [x2, feet2, '#52f6ff', '#ff4ee8'],
+    ];
+
+    ctx.save();
+    for (const [rx, ry, cOuter, cInner] of ringPairs) {
+      // Glowing floor teleport disc
+      const disc = ctx.createRadialGradient(rx, ry, 4, rx, ry, 54 * pulse);
+      disc.addColorStop(0, withAlpha(cInner, 0.52));
+      disc.addColorStop(0.65, withAlpha(cOuter, 0.28));
+      disc.addColorStop(1, withAlpha(cOuter, 0));
+      ctx.fillStyle = disc;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 54 * pulse, 15 * pulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crackling concentric neon rings
+      ctx.strokeStyle = cOuter;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 46 * pulse, 11.5 * pulse, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([8, 6]);
+      ctx.lineDashOffset = -timeSec * 65;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 34, 8.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Lively dashed magenta-cyan arc connecting both fighters
+    const midX = (x1 + x2) * 0.5;
+    const midY = Math.min(cy1, cy2) - Math.max(54, Math.min(130, Math.abs(x2 - x1) * 0.22));
+    ctx.strokeStyle = '#ff4ee8';
+    ctx.lineWidth = 5;
+    ctx.setLineDash([12, 10]);
+    ctx.lineDashOffset = -timeSec * 140;
+    ctx.beginPath();
+    ctx.moveTo(x1, cy1);
+    ctx.quadraticCurveTo(midX, midY, x2, cy2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#52f6ff';
+    ctx.lineWidth = 2.4;
+    ctx.lineDashOffset = timeSec * 140;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Traveling warp orb glint along arc
+    const t = (timeSec * 3.2) % 1;
+    const inv = 1 - t;
+    const ox = inv * inv * x1 + 2 * inv * t * midX + t * t * x2;
+    const oy = inv * inv * cy1 + 2 * inv * t * midY + t * t * cy2;
+    drawFourPointGlint(ctx, ox, oy, 9, '#ffffff');
+    ctx.restore();
+  }
+}
+
+/**
+ * Dreamy upward-floating golden & cyan star dust overlay during moon_bounce low-gravity party events.
+ */
+export function drawMoonBounceOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  groundY: number,
+  timeSec: number,
+): void {
+  ctx.save();
+  // Subtle buoyant cyan-indigo rim glow near bottom & top edges
+  const rim = ctx.createLinearGradient(0, groundY - 120, 0, height);
+  rim.addColorStop(0, 'rgba(94, 232, 255, 0)');
+  rim.addColorStop(1, 'rgba(94, 232, 255, 0.12)');
+  ctx.fillStyle = rim;
+  ctx.fillRect(0, groundY - 120, width, height - (groundY - 120));
+
+  for (let i = 0; i < 24; i++) {
+    const speed = 34 + (i % 5) * 14;
+    const life = ((timeSec * speed + i * 53) % (groundY + 40)) / (groundY + 40);
+    const sx =
+      ((hash01(i * 13.3 + 2.7) * width + Math.sin(timeSec * 1.4 + i) * 26) % width + width) % width;
+    const sy = groundY + 12 - life * (groundY + 32);
+    const alpha = Math.sin(life * Math.PI) * 0.72;
+    const col = i % 2 === 0 ? withAlpha('#7bf6ff', alpha) : withAlpha('#ffe978', alpha);
+    if (i % 3 === 0) {
+      drawFourPointGlint(ctx, sx, sy, 3.6 + (i % 3) * 1.1, col);
+    } else {
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.8 + (i % 3) * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 }
@@ -3018,9 +3611,10 @@ export function drawEntityWorldHud(
       : 24;
   const hullTop = hull.id === 'hull_dome' ? 54 : hull.id === 'hull_bastion' ? 52 : hull.id === 'hull_spike' ? 42 : 38;
   const pilotHelmetHeight = 32;
-  const visualHeightAboveFeet = chassisExtra + hullTop + pilotHelmetHeight;
+  const sizeScale = entity.sizeScale ?? 1;
+  const visualHeightAboveFeet = (chassisExtra + hullTop + pilotHelmetHeight) * sizeScale;
   const bottomY = entity.y + entity.height;
-  const topY = Math.min(entity.y - 28, bottomY - visualHeightAboveFeet - 16);
+  const topY = Math.min(entity.y - 28 * sizeScale, bottomY - visualHeightAboveFeet - 16 * Math.max(0.85, sizeScale));
   const barW = entity.isPlayer || entity.team === 'p2' ? 68 : 54;
   const barH = 8;
   const ratio = entity.maxHp > 0 ? Math.max(0, Math.min(1, entity.hp / entity.maxHp)) : 0;

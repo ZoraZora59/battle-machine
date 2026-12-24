@@ -18,7 +18,7 @@ import { clearEmblemCache, renderEmblemToContext } from './emblemRenderer';
 import {
   drawBoss,
   drawBossLaserOverlay,
-  drawDeployableTurret,
+  drawDeployable,
   drawEntityVehicle,
   drawSniperLockLine,
   drawVehicle,
@@ -26,6 +26,7 @@ import {
 import { VfxSystem } from './vfx';
 import {
   AssetImageCache,
+  drawAnvilImpactMarker,
   drawBackground,
   drawCrate,
   drawEntityWorldHud,
@@ -33,6 +34,7 @@ import {
   drawGroundDeck,
   drawHazard,
   drawJumpPads,
+  drawMoonBounceOverlay,
   drawMortarImpactMarker,
   drawPickup,
   drawPlatform,
@@ -40,6 +42,7 @@ import {
   drawScreenOverlays,
   drawSecretDoor,
   drawStageProps,
+  drawSwapTelegraph,
   drawTutorialWorldBeacon,
   drawZoneGate,
 } from './worldRenderer';
@@ -365,6 +368,31 @@ export function createCanvasRenderer(): CanvasRendererLike & {
             if (ent.flags.overdriving || (ent.overdriveActiveMs ?? 0) > 0) {
               battleVfx.spawnSawSparks(ent.x + (Math.random() - 0.5) * 38, ent.y + ent.height * 0.35, Math.random() < 0.5 ? -1 : 1);
             }
+            if ((ent.flags.jackpotTimerMs ?? 0) > 0) {
+              const rainbow = ['#ff4eb8', '#ffe047', '#58f7ff', '#7dff86', '#ff8c38', '#c870ff'];
+              const col = rainbow[Math.floor(battleTimeSec * 12) % rainbow.length]!;
+              battleVfx.pushEvents([
+                {
+                  id: 0,
+                  type: 'spark',
+                  x: ent.x + (Math.random() - 0.5) * 58 * (ent.sizeScale ?? 1),
+                  y: ent.y + ent.height * (0.2 + Math.random() * 0.55),
+                  color: col,
+                  intensity: 0.65,
+                },
+              ]);
+            } else if ((ent.flags.giantTimerMs ?? 0) > 0) {
+              battleVfx.pushEvents([
+                {
+                  id: 0,
+                  type: 'spark',
+                  x: ent.x + (Math.random() - 0.5) * 62 * (ent.sizeScale ?? 1),
+                  y: ent.y + ent.height * (0.25 + Math.random() * 0.5),
+                  color: '#ffd845',
+                  intensity: 0.55,
+                },
+              ]);
+            }
           }
           if (snapshot.props && snapshot.props.length > 0) {
             for (const prop of snapshot.props) {
@@ -494,7 +522,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
 
       // Destructible military supply crates
       for (const crate of snapshot.crates) {
-        drawCrate(ctx, crate);
+        drawCrate(ctx, crate, battleTimeSec);
       }
 
       // Collectible pickups
@@ -513,7 +541,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
         const support = findSupportSurfaceInfo(ent.x, feetY, snapshot.platforms, snapshot.groundY);
         const distFromSupport = Math.max(0, support.y - feetY);
         entityGroundDists.set(ent.id, distFromSupport);
-        const shadowScale = Math.max(0.35, 1 - distFromSupport / 280);
+        const shadowScale = Math.max(0.35, 1 - distFromSupport / 280) * (ent.sizeScale ?? 1);
         ctx.save();
         ctx.translate(ent.x, support.y + 2);
         if (support.slopeAngle !== 0) {
@@ -549,12 +577,15 @@ export function createCanvasRenderer(): CanvasRendererLike & {
         );
       }
 
-      // Deployed automatic sentry turrets
+      // Deployed automatic sentry turrets, banana traps & party mini-drones
       if (snapshot.deployables && snapshot.deployables.length > 0) {
         for (const dep of snapshot.deployables) {
-          drawDeployableTurret(ctx, dep, battleTimeSec);
+          drawDeployable(ctx, dep, battleTimeSec);
         }
       }
+
+      // Teleport swap telegraph rings and connecting neon energy arc
+      drawSwapTelegraph(ctx, ordered, battleTimeSec);
 
       // Live electromagnetic tether cables from firing vehicle to real flying hook projectiles
       for (const proj of snapshot.projectiles) {
@@ -577,10 +608,12 @@ export function createCanvasRenderer(): CanvasRendererLike & {
         drawSniperLockLine(ctx, ent, battleTimeSec);
       }
 
-      // Mortar ground impact warning reticles & high-arc apex arrows
+      // Mortar & party anvil ground impact warning reticles & high-arc apex arrows
       for (const proj of snapshot.projectiles) {
         if (proj.kind === 'mortar') {
           drawMortarImpactMarker(ctx, proj, snapshot.groundY, battleTimeSec);
+        } else if (proj.kind === 'party_anvil') {
+          drawAnvilImpactMarker(ctx, proj, snapshot.groundY, battleTimeSec);
         }
       }
 
@@ -619,6 +652,11 @@ export function createCanvasRenderer(): CanvasRendererLike & {
           snapshot.cameraY,
           battleTimeSec,
         );
+      }
+
+      // Low-gravity moon bounce star dust overlay
+      if ((snapshot.gravityScale ?? 1) < 0.85) {
+        drawMoonBounceOverlay(ctx, LOGICAL_WIDTH, LOGICAL_HEIGHT, snapshot.groundY, battleTimeSec);
       }
 
       // 3) Screen space overlays (GO! arrow, Boss warning banner, sudden death vignette)
