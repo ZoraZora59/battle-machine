@@ -13,6 +13,7 @@ import {
   type MatchStartPayload,
   type OnlineSeat,
   type PvpArenaId,
+  type PvpRuleMode,
   type RoomStatePayload,
   type ServerMessage,
   type TeamSide,
@@ -157,6 +158,7 @@ export class OnlineClient {
   private seat: OnlineSeat | null = null;
   private room: RoomStatePayload | null = null;
   private matchArenaId: PvpArenaId = 'iron_pit';
+  private matchRuleMode: PvpRuleMode = 'classic';
   private p1Blueprint: VehicleBlueprint | null = null;
   private p2Blueprint: VehicleBlueprint | null = null;
 
@@ -454,9 +456,20 @@ export class OnlineClient {
     }
   }
 
-  async createRoom(arenaId: PvpArenaId, blueprint: VehicleBlueprint): Promise<void> {
+  async createRoom(
+    arenaId: PvpArenaId,
+    blueprint: VehicleBlueprint,
+    ruleMode?: PvpRuleMode,
+    bestOf?: 1 | 3,
+  ): Promise<void> {
     await this.connect();
-    this.sendRaw({ type: 'create_room', arenaId, blueprint });
+    this.sendRaw({
+      type: 'create_room',
+      arenaId,
+      blueprint,
+      ...(ruleMode !== undefined ? { ruleMode } : {}),
+      ...(bestOf !== undefined ? { bestOf } : {}),
+    });
   }
 
   async joinRoom(code: string, blueprint: VehicleBlueprint): Promise<void> {
@@ -477,6 +490,14 @@ export class OnlineClient {
     this.sendRaw({ type: 'set_arena', arenaId });
   }
 
+  setRuleMode(ruleMode: PvpRuleMode): void {
+    this.sendRaw({ type: 'set_rule_mode', ruleMode });
+  }
+
+  setBestOf(bestOf: 1 | 3): void {
+    this.sendRaw({ type: 'set_best_of', bestOf });
+  }
+
   setReady(ready: boolean): void {
     this.sendRaw({ type: 'set_ready', ready });
   }
@@ -489,6 +510,7 @@ export class OnlineClient {
     this.sendRaw({ type: 'leave_room' });
     this.room = null;
     this.seat = null;
+    this.matchRuleMode = 'classic';
     this.clearSnapshots();
     this.resetInputTracking();
     this.callbacks.onRoomState?.(null, null);
@@ -735,6 +757,7 @@ export class OnlineClient {
         if (typeof msg.reason !== 'string' || typeof msg.message !== 'string') return;
         this.room = null;
         this.seat = null;
+        this.matchRuleMode = 'classic';
         this.pingMs = null;
         this.clearSnapshots();
         this.resetInputTracking();
@@ -757,6 +780,7 @@ export class OnlineClient {
       case 'match_start':
         if (!isValidMatchPayload(msg.match)) return;
         this.matchArenaId = msg.match.arenaId;
+        this.matchRuleMode = msg.match.ruleMode ?? 'classic';
         this.p1Blueprint = msg.match.p1Blueprint;
         this.p2Blueprint = msg.match.p2Blueprint;
         this.clearSnapshots();
@@ -780,6 +804,7 @@ export class OnlineClient {
           this.p1Blueprint,
           this.p2Blueprint,
           cleanFrame,
+          this.matchRuleMode,
         );
         const accepted = this.pushBufferedSnapshot(snap, msg.frame.tick, msg.frame.timeMs);
         if (!accepted) return;
@@ -802,6 +827,7 @@ export class OnlineClient {
           this.p1Blueprint,
           this.p2Blueprint,
           cleanFrame,
+          this.matchRuleMode,
         );
         this.snapshotBuffer = [
           {
