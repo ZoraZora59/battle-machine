@@ -153,6 +153,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
 } {
   let canvas: HTMLCanvasElement | null = null;
   let lastSnapshotTick = -1;
+  let lastRoundNumber = -1;
   let battleTimeSec = 0;
   let lastTitleExplosionBucket = -1;
   let lastTitleTimeSec: number | null = null;
@@ -313,6 +314,19 @@ export function createCanvasRenderer(): CanvasRendererLike & {
       const vfxDt = paused ? 0 : battleVfx.consumeHitstop(clampedDt * slowScale);
       battleTimeSec += vfxDt;
 
+      // Clear lingering smoke/damage VFX cleanly when BO3 switches rounds
+      if (
+        snapshot.roundNumber !== undefined &&
+        lastRoundNumber !== -1 &&
+        snapshot.roundNumber !== lastRoundNumber
+      ) {
+        battleVfx.clear();
+        lastSmokeEmitTime = 0;
+        lastShakeX = 0;
+        lastShakeY = 0;
+      }
+      lastRoundNumber = snapshot.roundNumber ?? -1;
+
       // Consume any VFX events carried inside the snapshot once per tick
       if (snapshot.tick !== lastSnapshotTick) {
         lastSnapshotTick = snapshot.tick;
@@ -322,6 +336,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
       }
 
       battleVfx.setGroundY(snapshot.groundY);
+      battleVfx.setViewportBounds(snapshot.cameraX, snapshot.cameraX + LOGICAL_WIDTH);
       if (!paused) {
         battleVfx.update(vfxDt);
 
@@ -927,6 +942,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
       battleVfx.clear();
       showcaseVfx.clear();
       lastSnapshotTick = -1;
+      lastRoundNumber = -1;
       lastSmokeEmitTime = 0;
       lastShakeX = 0;
       lastShakeY = 0;
@@ -938,6 +954,7 @@ export function createCanvasRenderer(): CanvasRendererLike & {
       clearEmblemCache();
       imageCache.clear();
       canvas = null;
+      lastRoundNumber = -1;
       lastBackingW = 0;
       lastBackingH = 0;
       lastDpr = 0;

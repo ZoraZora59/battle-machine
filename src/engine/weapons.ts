@@ -723,7 +723,7 @@ export function stepDeployables(ctx: CombatContext, dtMs: number): void {
           const dir = foe.vx >= 0 ? 1 : -1;
           ctx.events.emitAudio('party_slip', { volume: 0.85 });
           ctx.events.emitVfx('hit_text', foe.x, foe.y - 24, {
-            text: 'SLIP!',
+            text: '香蕉打滑!',
             color: '#ffe066',
             intensity: 1.35,
           });
@@ -1082,7 +1082,7 @@ export function applyDamageToEntity(
       durationMs: 280,
     });
     ctx.events.emitVfx('hit_text', target.x, target.y - 18, {
-      text: 'POP!',
+      text: '彩泡破!',
       color: '#7efaff',
       intensity: 1.25,
     });
@@ -1348,6 +1348,9 @@ export function applyDamageToEntity(
   // Daily mutator: glass cannon (+60% dmg dealt, independent mode modifier).
   if (hasMutator(ctx, 'glass_cannon')) {
     damage *= 1.6;
+  }
+  if (ctx.mode === 'pvp' && ctx.partyMode && !ctx.suddenDeath) {
+    damage *= 0.72;
   }
   if (ctx.mode === 'pvp' && ctx.suddenDeath) {
     damage *= (ctx.partyMode ? PVP_PARTY_RULES : PVP_RULES).suddenDeathDamageMult;
@@ -4238,7 +4241,7 @@ function triggerAnvilImpact(
     intensity: 1.15,
   });
   ctx.events.emitVfx('hit_text', x, y - 34, {
-    text: '100T!',
+    text: '100T砸扁!',
     color: '#ffe066',
     intensity: 1.5,
   });
@@ -5288,7 +5291,7 @@ export function triggerHardLandingShock(
   });
   if (isSpringSlam) {
     ctx.events.emitVfx('hit_text', ent.x, ent.y - 22, {
-      text: 'BOING!',
+      text: '弹跳震波!',
       color: '#ffe066',
       intensity: 1.25,
     });

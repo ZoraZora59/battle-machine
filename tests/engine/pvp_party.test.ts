@@ -234,7 +234,7 @@ describe('PVP party rules & classic preservation', () => {
 });
 
 describe('party parachute crates & ram-to-break', () => {
-  it('drops opening parachute crate at t >= 3.5s, sways sinusoidally, and lands softly', () => {
+  it('drops two symmetric opening parachute crates at t >= 1.2s, sways sinusoidally, and lands softly', () => {
     const session = createGameSession();
     session.start({
       mode: 'pvp',
@@ -254,9 +254,10 @@ describe('party parachute crates & ram-to-break', () => {
     expect(beforeDrop.crates.length).toBe(0);
 
     const dropped = stepSessionFrames(session, 12);
-    expect(dropped.crates.length).toBeGreaterThanOrEqual(1);
+    expect(dropped.crates.length).toBe(2);
     const crate = dropped.crates[0]!;
     expect(crate.parachute).toBe(true);
+    expect(dropped.crates[1]!.parachute).toBe(true);
 
     const xs: number[] = [crate.x];
     let sawLanded = false;
@@ -387,7 +388,7 @@ describe('all 14 party pickup effects', () => {
     expect(p1.hp).toBe(hpBefore);
     expect(p1.shieldCharges).toBe(3);
     expect(p1.partyBubbleTimerMs).toBe(0);
-    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === 'POP!')).toBe(true);
+    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === '彩泡破!')).toBe(true);
   });
 
   it('giant_mech scales to 1.42, grants 28% dmg reduction, flip/stun immunity, and ram flips opponent', () => {
@@ -426,7 +427,7 @@ describe('all 14 party pickup effects', () => {
     });
     expect(p2.flags.flipped).toBe(true);
     expect(ctx.stats.flippedOpponents).toBe(1);
-    expect(events.drain().vfx.some((v) => v.type === 'hit_text' && v.text === 'GIANT!')).toBe(true);
+    expect(events.drain().vfx.some((v) => v.type === 'hit_text' && v.text === '巨化暴走!')).toBe(true);
   });
 
   it('shrink_ray scales opponent to 0.68, outgoing dmg 0.75x, and knockback taken 1.35x', () => {
@@ -498,7 +499,7 @@ describe('all 14 party pickup effects', () => {
     events.beginStep();
     triggerHardLandingShock(ctx, p1, 460);
     expect(p2.hp).toBeLessThan(p2HpBefore);
-    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === 'BOING!')).toBe(true);
+    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === '弹跳震波!')).toBe(true);
   });
 
   it('homing_flock spawns 4 party_rocket projectiles', () => {
@@ -529,7 +530,7 @@ describe('all 14 party pickup effects', () => {
     expect(p2.flags.flipped).toBe(true);
     expect(ctx.stats.flippedOpponents).toBe(1);
     expect(deployables.filter((d) => d.kind === 'banana_trap').length).toBe(1);
-    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === 'SLIP!')).toBe(true);
+    expect(events.getStepEvents().vfx.some((v) => v.type === 'hit_text' && v.text === '香蕉打滑!')).toBe(true);
   });
 
   it('disco_balls spawns 3 bouncing balls reflecting off walls/ground with party_boing & cooldown', () => {
@@ -597,7 +598,7 @@ describe('all 14 party pickup effects', () => {
       events.beginStep();
       stepProjectiles(ctx, FIXED_DT_MS / 1000);
       const stepEv = events.getStepEvents();
-      if (stepEv.vfx.some((v) => v.type === 'hit_text' && v.text === '100T!')) sawImpactText = true;
+      if (stepEv.vfx.some((v) => v.type === 'hit_text' && v.text === '100T砸扁!')) sawImpactText = true;
       if (stepEv.audio.some((a) => a.type === 'party_anvil')) sawAnvilSfx = true;
       if (projectiles.length === 0) break;
     }
@@ -662,6 +663,21 @@ describe('all 14 party pickup effects', () => {
     applyHorizontalMovement(ctrl.p1, 1, 0.5, true, []);
     applyHorizontalMovement(p1, 1, 0.5, true, []);
     expect(p1.vx).toBeGreaterThan(ctrl.p1.vx * 1.15);
+  });
+
+  it('buffers regular-time damage in party mode (0.72x) while keeping sudden death multiplier intact', () => {
+    const party = makePair();
+    const classic = makePair();
+    classic.ctx.partyMode = false;
+
+    const partyNormal = applyDamageToEntity(party.ctx, party.p1, 100, party.p2, {});
+    const classicNormal = applyDamageToEntity(classic.ctx, classic.p1, 100, classic.p2, {});
+    expect(partyNormal.dealt / classicNormal.dealt).toBeCloseTo(0.72, 1);
+
+    const partySd = makePair();
+    partySd.ctx.suddenDeath = true;
+    const partySdHit = applyDamageToEntity(partySd.ctx, partySd.p1, 100, partySd.p2, {});
+    expect(partySdHit.dealt / classicNormal.dealt).toBeCloseTo(PVP_PARTY_RULES.suddenDeathDamageMult, 1);
   });
 
   it('repair, overcharge, and rapid_fire apply expected buffs', () => {

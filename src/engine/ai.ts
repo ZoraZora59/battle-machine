@@ -209,11 +209,19 @@ export function computeAiInput(
   crates: readonly RuntimeCrate[] = [],
   pickups: readonly RuntimePickup[] = [],
   deployables: readonly RuntimeDeployable[] = [],
+  partyMode = false,
 ): InputState {
   const input = createNeutralInput();
   if (!self.alive || !opponent.alive) return input;
 
   const profile = DIFFICULTY_PROFILES[difficulty];
+  const softenParty =
+    partyMode && (difficulty === 'rookie' || difficulty === 'easy' || difficulty === 'normal');
+  const effectiveAimError = softenParty ? profile.aimErrorRad + 0.05 : profile.aimErrorRad;
+  const effectiveFireAggression = softenParty
+    ? profile.fireAggression * 0.74
+    : profile.fireAggression;
+  const burstRestScale = softenParty ? 1.45 : 1;
   if (!self.aiMemory) {
     // Initialize reactionTimerMs > 0 so Easy AI never pops a 0ms frame-1 perfect shield!
     self.aiMemory = {
@@ -508,11 +516,11 @@ export function computeAiInput(
       : clamp(absDx / speed, 0.08, 1.35);
   const leadX = opponent.x + opponent.vx * travelTime * profile.leadFactor;
   const leadY = opponent.y + opponent.height * 0.45 + opponent.vy * travelTime * profile.leadFactor * 0.4;
-  const aimError = (rng() - 0.5) * 2 * profile.aimErrorRad;
+  const aimError = (rng() - 0.5) * 2 * effectiveAimError;
 
   let aimAngle: number;
   if (primary.id === 'primary_mortar') {
-    input.aimX = leadX + (rng() - 0.5) * 2 * profile.aimErrorRad * 260;
+    input.aimX = leadX + (rng() - 0.5) * 2 * effectiveAimError * 260;
     input.aimY = leadY;
     const elev = -clamp(0.72 + absDx / 1600, 0.72, 1.12);
     aimAngle = (dirToOpp === 1 ? elev : Math.PI - elev) + aimError * 0.4;
@@ -614,7 +622,7 @@ export function computeAiInput(
       (absDx <= secondaryRange * 0.9 && (opponent.flags.shielding || Math.abs(dy) < 95)))
   ) {
     // Smart EMP pulse: erases incoming projectiles at Lv.3+ or cracks nearby shields/enemies.
-    input.fireSecondary = rng() < Math.min(1, profile.fireAggression + 0.2);
+    input.fireSecondary = rng() < Math.min(1, effectiveFireAggression + 0.2);
   } else if (
     secondary.id === 'secondary_turret' &&
     self.meleeCooldownMs <= 0 &&
@@ -622,7 +630,7 @@ export function computeAiInput(
     absDx >= 80
   ) {
     // Deploy pocket turret proactively when mid-range.
-    input.fireSecondary = rng() < profile.fireAggression * 0.75;
+    input.fireSecondary = rng() < effectiveFireAggression * 0.75;
   } else if (isNightmare && oppVulnerable && absDx <= Math.max(profile.meleeReactionPx, secondaryRange + 16) && Math.abs(dy) < 100 && self.meleeCooldownMs <= 0) {
     input.fireSecondary = true;
   } else if (
@@ -636,10 +644,10 @@ export function computeAiInput(
     input.fireSecondary = true;
   } else if (secondary.id === 'secondary_hook') {
     if (absDx >= 150 && absDx <= secondaryRange && self.meleeCooldownMs <= 0) {
-      input.fireSecondary = rng() < profile.fireAggression;
+      input.fireSecondary = rng() < effectiveFireAggression;
     }
   } else if (absDx <= Math.max(profile.meleeReactionPx, secondaryRange + 12) && Math.abs(dy) < 92) {
-    input.fireSecondary = rng() < Math.min(1, profile.fireAggression + 0.15);
+    input.fireSecondary = rng() < Math.min(1, effectiveFireAggression + 0.15);
   }
 
   // Real burst cadence (burstHoldMs / burstRestMs) + stop wasting primary ammo into active shields!
@@ -664,15 +672,15 @@ export function computeAiInput(
       input.firePrimary = true;
       if (mem.burstHoldMs <= dtMs) {
         const [rMin, rMax] = profile.burstRestMs;
-        mem.burstRestMs = rMin + rng() * (rMax - rMin);
+        mem.burstRestMs = (rMin + rng() * (rMax - rMin)) * burstRestScale;
       }
     } else if (mem.burstRestMs <= 0 && self.fireCooldownMs <= 0) {
       const ammoRatio = self.ammo / Math.max(1, self.maxAmmo);
       const wantsFire =
         difficulty === 'hard' || isNightmare
           ? absDx < 760
-          : ammoRatio > 0.18 || rng() < profile.fireAggression;
-      if ((wantsFire && rng() < profile.fireAggression) || (isNightmare && (oppVulnerable || nightmareBreakShieldShot))) {
+          : ammoRatio > 0.18 || rng() < effectiveFireAggression;
+      if ((wantsFire && rng() < effectiveFireAggression) || (isNightmare && (oppVulnerable || nightmareBreakShieldShot))) {
         const [hMin, hMax] = profile.burstHoldMs;
         const holdScale = primary.id === 'primary_twin_mg' ? 1.35 : 0.85;
         mem.burstHoldMs = (hMin + rng() * (hMax - hMin)) * holdScale;

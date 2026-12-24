@@ -1045,7 +1045,9 @@ export function drawComicBurstBubble(
   ctx.scale(scale, scale);
   ctx.globalAlpha = alpha;
 
-  const rx = Math.max(36, text.length * 10.5 + 16);
+  ctx.font = '900 20px "Arial Black", "Impact", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+  const measuredW = ctx.measureText(text).width;
+  const rx = Math.max(40, measuredW * 0.62 + 16);
   const ry = 22;
   const spikes = 12;
   ctx.beginPath();
@@ -1073,7 +1075,6 @@ export function drawComicBurstBubble(
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  ctx.font = '900 20px "Arial Black", "Impact", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.strokeStyle = INK;

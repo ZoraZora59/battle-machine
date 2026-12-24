@@ -204,6 +204,8 @@ export class VfxSystem {
   private lastShakeOffset = { x: 0, y: 0 };
   private hitstopTimer = 0;
   private groundY = 604;
+  private viewMinX = 0;
+  private viewMaxX = 1280;
   private reducedFlash = false;
   private shakeEnabled = true;
 
@@ -221,6 +223,11 @@ export class VfxSystem {
 
   setGroundY(groundY: number): void {
     this.groundY = groundY;
+  }
+
+  setViewportBounds(minX: number, maxX: number): void {
+    this.viewMinX = minX;
+    this.viewMaxX = maxX;
   }
 
   getShakeMagnitude(): number {
@@ -409,6 +416,11 @@ export class VfxSystem {
 
   private pushFloatingText(item: FloatingText): void {
     if (item.bubble) {
+      const minX = this.viewMinX + 115;
+      const maxX = Math.max(minX, this.viewMaxX - 115);
+      item.x = Math.max(minX, Math.min(maxX, item.x));
+      item.y = Math.max(118, Math.min(Math.max(160, this.groundY - 46), item.y));
+
       const norm = item.text.trim().toUpperCase();
       for (let i = 0; i < this.texts.length; i++) {
         const ex = this.texts[i]!;
@@ -419,8 +431,8 @@ export class VfxSystem {
           ex.life = Math.max(ex.life, item.life);
           ex.maxLife = Math.max(ex.maxLife, item.maxLife);
           ex.scale = Math.min(1.55, Math.max(ex.scale, item.scale) * 1.08);
-          ex.x = ex.x * 0.5 + item.x * 0.5;
-          ex.y = Math.min(ex.y, item.y);
+          ex.x = Math.max(minX, Math.min(maxX, ex.x * 0.5 + item.x * 0.5));
+          ex.y = Math.max(118, Math.min(ex.y, item.y));
           return;
         }
       }
@@ -437,6 +449,19 @@ export class VfxSystem {
           }
         }
         if (!bumped) break;
+      }
+      item.y = Math.max(118, item.y);
+
+      // Cap concurrent active comic bubbles at 4 so chaotic moments stay readable
+      let bubbleCount = 0;
+      for (let i = 0; i < this.texts.length; i++) {
+        if (this.texts[i]!.bubble) bubbleCount += 1;
+      }
+      while (bubbleCount >= 4) {
+        const oldestIdx = this.texts.findIndex((t) => t.bubble);
+        if (oldestIdx < 0) break;
+        this.texts.splice(oldestIdx, 1);
+        bubbleCount -= 1;
       }
     }
     pushCapped(this.texts, item, MAX_TEXTS);
@@ -696,6 +721,29 @@ export class VfxSystem {
           upper.includes('BOOST') ||
           upper.includes('弹射') ||
           upper.includes('救援空投') ||
+          upper.includes('彩泡护盾') ||
+          upper.includes('彩泡破') ||
+          upper.includes('巨化暴走') ||
+          upper.includes('缩小术') ||
+          upper.includes('弹簧战车') ||
+          upper.includes('礼花飞弹') ||
+          upper.includes('香蕉打滑') ||
+          upper.includes('弹力球') ||
+          upper.includes('弹跳震波') ||
+          upper.includes('百吨铁砧') ||
+          upper.includes('100T砸扁') ||
+          upper.includes('移形换影') ||
+          upper.includes('小僚机') ||
+          upper.includes('狂欢大奖') ||
+          upper.includes('黄金礼盒') ||
+          upper.includes('火力超载') ||
+          upper.includes('极限疾射') ||
+          upper.includes('维修+HP') ||
+          upper.includes('空投大狂欢') ||
+          upper.includes('失重弹跳派对') ||
+          upper.includes('爆爆桶嘉年华') ||
+          upper.includes('无限火力热潮') ||
+          upper.includes('决胜狂欢时刻') ||
           upper.includes('KO!');
         const isCrit =
           upper.includes('!') ||
@@ -704,33 +752,43 @@ export class VfxSystem {
         const life = (ev.durationMs ?? (isComicWord ? 860 : 760)) / 1000;
         const bubbleFill = upper.includes('PARRY') || upper.includes('BOOST') || upper.includes('弹射')
           ? '#40d8ff'
-          : upper.includes('POP') || upper.includes('BUBBLE')
+          : upper.includes('POP') || upper.includes('BUBBLE') || upper.includes('彩泡')
             ? '#38d9ff'
-            : upper.includes('JACKPOT')
+            : upper.includes('JACKPOT') || upper.includes('狂欢大奖') || upper.includes('无限火力热潮')
               ? '#ff4fa3'
-              : upper.includes('SWAP')
+              : upper.includes('SWAP') || upper.includes('移形换影')
                 ? '#c94aff'
-                : upper.includes('MINI')
+                : upper.includes('MINI') || upper.includes('缩小术')
                   ? '#9b59ff'
-                  : upper.includes('PARTY')
+                  : upper.includes('PARTY') || upper.includes('礼花飞弹')
                     ? '#ff5e8a'
-                    : upper.includes('SLIP')
+                    : upper.includes('SLIP') || upper.includes('香蕉打滑')
                       ? '#f2c81b'
-                      : upper.includes('BOING') || upper.includes('SPRING')
+                      : upper.includes('BOING') || upper.includes('SPRING') || upper.includes('弹簧战车') || upper.includes('弹力球') || upper.includes('弹跳震波')
                         ? '#ffd426'
-                        : upper.includes('100T')
+                        : upper.includes('100T') || upper.includes('百吨铁砧')
                           ? '#525f6e'
-                          : upper.includes('GIANT')
+                          : upper.includes('GIANT') || upper.includes('巨化暴走')
                             ? '#ff9424'
-                            : upper.includes('救援空投')
-                              ? '#ff9f2e'
-                              : upper.includes('BREAK')
-                                ? '#ff4d2e'
-                                : upper.includes('CRUSH') || upper.includes('KO')
-                                  ? '#ff2e2e'
-                                  : upper.includes('GUARD') || upper.includes('BLOCK')
-                                    ? '#7a8a96'
-                                    : '#ffbe2e';
+                            : upper.includes('黄金礼盒') || upper.includes('空投大狂欢')
+                              ? '#f5a623'
+                              : upper.includes('小僚机') || upper.includes('失重弹跳派对') || upper.includes('极限疾射')
+                                ? '#29b6e0'
+                                : upper.includes('维修+HP')
+                                  ? '#2ecc71'
+                                  : upper.includes('火力超载') || upper.includes('爆爆桶嘉年华')
+                                    ? '#ff7034'
+                                    : upper.includes('决胜狂欢时刻')
+                                      ? '#e63946'
+                                      : upper.includes('救援空投')
+                                        ? '#ff9f2e'
+                                        : upper.includes('BREAK')
+                                          ? '#ff4d2e'
+                                          : upper.includes('CRUSH') || upper.includes('KO')
+                                            ? '#ff2e2e'
+                                            : upper.includes('GUARD') || upper.includes('BLOCK')
+                                              ? '#7a8a96'
+                                              : '#ffbe2e';
         this.pushFloatingText({
           x: ev.x + (Math.random() - 0.5) * 16,
           y: ev.y,

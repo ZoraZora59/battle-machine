@@ -150,6 +150,7 @@ export class PvpModeState {
   private pickupSeq = 1;
   private propSeq = 1;
   private nextCrateDropMs = PARTY_OPENING_DROP_MS;
+  private openingDropDone = false;
   private partyEvent: PartyEventSnapshot | null = null;
   private partyEventQueue: PartyEventId[] = [];
   private event1Triggered = false;
@@ -173,6 +174,7 @@ export class PvpModeState {
     if (this.ruleMode === 'party') {
       this.partyEventQueue = pickPartyEventSchedule(this.rng);
       this.nextCrateDropMs = PARTY_OPENING_DROP_MS;
+      this.openingDropDone = false;
     }
 
     this.bounds = {
@@ -355,6 +357,7 @@ export class PvpModeState {
     if (this.ruleMode === 'party') {
       this.partyEventQueue = pickPartyEventSchedule(this.rng);
       this.nextCrateDropMs = PARTY_OPENING_DROP_MS;
+      this.openingDropDone = false;
     }
     this.platformStates.clear();
     this.platforms = this.evaluateActivePlatforms(this.timeMs);
@@ -600,6 +603,7 @@ export class PvpModeState {
             this.ruleMode === 'party' ? this.crates : [],
             this.ruleMode === 'party' ? this.pickups : [],
             this.ruleMode === 'party' ? this.deployables : [],
+            this.ruleMode === 'party',
           );
 
     const partySpeedBonus =
@@ -630,14 +634,34 @@ export class PvpModeState {
 
       this.nextCrateDropMs -= simDtMs;
       if (this.nextCrateDropMs <= 0) {
-        spawnPartyCrate(
-          this.crates,
-          this.bounds,
-          this.rng,
-          () => `crate_${this.crateSeq++}`,
-          this.events,
-          { collector: this.p1, opponent: this.p2 },
-        );
+        if (!this.openingDropDone) {
+          this.openingDropDone = true;
+          spawnPartyCrate(
+            this.crates,
+            this.bounds,
+            this.rng,
+            () => `crate_${this.crateSeq++}`,
+            this.events,
+            { x: this.bounds.worldWidth * 0.34, tier: 'mystery', allowOverflow: true },
+          );
+          spawnPartyCrate(
+            this.crates,
+            this.bounds,
+            this.rng,
+            () => `crate_${this.crateSeq++}`,
+            this.events,
+            { x: this.bounds.worldWidth * 0.66, tier: 'mystery', allowOverflow: true },
+          );
+        } else {
+          spawnPartyCrate(
+            this.crates,
+            this.bounds,
+            this.rng,
+            () => `crate_${this.crateSeq++}`,
+            this.events,
+            { collector: this.p1, opponent: this.p2 },
+          );
+        }
         if (this.partyEvent?.id === 'finale_frenzy') {
           this.nextCrateDropMs = PARTY_FINALE_DROP_MS;
         } else if (!this.suddenDeath && this.timeRemainingMs <= 30000) {

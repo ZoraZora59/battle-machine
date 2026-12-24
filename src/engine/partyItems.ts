@@ -34,7 +34,7 @@ export const PARTY_PICKUP_LIFE_MS = 16000;
 export const PARTY_MAX_CRATES = 4;
 export const PARTY_MAX_EVENT_CRATES = 6;
 export const PARTY_MAX_PICKUPS = 7;
-export const PARTY_PARACHUTE_VY = 115;
+export const PARTY_PARACHUTE_VY = 148;
 export const PARTY_SWAY_AMP = 26;
 export const PARTY_SWAY_FREQ = 2.6;
 
@@ -49,11 +49,11 @@ export const PARTY_BANANA_HEIGHT = 22;
 export const PARTY_DRONE_WIDTH = 32;
 export const PARTY_DRONE_HEIGHT = 24;
 
-export const PARTY_OPENING_DROP_MS = 3500;
+export const PARTY_OPENING_DROP_MS = 1200;
 export const PARTY_FINALE_DROP_MS = 3500;
 export const PARTY_LATE_DROP_MS = 4200;
-export const PARTY_EVENT_1_THRESHOLD_MS = 66000;
-export const PARTY_EVENT_2_THRESHOLD_MS = 36000;
+export const PARTY_EVENT_1_THRESHOLD_MS = 74000;
+export const PARTY_EVENT_2_THRESHOLD_MS = 46000;
 export const PARTY_RESCUE_HP_THRESHOLD = 0.3;
 
 export const PARTY_PICKUP_KINDS: readonly PickupKind[] = [
@@ -358,7 +358,7 @@ export function handlePartyCrateBroken(
       durationMs: 320,
     });
     ctx.events.emitVfx('hit_text', crate.x, crate.y - 22, {
-      text: 'GOLDEN!',
+      text: '黄金礼盒!',
       color: '#ffd06b',
       intensity: 1.4,
     });
@@ -683,7 +683,7 @@ export function applyPartyPickupEffect(
       collector.partyBubbleTimerMs = Math.max(collector.partyBubbleTimerMs, 3500);
       pickupColor = '#7efaff';
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'BUBBLE!',
+        text: '彩泡护盾!',
         color: '#7efaff',
         intensity: 1.25,
       });
@@ -702,7 +702,7 @@ export function applyPartyPickupEffect(
         durationMs: 320,
       });
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 28, {
-        text: 'GIANT!',
+        text: '巨化暴走!',
         color: '#ffaa3b',
         intensity: 1.4,
       });
@@ -722,7 +722,7 @@ export function applyPartyPickupEffect(
       opponent.giantTimerMs = 0;
       opponent.targetSizeScale = 0.68;
       ctx.events.emitVfx('hit_text', opponent.x, opponent.y - 20, {
-        text: 'MINI!',
+        text: '缩小术!',
         color: '#6be7ff',
         intensity: 1.3,
       });
@@ -734,7 +734,7 @@ export function applyPartyPickupEffect(
       collector.airJumpsLeft = Math.max(collector.airJumpsLeft, collector.stats.airJumps + 1);
       pickupColor = '#8ac926';
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'SPRING!',
+        text: '弹簧战车!',
         color: '#9ef048',
         intensity: 1.25,
       });
@@ -781,7 +781,7 @@ export function applyPartyPickupEffect(
         });
       }
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'PARTY!',
+        text: '礼花飞弹!',
         color: '#ffca3a',
         intensity: 1.3,
       });
@@ -831,7 +831,7 @@ export function applyPartyPickupEffect(
         ctx.deployables.push(dep);
       }
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'SLIP!',
+        text: '香蕉打滑!',
         color: '#ffe066',
         intensity: 1.2,
       });
@@ -880,7 +880,7 @@ export function applyPartyPickupEffect(
         });
       }
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'BOING!',
+        text: '弹力球!',
         color: '#ff4eb8',
         intensity: 1.28,
       });
@@ -928,7 +928,7 @@ export function applyPartyPickupEffect(
         });
       }
       ctx.events.emitVfx('hit_text', opponent.x, 120, {
-        text: '100T!',
+        text: '百吨铁砧!',
         color: '#ffe066',
         intensity: 1.38,
       });
@@ -1010,7 +1010,7 @@ export function applyPartyPickupEffect(
         });
       }
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 24, {
-        text: 'DRONE!',
+        text: '小僚机!',
         color: '#58e0f7',
         intensity: 1.2,
       });
@@ -1033,7 +1033,7 @@ export function applyPartyPickupEffect(
         durationMs: 420,
       });
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 30, {
-        text: 'JACKPOT!',
+        text: '狂欢大奖!',
         color: '#ffe066',
         intensity: 1.5,
       });
@@ -1046,7 +1046,7 @@ export function applyPartyPickupEffect(
       collector.hp = Math.min(collector.maxHp, collector.hp + heal);
       pickupColor = '#6ef58f';
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 22, {
-        text: '+HP',
+        text: '维修+HP!',
         color: '#6ef58f',
         intensity: 1.2,
       });
@@ -1058,7 +1058,7 @@ export function applyPartyPickupEffect(
       collector.flags.overchargeTimerMs = Math.max(collector.flags.overchargeTimerMs, 8000);
       pickupColor = '#ff9d2e';
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 22, {
-        text: 'DMG+!',
+        text: '火力超载!',
         color: '#ff9d2e',
         intensity: 1.2,
       });
@@ -1069,7 +1069,7 @@ export function applyPartyPickupEffect(
       collector.flags.rapidFireTimerMs = Math.max(collector.flags.rapidFireTimerMs, 8000);
       pickupColor = '#5ee3ff';
       ctx.events.emitVfx('hit_text', collector.x, collector.y - 22, {
-        text: 'ROF+!',
+        text: '极限疾射!',
         color: '#5ee3ff',
         intensity: 1.2,
       });
@@ -1195,12 +1195,12 @@ export function stepPartyEntityTimers(
         durationMs: 280,
       });
       ctx.events.emitVfx('hit_text', ent.x, ent.y - 26, {
-        text: 'SWAP!',
+        text: '移形换影!',
         color: '#ff4eb8',
         intensity: 1.35,
       });
       ctx.events.emitVfx('hit_text', partner.x, partner.y - 26, {
-        text: 'SWAP!',
+        text: '移形换影!',
         color: '#58e0f7',
         intensity: 1.35,
       });

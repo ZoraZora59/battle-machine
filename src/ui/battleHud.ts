@@ -106,6 +106,7 @@ function computePartyTitle(
   ent: EntitySnapshot | undefined,
   isP1: boolean,
   opponentEnt: EntitySnapshot | undefined,
+  excludeLabel?: string,
 ): { label: string; color: string } {
   const pickups = isP1 ? stats.pickupsCollected : (stats.p2PickupsCollected ?? 0);
   const crates = isP1 ? stats.cratesBroken : (stats.p2CratesBroken ?? 0);
@@ -119,14 +120,20 @@ function computePartyTitle(
   const shieldsUsed = isP1 ? stats.shieldsUsed : (stats.p2ShieldsUsed ?? 0);
   const myHpRatio = ent && ent.maxHp > 0 ? Math.max(0, ent.hp) / ent.maxHp : 0;
 
-  if (pickups >= 4) return { label: '道具达人', color: '#ffd93d' };
-  if (crates >= 4) return { label: '拆箱狂魔', color: '#ff8a3d' };
-  if (flips >= 2) return { label: '整活大师', color: '#ff66d9' };
-  if (myDmg > oppDmg && myDmg > 0) return { label: '火力全开', color: '#ff5d73' };
+  const candidates: Array<{ label: string; color: string }> = [];
+  if (flips >= 2) candidates.push({ label: '整活大师', color: '#ff66d9' });
+  if (pickups >= 4) candidates.push({ label: '道具达人', color: '#ffd93d' });
+  if (crates >= 4) candidates.push({ label: '拆箱狂魔', color: '#ff8a3d' });
+  if (myDmg > oppDmg && myDmg > 0) candidates.push({ label: '火力全开', color: '#ff5d73' });
   if (ent?.alive && ((ent.maxShieldCharges > 0 && myHpRatio >= 0.45) || shieldsUsed >= 2)) {
-    return { label: '铜墙铁壁', color: '#58e0f7' };
+    candidates.push({ label: '铜墙铁壁', color: '#58e0f7' });
   }
-  return { label: '快乐参与', color: '#9ec068' };
+
+  if (excludeLabel) {
+    const distinct = candidates.find((c) => c.label !== excludeLabel);
+    if (distinct) return distinct;
+  }
+  return candidates[0] ?? { label: '快乐参与', color: '#9ec068' };
 }
 
 function buildPauseKeybindsHtml(modeKey: string): string {
@@ -746,7 +753,9 @@ export class BattleHudView {
       const p1Hp = Math.ceil(Math.max(0, p1Ent?.hp ?? 0));
       const p2Hp = Math.ceil(Math.max(0, p2Ent?.hp ?? 0));
       const p1Title = isParty ? computePartyTitle(s, p1Ent, true, p2Ent) : null;
-      const p2Title = isParty ? computePartyTitle(s, p2Ent, false, p1Ent) : null;
+      const p2Title = isParty
+        ? computePartyTitle(s, p2Ent, false, p1Ent, p1Title?.label)
+        : null;
       statsBlockHtml = `
         <div class="result-compare">
           <div class="result-compare__col ${snapshot.winner === 'player' ? 'result-compare__col--win' : ''}">
